@@ -455,6 +455,8 @@ test('M4: scheduled check-in transitions cleanly to LobbyScreen with polling and
     }),
   )
   assert.match(scheduledHtml, /Đang chờ phát đề/)
+  assert.match(scheduledHtml, /Chưa mở ca/)
+  assert.doesNotMatch(scheduledHtml, /<code>scheduled<\/code>/)
   assert.match(scheduledHtml, /Làm mới trạng thái đề/)
   assert.match(scheduledHtml, /disabled=""[^>]*>Đang chờ mở ca &amp; phát đề…/)
 
@@ -1846,14 +1848,55 @@ test('M4: electron/security.ts blocks new shortcuts, emits TAB_SWITCH only on no
     assert.equal(sendKey({ type: 'keyDown', key: 'p', control: true }), true)
     assert.equal(sendKey({ type: 'keyDown', key: 's', control: true }), true)
     assert.equal(sendKey({ type: 'keyDown', key: 'u', control: true }), true)
+    assert.equal(sendKey({ type: 'keyDown', key: 'F12' }), true)
+    assert.equal(sendKey({ type: 'keyDown', key: 'I', control: true, shift: true }), true)
     assert.equal(sendKey({ type: 'keyDown', key: 'BrowserBack' }), true)
     assert.equal(sendKey({ type: 'keyDown', key: 'BrowserForward' }), true)
     assert.equal(sendKey({ type: 'keyDown', key: 'BrowserRefresh' }), true)
     assert.equal(sendKey({ type: 'keyDown', key: 'a' }), false)
 
-    // Only non-repeat keyDown emissions (F5, Ctrl+F4, Ctrl+P, Ctrl+S, Ctrl+U, BrowserBack, BrowserForward, BrowserRefresh = 8)
-    assert.equal(emitted.length, 8)
-    assert.ok(emitted.every((e) => e.eventType === 'TAB_SWITCH'))
+    // Only non-repeat keyDown emissions:
+    // TAB_SWITCH: F5, Ctrl+F4, BrowserBack, BrowserForward, BrowserRefresh (5)
+    // DISALLOWED_PROCESS: Ctrl+P, Ctrl+S, Ctrl+U, F12, Ctrl+Shift+I (5)
+    assert.equal(emitted.length, 10)
+    assert.equal(emitted.filter((e) => e.eventType === 'TAB_SWITCH').length, 5)
+    assert.equal(emitted.filter((e) => e.eventType === 'DISALLOWED_PROCESS').length, 5)
+
+    // macOS (darwin) classification: Cmd+Shift+I / Cmd+Option+I / Cmd+P/S/U -> DISALLOWED_PROCESS;
+    // Cmd+Tab / Cmd+Q / Cmd+Space -> TAB_SWITCH; Cmd+A / Cmd+Z (transcript editing) MUST NOT be blocked.
+    const macWebContentsListeners = new Map()
+    const macEmitted = []
+    securityMod.configureWindowSecurity(
+      {
+        ...fakeWindow,
+        on: () => {},
+        webContents: {
+          setWindowOpenHandler: () => {},
+          on: (evt, fn) => macWebContentsListeners.set(evt, fn),
+        },
+      },
+      path.join(root, 'electron'),
+      (evt) => macEmitted.push(evt),
+      'darwin',
+    )
+    const macBeforeInput = macWebContentsListeners.get('before-input-event')
+    const sendMacKey = (overrides) => {
+      let prevented = false
+      macBeforeInput(
+        { preventDefault: () => { prevented = true } },
+        { type: 'keyDown', key: 'a', code: 'KeyA', isAutoRepeat: false, control: false, alt: false, meta: false, shift: false, ...overrides },
+      )
+      return prevented
+    }
+    assert.equal(sendMacKey({ key: 'a', meta: true }), false)
+    assert.equal(sendMacKey({ key: 'z', meta: true }), false)
+    assert.equal(sendMacKey({ key: 'i', meta: true, shift: true }), true)
+    assert.equal(sendMacKey({ key: 'i', meta: true, alt: true }), true)
+    assert.equal(sendMacKey({ key: 'p', meta: true }), true)
+    assert.equal(sendMacKey({ key: 'Tab', code: 'Tab', meta: true }), true)
+    assert.equal(sendMacKey({ key: 'q', meta: true }), true)
+    assert.equal(macEmitted.filter((e) => e.eventType === 'DISALLOWED_PROCESS').length, 3)
+    assert.equal(macEmitted.filter((e) => e.eventType === 'TAB_SWITCH').length, 2)
 
     const stopWatch = securityMod.watchDisplayChanges((evt) => emitted.push(evt))
     mockDisplays = [{ id: 1 }, { id: 2 }]
@@ -1888,9 +1931,48 @@ test('M4: PreCheckScreen relaxes windowsAgent requirement only in non-strict mod
       onTest: async () => {},
       onRescanEnvironment: async () => {},
       onCheckIn: async () => {},
+      onReturnToSignIn: () => {},
     }),
   )
   assert.doesNotMatch(testModeHtml, /disabled=""[^>]*>Điểm danh và vào phòng chờ/)
+  assert.match(testModeHtml, />Quay về đăng nhập</)
+
+  // PreCheckScreen keeps "Quay về đăng nhập" clickable during testingMic while disabling mic-test & check-in buttons
+  const testingMicHtml = renderToStaticMarkup(
+    React.createElement(PreCheckScreen, {
+      microphoneReady: false,
+      micTestSeconds: 12,
+      micLevel: 64,
+      displayCount: 1,
+      isKioskMode: true,
+      altTabTestMode: false,
+      platform: 'win32',
+      securitySnapshot: {
+        deviceId: 'oes-win-1234567890abcdef',
+        displayCount: 1,
+        isFullscreen: true,
+        windowsAgent: {
+          deviceFingerprint: 'oes-win-1234567890abcdef',
+          displayCount: 1,
+          vmDetected: false,
+          vmIndicators: [],
+          remoteControlDetected: false,
+          remoteControlProcesses: [],
+          disallowedProcesses: [],
+          probedAtUtc: '2026-12-01T00:00:00Z',
+        },
+      },
+      scanningEnvironment: false,
+      testingMic: true,
+      busy: false,
+      onTest: async () => {},
+      onRescanEnvironment: async () => {},
+      onCheckIn: async () => {},
+      onReturnToSignIn: () => {},
+    }),
+  )
+  assert.match(testingMicHtml, /disabled=""[^>]*>Đang đo \(12\/30s\)…/)
+  assert.doesNotMatch(testingMicHtml, /disabled=""[^>]*>Quay về đăng nhập/)
 
   // LobbyScreen with isExamPublished: false must wait even if questions exist and shiftStatus is in_progress
   const unpublishedHtml = renderToStaticMarkup(
@@ -3386,4 +3468,980 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
   await runAppScenario({ scenario: 'submit-409-submitted' })
   await runAppScenario({ scenario: 'deadline-locked' })
   await runAppScenario({ scenario: 'heartbeat-notice' })
+})
+
+test('M4 Anti-Cheat Audit: formatRoomLab avoids duplicate Phòng prefix, LobbyScreen stops on terminated shifts, and ExamScreen prevents question selection', () => {
+  const lobbyDuplicateRoomHtml = renderToStaticMarkup(
+    React.createElement(LobbyScreen, {
+      ticket: makeTicket({ roomLab: 'Phòng 101', shiftStatus: 'cancelled', isExamPublished: false }),
+      offlineDraftAvailable: false,
+      hasCompleteDraft: false,
+      onStart: async () => undefined,
+      onResumeSubmit: async () => undefined,
+      onRefreshTicket: async () => undefined,
+    }),
+  )
+  assert.doesNotMatch(lobbyDuplicateRoomHtml, /Phòng Phòng 101/)
+  assert.match(lobbyDuplicateRoomHtml, /Phòng 101/)
+  assert.match(lobbyDuplicateRoomHtml, /Ca thi không còn mở \(Đã hủy\)/)
+  assert.doesNotMatch(lobbyDuplicateRoomHtml, /Làm mới trạng thái đề/)
+
+  const lobbyCodeRoomHtml = renderToStaticMarkup(
+    React.createElement(LobbyScreen, {
+      ticket: makeTicket({ roomLab: 'LAB-301', shiftStatus: 'scheduled', isExamPublished: false }),
+      offlineDraftAvailable: false,
+      hasCompleteDraft: false,
+      onStart: async () => undefined,
+      onResumeSubmit: async () => undefined,
+      onRefreshTicket: async () => undefined,
+    }),
+  )
+  assert.match(lobbyCodeRoomHtml, /Phòng LAB-301/)
+
+  const examHtml = renderToStaticMarkup(
+    React.createElement(ExamScreen, {
+      ticket: makeTicket({ roomLab: 'Phòng 101' }),
+      apiBaseUrl: 'http://127.0.0.1:5000/api/v1',
+      question: makeTicket().questions[0],
+      questionIndex: 0,
+      completedMainCount: 0,
+      activeFollowUp: null,
+      generatingFollowUp: false,
+      initialTranscript: '',
+      transcript: '',
+      recording: false,
+      recordingElapsedSeconds: 0,
+      transcribing: false,
+      busy: false,
+      blurCount: 1,
+      remainingSeconds: 1200,
+      transcriptReviewPending: false,
+      transcriptBufferRemaining: 0,
+      onToggleRecording: () => undefined,
+      onTranscript: () => undefined,
+      onRestoreOriginalTranscript: () => undefined,
+      onComplete: async () => undefined,
+      onSubmit: async () => undefined,
+    }),
+  )
+  assert.doesNotMatch(examHtml, /Phòng Phòng 101/)
+  assert.match(examHtml, /Ca 1 · Phòng 101 · Ghế #5/)
+  assert.match(examHtml, /Mất tiêu điểm: 1\/3/)
+
+  const cssSource = read('src/styles/app.css')
+  assert.match(cssSource, /\.practice-question-section\s*\{[^}]*user-select:\s*none/s)
+})
+
+test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste/Cmd+C, separates Main vs Renderer debounce, fires onAgentDisconnect once, and cancels late snapshot on unmount', async () => {
+  const { createRoot } = require('react-dom/client')
+  const { act } = require('react')
+  const { useAntiCheatMonitor } = require('../node_modules/.tmp/test-dist/hooks/useAntiCheatMonitor.js')
+
+  const originals = {
+    document: globalThis.document,
+    window: globalThis.window,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  const docListeners = new Map()
+  const winListeners = new Map()
+  const addTo = (map, type, fn) => {
+    const set = map.get(type) ?? new Set()
+    set.add(fn)
+    map.set(type, set)
+  }
+  const removeFrom = (map, type, fn) => {
+    map.get(type)?.delete(fn)
+  }
+
+  let pollCb = null
+  let mainSecurityListener = null
+  let snapshotDisplayCount = 2
+  let windowsAgentPresent = true
+  let deferNextSnapshotResolve = null
+  const fakeDoc = {
+    visibilityState: 'visible',
+    activeElement: null,
+    addEventListener: (type, fn) => addTo(docListeners, type, fn),
+    removeEventListener: (type, fn) => removeFrom(docListeners, type, fn),
+    createElement: (tag) => ({
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      style: {},
+      childNodes: [],
+      appendChild(c) {
+        this.childNodes.push(c)
+        return c
+      },
+      removeChild(c) {
+        const i = this.childNodes.indexOf(c)
+        if (i >= 0) this.childNodes.splice(i, 1)
+        return c
+      },
+      setAttribute() {},
+      removeAttribute() {},
+    }),
+  }
+  const fakeWin = {
+    document: fakeDoc,
+    HTMLIFrameElement: class FakeHTMLIFrameElement {},
+    addEventListener: (type, fn) => addTo(winListeners, type, fn),
+    removeEventListener: (type, fn) => removeFrom(winListeners, type, fn),
+    setInterval: (cb) => {
+      pollCb = cb
+      return 999
+    },
+    clearInterval: () => {},
+    kioskApi: {
+      onSecurityEvent: (cb) => {
+        mainSecurityListener = cb
+        return () => {
+          mainSecurityListener = null
+        }
+      },
+      getSecuritySnapshot: () => {
+        if (deferNextSnapshotResolve) {
+          return new Promise((resolve) => {
+            deferNextSnapshotResolve(resolve)
+          })
+        }
+        return Promise.resolve({
+          deviceId: 'oes-win-1234567890abcdef',
+          displayCount: snapshotDisplayCount,
+          isFullscreen: true,
+          windowsAgent: windowsAgentPresent
+            ? {
+                deviceFingerprint: 'oes-win-1234567890abcdef',
+                displayCount: snapshotDisplayCount,
+                vmDetected: false,
+                vmIndicators: [],
+                remoteControlDetected: false,
+                remoteControlProcesses: [],
+                disallowedProcesses: [],
+                probedAtUtc: new Date().toISOString(),
+              }
+            : null,
+        })
+      },
+    },
+  }
+
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  globalThis.document = fakeDoc
+  globalThis.window = fakeWin
+
+  const blurs = []
+  const securityEvents = []
+  const agentDisconnects = []
+
+  function Harness() {
+    useAntiCheatMonitor({
+      active: true,
+      altTabTestMode: false,
+      platform: 'win32',
+      onWindowBlur: async (eventType) => {
+        blurs.push(eventType)
+      },
+      onSecurityEvent: async (eventType, details, severity) => {
+        securityEvents.push({ eventType, details, severity })
+      },
+      onAgentDisconnect: (msg) => {
+        agentDisconnects.push(msg)
+      },
+    })
+    return null
+  }
+
+  const container = {
+    nodeType: 1,
+    tagName: 'DIV',
+    ownerDocument: fakeDoc,
+    childNodes: [],
+    addEventListener() {},
+    removeEventListener() {},
+    appendChild(c) {
+      this.childNodes.push(c)
+      return c
+    },
+    insertBefore(c) {
+      this.childNodes.push(c)
+      return c
+    },
+    removeChild(c) {
+      const i = this.childNodes.indexOf(c)
+      if (i >= 0) this.childNodes.splice(i, 1)
+      return c
+    },
+  }
+  const rootInstance = createRoot(container)
+
+  try {
+    await act(async () => {
+      rootInstance.render(React.createElement(Harness))
+      await new Promise((r) => setTimeout(r, 10))
+    })
+
+    // Initial scan reported MULTI_MONITOR once
+    assert.equal(securityEvents.filter((e) => e.eventType === 'MULTI_MONITOR').length, 1)
+
+    // Right-click, copy, cut, paste, Cmd+C are all prevented and emit on independent debounce keys
+    let contextPrevented = false
+    for (const fn of docListeners.get('contextmenu') ?? []) {
+      fn({ preventDefault: () => { contextPrevented = true } })
+    }
+    assert.equal(contextPrevented, true)
+
+    let copyPrevented = false
+    let cutPrevented = false
+    let pastePrevented = false
+    for (const fn of docListeners.get('copy') ?? []) {
+      fn({ preventDefault: () => { copyPrevented = true } })
+    }
+    for (const fn of docListeners.get('cut') ?? []) {
+      fn({ preventDefault: () => { cutPrevented = true } })
+    }
+    for (const fn of docListeners.get('paste') ?? []) {
+      fn({ preventDefault: () => { pastePrevented = true } })
+    }
+    assert.equal(copyPrevented, true)
+    assert.equal(cutPrevented, true)
+    assert.equal(pastePrevented, true)
+
+    let cmdCPrevented = false
+    for (const fn of winListeners.get('keydown') ?? []) {
+      fn({ key: 'c', repeat: false, ctrlKey: false, altKey: false, metaKey: true, preventDefault: () => { cmdCPrevented = true } })
+    }
+    assert.equal(cmdCPrevented, true)
+    assert.ok(securityEvents.some((e) => e.details.includes('Cmd+C')))
+
+    // Repeat Escape keydown is prevented but NOT logged
+    let escapePrevented = false
+    for (const fn of winListeners.get('keydown') ?? []) {
+      fn({ key: 'Escape', repeat: true, ctrlKey: false, altKey: false, metaKey: false, preventDefault: () => { escapePrevented = true } })
+    }
+    assert.equal(escapePrevented, true)
+
+    // Renderer TAB_SWITCH shortcut does NOT swallow Electron Main TAB_SWITCH event
+    for (const fn of winListeners.get('keydown') ?? []) {
+      fn({ key: 'Escape', repeat: false, ctrlKey: false, altKey: false, metaKey: false, preventDefault: () => {} })
+    }
+    mainSecurityListener?.({
+      eventType: 'TAB_SWITCH',
+      details: 'Electron chặn tổ hợp phím: F5',
+      timestampUtc: new Date().toISOString(),
+    })
+    assert.equal(securityEvents.filter((e) => e.eventType === 'TAB_SWITCH').length, 2)
+
+    // Immediate blur still fires independently of DISALLOWED_PROCESS debounce
+    for (const fn of winListeners.get('blur') ?? []) fn()
+    assert.deepEqual(blurs, ['WINDOW_BLUR'])
+
+    // Native monitor clears then re-detects MULTI_MONITOR -> reports a 2nd time
+    snapshotDisplayCount = 1
+    await act(async () => {
+      pollCb()
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    assert.equal(securityEvents.filter((e) => e.eventType === 'MULTI_MONITOR').length, 1)
+
+    snapshotDisplayCount = 2
+    await act(async () => {
+      pollCb()
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    assert.equal(securityEvents.filter((e) => e.eventType === 'MULTI_MONITOR').length, 2)
+
+    // Missing WindowsAgent fires onAgentDisconnect ONCE across repeated scans (no spam)
+    windowsAgentPresent = false
+    await act(async () => {
+      pollCb()
+      await new Promise((r) => setTimeout(r, 10))
+      pollCb()
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    assert.equal(agentDisconnects.length, 1)
+
+    // Late snapshot resolving AFTER unmount must NOT trigger onAgentDisconnect or onSecurityEvent
+    windowsAgentPresent = true
+    await act(async () => {
+      pollCb()
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    let resolveLateSnapshot = null
+    deferNextSnapshotResolve = (res) => {
+      resolveLateSnapshot = res
+    }
+    pollCb()
+    await act(async () => {
+      rootInstance.unmount()
+    })
+    resolveLateSnapshot?.(null)
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(agentDisconnects.length, 1, 'late snapshot after unmount must be ignored')
+  } finally {
+    globalThis.document = originals.document
+    globalThis.window = originals.window
+    globalThis.IS_REACT_ACT_ENVIRONMENT = originals.IS_REACT_ACT_ENVIRONMENT
+  }
+})
+
+test('M4 Anti-Cheat Audit Runtime: App shows amber warnings for contextmenu/blur 1-3 without mixing counts, blocks immediately on blur 4 without overwriting SERVER_LOCKED, and handles Lobby LOCKED/cancelled', async () => {
+  const { createRoot } = require('react-dom/client')
+  const { act } = require('react')
+  const App = require('../node_modules/.tmp/test-dist/App.js').default
+
+  async function runAuditScenario(mode) {
+    const originals = {
+      document: globalThis.document,
+      window: globalThis.window,
+      navigator: globalThis.navigator,
+      indexedDB: globalThis.indexedDB,
+      fetch: globalThis.fetch,
+      MediaRecorder: globalThis.MediaRecorder,
+      AudioContext: globalThis.AudioContext,
+      requestAnimationFrame: globalThis.requestAnimationFrame,
+      cancelAnimationFrame: globalThis.cancelAnimationFrame,
+      IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+      DateNow: Date.now,
+    }
+    const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+
+    class FakeNode {
+      constructor(nodeType, nodeName) {
+        this.nodeType = nodeType
+        this.nodeName = nodeName
+        this.parentNode = null
+        this.childNodes = []
+        this.ownerDocument = null
+        this.listeners = new Map()
+      }
+      get firstChild() { return this.childNodes[0] ?? null }
+      get lastChild() { return this.childNodes[this.childNodes.length - 1] ?? null }
+      get nextSibling() {
+        if (!this.parentNode) return null
+        const idx = this.parentNode.childNodes.indexOf(this)
+        return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null
+      }
+      appendChild(child) { return this.insertBefore(child, null) }
+      insertBefore(child, refChild) {
+        if (child.nodeType === 11) {
+          for (const item of [...child.childNodes]) this.insertBefore(item, refChild)
+          return child
+        }
+        if (child.parentNode) child.parentNode.removeChild(child)
+        child.parentNode = this
+        child.ownerDocument = this.nodeType === 9 ? this : this.ownerDocument
+        if (!refChild) this.childNodes.push(child)
+        else {
+          const idx = this.childNodes.indexOf(refChild)
+          if (idx >= 0) this.childNodes.splice(idx, 0, child)
+          else this.childNodes.push(child)
+        }
+        return child
+      }
+      removeChild(child) {
+        const idx = this.childNodes.indexOf(child)
+        if (idx >= 0) { this.childNodes.splice(idx, 1); child.parentNode = null }
+        return child
+      }
+      addEventListener(type, fn) {
+        const set = this.listeners.get(type) ?? new Set()
+        set.add(fn)
+        this.listeners.set(type, set)
+      }
+      removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn) }
+      dispatchEvent(event) {
+        event.target ??= this
+        event.preventDefault ??= () => {}
+        event.stopPropagation ??= () => {}
+        let current = this
+        while (current) {
+          event.currentTarget = current
+          const set = current.listeners.get(event.type)
+          if (set) for (const fn of Array.from(set)) fn(event)
+          current = current.parentNode
+        }
+        return true
+      }
+    }
+    class FakeText extends FakeNode {
+      constructor(text) { super(3, '#text'); this._text = String(text) }
+      get nodeValue() { return this._text }
+      set nodeValue(val) { this._text = String(val) }
+      get textContent() { return this._text }
+      set textContent(val) { this._text = String(val) }
+    }
+    class FakeComment extends FakeNode {
+      constructor(text) { super(8, '#comment'); this._text = String(text) }
+      get nodeValue() { return this._text }
+      set nodeValue(val) { this._text = String(val) }
+    }
+    class FakeElement extends FakeNode {
+      constructor(tagName) {
+        super(1, tagName.toUpperCase())
+        this.tagName = tagName.toUpperCase()
+        this.attrs = new Map()
+        this.style = {}
+        this._value = ''
+        this.disabled = false
+        this.type = ''
+        this.id = ''
+        this.className = ''
+        this.isContentEditable = false
+      }
+      get value() { return this._value }
+      set value(val) { this._value = String(val ?? '') }
+      get textContent() { return this.childNodes.map((c) => c.textContent ?? '').join('') }
+      set textContent(val) {
+        for (const c of [...this.childNodes]) this.removeChild(c)
+        if (val !== '' && val !== null && val !== undefined) {
+          this.appendChild(this.ownerDocument.createTextNode(String(val)))
+        }
+      }
+      setAttribute(name, val) {
+        const str = String(val)
+        this.attrs.set(name, str)
+        if (name === 'id') this.id = str
+        if (name === 'class') this.className = str
+        if (name === 'type') this.type = str
+        if (name === 'disabled') this.disabled = true
+      }
+      getAttribute(name) { return this.attrs.get(name) ?? null }
+      removeAttribute(name) { this.attrs.delete(name); if (name === 'disabled') this.disabled = false }
+      hasAttribute(name) { return this.attrs.has(name) }
+      focus() {}
+      blur() {}
+    }
+
+    const doc = new FakeNode(9, '#document')
+    doc.visibilityState = 'visible'
+    doc.activeElement = null
+    doc.createElement = (tag) => { const el = new FakeElement(tag); el.ownerDocument = doc; return el }
+    doc.createElementNS = (_ns, tag) => doc.createElement(tag)
+    doc.createTextNode = (text) => { const n = new FakeText(text); n.ownerDocument = doc; return n }
+    doc.createComment = (text) => { const n = new FakeComment(text); n.ownerDocument = doc; return n }
+    doc.createDocumentFragment = () => { const f = new FakeNode(11, '#document-fragment'); f.ownerDocument = doc; return f }
+    doc.documentElement = doc.createElement('html')
+    doc.head = doc.createElement('head')
+    doc.body = doc.createElement('body')
+    doc.appendChild(doc.documentElement)
+    doc.documentElement.appendChild(doc.head)
+    doc.documentElement.appendChild(doc.body)
+
+    const findAll = (rootNode, predicate, out = []) => {
+      if (predicate(rootNode)) out.push(rootNode)
+      for (const child of rootNode.childNodes ?? []) findAll(child, predicate, out)
+      return out
+    }
+    const findById = (rootNode, id) => findAll(rootNode, (n) => n.id === id)[0]
+    const findButton = (rootNode, label) => findAll(rootNode, (n) => n.tagName === 'BUTTON' && n.textContent.includes(label))[0]
+    const setInputValue = (el, value) => {
+      const k = Object.keys(el).find((key) => key.startsWith('__reactProps$'))
+      el.value = value
+      if (k && el[k]?.onChange) el[k].onChange({ target: el, currentTarget: el })
+    }
+    const clickEl = (el) => {
+      const k = Object.keys(el).find((key) => key.startsWith('__reactProps$'))
+      if (k && el[k]?.onClick) return el[k].onClick({ preventDefault: () => {}, target: el, currentTarget: el })
+      return el.dispatchEvent({ type: 'click', bubbles: true, cancelable: true })
+    }
+    const submitForm = (formEl) => {
+      const k = Object.keys(formEl).find((key) => key.startsWith('__reactProps$'))
+      if (k && formEl[k]?.onSubmit) return formEl[k].onSubmit({ preventDefault: () => {}, target: formEl, currentTarget: formEl })
+      return formEl.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true })
+    }
+
+    let virtualNow = originals.DateNow()
+    Date.now = () => virtualNow
+
+    let rafId = 0
+    let fakePerfNow = 0
+    const origPerfNow = performance.now.bind(performance)
+    performance.now = () => fakePerfNow
+    const rafTimers = new Map()
+    const winListeners = new Map()
+    let lobbyPollCb = null
+    let currentTicketCallCount = 0
+    let blurApiCount = 0
+    let disallowedApiCount = 0
+    let resolveDelayedBlur4 = null
+    let antiCheatOffline = mode === 'offline-blur-lock-no-bypass'
+
+    const fakeWindow = {
+      document: doc,
+      HTMLElement: FakeElement,
+      HTMLInputElement: FakeElement,
+      HTMLTextAreaElement: FakeElement,
+      HTMLIFrameElement: class FakeHTMLIFrameElement {},
+      setInterval: (fn, ms, ...args) => {
+        if (ms === 5_000) lobbyPollCb = fn
+        return globalThis.setInterval(fn, ms, ...args)
+      },
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: (type, fn) => {
+        const set = winListeners.get(type) ?? new Set()
+        set.add(fn)
+        winListeners.set(type, set)
+      },
+      removeEventListener: (type, fn) => winListeners.get(type)?.delete(fn),
+      kioskApi: {
+        getRuntimeInfo: async () => ({
+          appName: 'Oral Exam Desktop Kiosk',
+          appVersion: '0.1.1',
+          isPackaged: false,
+          isKioskMode: true,
+          altTabTestMode: false,
+          platform: 'win32',
+          apiBaseUrl: 'http://127.0.0.1:5000/api/v1',
+          deviceId: 'oes-win-1234567890abcdef',
+          kioskVersion: 'desktop-kiosk-0.1.1',
+          displayCount: 1,
+          isFullscreen: true,
+          windowsAgentAvailable: true,
+        }),
+        getSecuritySnapshot: async () => ({
+          deviceId: 'oes-win-1234567890abcdef',
+          displayCount: 1,
+          isFullscreen: true,
+          windowsAgent: {
+            deviceFingerprint: 'oes-win-1234567890abcdef',
+            displayCount: 1,
+            vmDetected: false,
+            vmIndicators: [],
+            remoteControlDetected: false,
+            remoteControlProcesses: [],
+            disallowedProcesses: [],
+            probedAtUtc: '2026-11-27T08:00:00Z',
+          },
+        }),
+        authorizeExitAfterSubmit: async () => true,
+        requestExit: async () => true,
+        onSecurityEvent: () => () => {},
+      },
+    }
+    doc.defaultView = fakeWindow
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true
+    globalThis.document = doc
+    globalThis.window = fakeWindow
+    globalThis.HTMLInputElement = FakeElement
+    globalThis.HTMLTextAreaElement = FakeElement
+    globalThis.indexedDB = createFakeIndexedDb()
+
+    let resolvePendingMic = null
+    let lateMicTrackStopped = false
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        mediaDevices: {
+          getUserMedia: async () => {
+            if (mode === 'precheck-cancel-mic') {
+              return new Promise((resolve) => {
+                resolvePendingMic = () => {
+                  const track = {
+                    readyState: 'live',
+                    stop() {
+                      this.readyState = 'ended'
+                      lateMicTrackStopped = true
+                    },
+                    onended: null,
+                  }
+                  resolve({ getTracks: () => [track], getAudioTracks: () => [track] })
+                }
+              })
+            }
+            const track = { readyState: 'live', stop() { this.readyState = 'ended' }, onended: null }
+            return { getTracks: () => [track], getAudioTracks: () => [track] }
+          },
+        },
+      },
+    })
+    globalThis.requestAnimationFrame = (cb) => {
+      rafId += 1
+      const id = rafId
+      const timer = setTimeout(() => {
+        rafTimers.delete(id)
+        fakePerfNow += 31_000
+        cb(fakePerfNow)
+      }, 1)
+      rafTimers.set(id, timer)
+      return id
+    }
+    globalThis.cancelAnimationFrame = (id) => {
+      const timer = rafTimers.get(id)
+      if (timer) { clearTimeout(timer); rafTimers.delete(id) }
+    }
+    globalThis.AudioContext = class FakeAudioContext {
+      createAnalyser() { return { fftSize: 2048, getByteTimeDomainData: (arr) => arr.fill(160) } }
+      createMediaStreamSource() { return { connect() {} } }
+      close() { return Promise.resolve() }
+    }
+    globalThis.MediaRecorder = class FakeMediaRecorder {
+      constructor() { this.state = 'inactive'; this.ondataavailable = null; this.onstop = null }
+      start() { this.state = 'recording' }
+      stop() { this.state = 'inactive'; this.onstop?.() }
+    }
+
+    const nowIso = new Date(virtualNow).toISOString()
+    const endIso = new Date(virtualNow + 600_000).toISOString()
+
+    globalThis.fetch = async (url, init) => {
+      const urlStr = String(url)
+      if (urlStr.endsWith('/auth/kiosk/password-login')) {
+        return jsonResponse({
+          accessToken: 'acc-audit',
+          refreshToken: 'ref-audit',
+          tokenType: 'Bearer',
+          expiresIn: 900,
+          mustChangePassword: false,
+          user: { id: 'u1', email: 'sv@fpt.edu.vn', fullName: 'SV Audit', role: 'student' },
+        })
+      }
+      if (urlStr.endsWith('/official-exams/tickets/current')) {
+        currentTicketCallCount += 1
+        if (mode === 'lobby-locked') {
+          const isThirdCall = currentTicketCallCount >= 3
+          return jsonResponse({
+            id: 't-lobby-lock',
+            shiftId: 's1',
+            shiftName: 'Ca 1',
+            roomLab: 'Phòng 101',
+            startTime: nowIso,
+            endTime: endIso,
+            shiftStatus: 'scheduled',
+            sessionTitle: 'Thi cuoi ky',
+            studentId: 'u1',
+            seatNumber: 1,
+            status: isThirdCall ? 'LOCKED' : 'IN_PROGRESS',
+            isExamPublished: false,
+            isKioskLocked: isThirdCall,
+            examSetId: 'set1',
+            examSetCode: 'DE01',
+            examInputMode: 'VoiceOnly',
+            transcriptBufferSeconds: 60,
+            hasFollowUp: false,
+            maxFollowUpQuestions: 0,
+            serverNowUtc: nowIso,
+            questions: [],
+          })
+        }
+        return jsonResponse({
+          id: 't-audit',
+          shiftId: 's1',
+          shiftName: 'Ca 1',
+          roomLab: 'Phòng 101',
+          startTime: nowIso,
+          endTime: endIso,
+          shiftStatus: 'in_progress',
+          sessionTitle: 'Thi cuoi ky',
+          studentId: 'u1',
+          seatNumber: 1,
+          status: 'IN_PROGRESS',
+          isExamPublished: true,
+          examSetId: 'set1',
+          examSetCode: 'DE01',
+          examInputMode: 'VoiceOnly',
+          transcriptBufferSeconds: 60,
+          hasFollowUp: false,
+          maxFollowUpQuestions: 0,
+          serverNowUtc: nowIso,
+          questions: makeTicket().questions,
+        })
+      }
+      if (urlStr.endsWith('/check-in')) {
+        return jsonResponse({
+          id: mode === 'lobby-locked' ? 't-lobby-lock' : 't-audit',
+          shiftId: 's1',
+          studentId: 'u1',
+          seatNumber: 1,
+          status: 'IN_PROGRESS',
+          checkedInAt: nowIso,
+          activeSessionToken: 'kiosk-tok-audit',
+        })
+      }
+      if (urlStr.endsWith('/official-exams/tickets/t-audit') || urlStr.endsWith('/official-exams/tickets/t-lobby-lock')) {
+        const lockedByServerBlur = mode === 'offline-blur-lock-no-bypass' && blurApiCount >= 4
+        return jsonResponse({
+          ticketId: mode === 'lobby-locked' ? 't-lobby-lock' : 't-audit',
+          shiftId: 's1',
+          status: lockedByServerBlur ? 'LOCKED' : 'IN_PROGRESS',
+          isExamPublished: mode !== 'lobby-locked',
+          isKioskLocked: lockedByServerBlur,
+          violationCount: blurApiCount,
+          maxViolations: 3,
+          lockThreshold: 4,
+          remainingStrikes: Math.max(0, 4 - blurApiCount),
+          serverNowUtc: nowIso,
+          deviceId: 'oes-win-1234567890abcdef',
+          deviceUnlockCount: 0,
+          followUps: [],
+        })
+      }
+      if (urlStr.endsWith('/heartbeat')) {
+        return jsonResponse({
+          ticketId: mode === 'lobby-locked' ? 't-lobby-lock' : 't-audit',
+          shiftId: 's1',
+          ticketStatus: 'IN_PROGRESS',
+          shiftStatus: mode === 'lobby-locked' ? 'scheduled' : 'in_progress',
+          serverUtcNow: nowIso,
+          remainingShiftSeconds: 500,
+          isLocked: false,
+          deviceUnlockRequired: false,
+          shouldTerminateExam: false,
+          notice: null,
+        })
+      }
+      if (urlStr.endsWith('/official-exams/anti-cheat/log')) {
+        if (antiCheatOffline) {
+          throw new TypeError('Failed to fetch')
+        }
+        const body = JSON.parse(String(init?.body ?? '{}'))
+        if (body.eventType === 'WINDOW_BLUR') {
+          blurApiCount += 1
+          const currentBlur = blurApiCount
+          if (currentBlur >= 4) {
+            const lockedResponse = jsonResponse({
+              id: 'log-blur-4',
+              clientEventId: body.clientEventId,
+              ticketId: body.ticketId,
+              shiftId: body.shiftId,
+              studentId: body.studentId,
+              eventType: 'WINDOW_BLUR',
+              severity: 'critical',
+              details: body.details,
+              violationCount: currentBlur,
+              isLocked: true,
+              maxViolations: 3,
+              lockThreshold: 4,
+              remainingStrikes: 0,
+              occurredAt: nowIso,
+            })
+            if (mode === 'offline-blur-lock-no-bypass') {
+              return lockedResponse
+            }
+            return new Promise((resolve) => {
+              resolveDelayedBlur4 = () => resolve(lockedResponse)
+            })
+          }
+          return jsonResponse({
+            id: `log-blur-${currentBlur}`,
+            clientEventId: body.clientEventId,
+            ticketId: body.ticketId,
+            shiftId: body.shiftId,
+            studentId: body.studentId,
+            eventType: 'WINDOW_BLUR',
+            severity: currentBlur >= 3 ? 'critical' : 'high',
+            details: body.details,
+            violationCount: currentBlur,
+            isLocked: false,
+            maxViolations: 3,
+            lockThreshold: 4,
+            remainingStrikes: Math.max(0, 4 - currentBlur),
+            occurredAt: nowIso,
+          })
+        }
+        disallowedApiCount += 1
+        return jsonResponse({
+          id: `log-dis-${disallowedApiCount}`,
+          clientEventId: body.clientEventId,
+          ticketId: body.ticketId,
+          shiftId: body.shiftId,
+          studentId: body.studentId,
+          eventType: body.eventType,
+          severity: 'medium',
+          details: body.details,
+          violationCount: 6, // Simulate 6 right-click/copy logs while blurCount is still 0
+          isLocked: false,
+          maxViolations: 3,
+          lockThreshold: 4,
+          remainingStrikes: Math.max(0, 4 - blurApiCount),
+          occurredAt: nowIso,
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${urlStr}`)
+    }
+
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const rootInstance = createRoot(container)
+
+    try {
+      await act(async () => {
+        rootInstance.render(React.createElement(App))
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      await act(async () => {
+        setInputValue(findById(container, 'username'), 'sv01')
+        setInputValue(findById(container, 'password'), 'Pass1234!')
+      })
+      await act(async () => {
+        submitForm(findAll(container, (n) => n.tagName === 'FORM')[0])
+        await new Promise((r) => setTimeout(r, 30))
+      })
+      await act(async () => {
+        clickEl(findButton(container, 'Bắt đầu kiểm tra'))
+        await new Promise((r) => setTimeout(r, 25))
+      })
+      if (mode === 'precheck-cancel-mic') {
+        // Returning to Sign-In while getUserMedia is still pending must stay clickable, stop late track, and never lock SignInScreen
+        const backBtn = findButton(container, 'Quay về đăng nhập')
+        assert.ok(backBtn, 'PreCheckScreen must render Quay về đăng nhập button')
+        assert.equal(backBtn.disabled, false, 'Quay về đăng nhập must stay enabled during mic test')
+        await act(async () => {
+          clickEl(backBtn)
+          await new Promise((r) => setTimeout(r, 15))
+        })
+        assert.equal(typeof resolvePendingMic, 'function', 'getUserMedia must have been invoked')
+        await act(async () => {
+          resolvePendingMic()
+          await new Promise((r) => setTimeout(r, 25))
+        })
+        assert.equal(lateMicTrackStopped, true, 'late-resolving mic track must be stopped immediately after leaving PreCheckScreen')
+        const loginBtn = findButton(container, 'Đăng nhập')
+        assert.ok(loginBtn, 'must be back on SignInScreen')
+        assert.equal(loginBtn.disabled, false, 'SignInScreen submit button must NOT be stuck disabled (busy=false)')
+        return
+      }
+      await act(async () => {
+        clickEl(findButton(container, 'Điểm danh và vào phòng chờ'))
+        await new Promise((r) => setTimeout(r, 25))
+      })
+
+      if (mode === 'lobby-locked') {
+        assert.equal(typeof lobbyPollCb, 'function', 'Lobby polling interval must be active for scheduled shift')
+        await act(async () => {
+          lobbyPollCb()
+          await new Promise((r) => setTimeout(r, 30))
+        })
+        assert.match(container.textContent, /Phiên thi đã tạm dừng/)
+        assert.match(container.textContent, /Vé thi đã bị khóa từ hệ thống/)
+        return
+      }
+
+      // Enter ExamScreen
+      await act(async () => {
+        clickEl(findButton(container, 'Bắt đầu làm bài'))
+        await new Promise((r) => setTimeout(r, 25))
+      })
+
+      if (mode === 'offline-blur-lock-no-bypass') {
+        // Trigger 4 blurs while offline -> queued in IndexedDB (after retryOnce backoff), locally locked to BlockedScreen (ANTI_CHEAT)
+        for (let step = 1; step <= 4; step += 1) {
+          virtualNow += 1_000
+          await act(async () => {
+            for (const fn of winListeners.get('blur') ?? []) fn()
+            await new Promise((r) => setTimeout(r, 20))
+          })
+        }
+        // Wait for retryOnce backoff + IndexedDB savePendingAntiCheatLog to settle on BlockedScreen
+        for (let attempt = 0; attempt < 40 && !/Phiên thi đã bị tạm khóa/.test(container.textContent); attempt += 1) {
+          await act(async () => {
+            await new Promise((r) => setTimeout(r, 50))
+          })
+        }
+        assert.equal(blurApiCount, 0, 'offline blurs must be queued locally rather than reaching server')
+        assert.match(container.textContent, /Phiên thi đã bị tạm khóa/)
+
+        // Reconnect network and click "Kiểm tra lại trạng thái vé" -> MUST flush all 4 blurs to server and remain locked (NO bypass)
+        antiCheatOffline = false
+        await act(async () => {
+          clickEl(findButton(container, 'Kiểm tra lại trạng thái vé'))
+          await new Promise((r) => setTimeout(r, 60))
+        })
+        assert.equal(blurApiCount, 4, 'all 4 queued offline WINDOW_BLUR logs must be flushed to server without wiping')
+        assert.match(container.textContent, /Phiên thi đã tạm dừng/)
+        assert.doesNotMatch(container.textContent, /Kiểm tra thiết bị trước giờ thi/)
+        return
+      }
+
+      // 1. Right-click shows amber .banner-warning and NEVER mixes violationCount=6 into blurCount (stays 0/3)
+      await act(async () => {
+        doc.dispatchEvent({ type: 'contextmenu' })
+        await new Promise((r) => setTimeout(r, 25))
+      })
+      const warnBannersAfterRightClick = findAll(
+        container,
+        (n) => n.tagName === 'DIV' && n.className.includes('banner-warning'),
+      )
+      assert.equal(warnBannersAfterRightClick.length, 1)
+      assert.match(warnBannersAfterRightClick[0].textContent, /Cảnh báo quy chế phòng thi/)
+      assert.match(container.textContent, /Mất tiêu điểm: 0\/3/)
+
+      // 2. Blur #1, #2, #3 render accurate amber warnings with remaining strikes
+      for (const [step, expectedPattern] of [
+        [1, /Cảnh báo mất tiêu điểm \(1\/3\).*Còn 3 lần nữa/],
+        [2, /Cảnh báo mất tiêu điểm \(2\/3\).*Còn 2 lần nữa/],
+        [3, /Cảnh báo mất tiêu điểm cuối cùng \(3\/3\)/],
+      ]) {
+        virtualNow += 1_000
+        await act(async () => {
+          for (const fn of winListeners.get('blur') ?? []) fn()
+          await new Promise((r) => setTimeout(r, 25))
+        })
+        const banners = findAll(
+          container,
+          (n) => n.tagName === 'DIV' && n.className.includes('banner-warning'),
+        )
+        assert.equal(banners.length, 1, `blur #${step} must render banner-warning`)
+        assert.match(banners[0].textContent, expectedPattern)
+        assert.match(container.textContent, new RegExp(`Mất tiêu điểm: ${step}/3`))
+      }
+
+      // 3. Blur #4 immediately halts recording (even while server response is pending) and settles cleanly as SERVER_LOCKED
+      virtualNow += 1_000
+      await act(async () => {
+        for (const fn of winListeners.get('blur') ?? []) fn()
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      // Clicking Ghi âm while blur #4 log is still in flight must NOT start recording
+      const recBtn = findButton(container, 'Ghi âm')
+      if (recBtn) {
+        await act(async () => {
+          clickEl(recBtn)
+          await new Promise((r) => setTimeout(r, 10))
+        })
+        assert.equal(
+          findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Dừng ghi âm').length,
+          0,
+          'recording must be blocked immediately once blur #4 triggers',
+        )
+      }
+
+      assert.equal(typeof resolveDelayedBlur4, 'function', 'blur #4 anti-cheat request must be in flight')
+      await act(async () => {
+        resolveDelayedBlur4()
+        await new Promise((r) => setTimeout(r, 30))
+      })
+      // Must preserve SERVER_LOCKED heading ("Phiên thi đã tạm dừng") and NOT overwrite to ANTI_CHEAT ("Phiên thi đã bị tạm khóa")
+      assert.match(container.textContent, /Phiên thi đã tạm dừng/)
+      assert.match(container.textContent, /vượt quá 3 lần mất tiêu điểm/)
+      assert.doesNotMatch(container.textContent, /Phiên thi đã bị tạm khóa/)
+    } finally {
+      for (const timer of rafTimers.values()) clearTimeout(timer)
+      rafTimers.clear()
+      await act(async () => {
+        rootInstance.unmount()
+      })
+      Date.now = originals.DateNow
+      performance.now = origPerfNow
+      globalThis.document = originals.document
+      globalThis.window = originals.window
+      if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc)
+      globalThis.indexedDB = originals.indexedDB
+      globalThis.fetch = originals.fetch
+      globalThis.MediaRecorder = originals.MediaRecorder
+      globalThis.AudioContext = originals.AudioContext
+      globalThis.requestAnimationFrame = originals.requestAnimationFrame
+      globalThis.cancelAnimationFrame = originals.cancelAnimationFrame
+      globalThis.IS_REACT_ACT_ENVIRONMENT = originals.IS_REACT_ACT_ENVIRONMENT
+      delete globalThis.HTMLInputElement
+      delete globalThis.HTMLTextAreaElement
+    }
+  }
+
+  await runAuditScenario('exam-anticheat')
+  await runAuditScenario('lobby-locked')
+  await runAuditScenario('precheck-cancel-mic')
+  await runAuditScenario('offline-blur-lock-no-bypass')
 })

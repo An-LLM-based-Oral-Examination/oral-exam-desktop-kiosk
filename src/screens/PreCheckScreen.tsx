@@ -8,10 +8,12 @@ interface PreCheckScreenProps {
   platform: string
   securitySnapshot: KioskSecuritySnapshot | null
   scanningEnvironment: boolean
+  testingMic?: boolean
   busy: boolean
   onTest: () => Promise<void>
   onRescanEnvironment: () => Promise<void>
   onCheckIn: () => Promise<void>
+  onReturnToSignIn?: () => void
 }
 
 export function PreCheckScreen({
@@ -24,10 +26,12 @@ export function PreCheckScreen({
   platform,
   securitySnapshot,
   scanningEnvironment,
+  testingMic = false,
   busy,
   onTest,
   onRescanEnvironment,
   onCheckIn,
+  onReturnToSignIn,
 }: PreCheckScreenProps) {
   const clampedDb = Math.max(0, Math.min(100, micLevel))
   const timerPercent = Math.max(0, Math.min(100, Math.round((micTestSeconds / 30) * 100)))
@@ -82,8 +86,8 @@ export function PreCheckScreen({
             <span className={`mic-db-value ${isPassingLevel ? 'is-passing' : ''}`}>{clampedDb}</span>
             <span className="mic-db-unit">dB (yêu cầu ≥ 60 dB)</span>
           </div>
-          <button className="btn btn-secondary" type="button" onClick={onTest} disabled={busy}>
-            {busy ? `Đang đo (${micTestSeconds}/30s)…` : microphoneReady ? 'Kiểm tra lại micro' : 'Bắt đầu kiểm tra (30s)'}
+          <button className="btn btn-secondary" type="button" onClick={onTest} disabled={busy || testingMic}>
+            {testingMic ? `Đang đo (${micTestSeconds}/30s)…` : microphoneReady ? 'Kiểm tra lại micro' : 'Bắt đầu kiểm tra (30s)'}
           </button>
         </div>
 
@@ -151,7 +155,7 @@ export function PreCheckScreen({
               className="btn btn-ghost"
               type="button"
               onClick={onRescanEnvironment}
-              disabled={scanningEnvironment || busy}
+              disabled={scanningEnvironment || busy || testingMic}
             >
               {scanningEnvironment ? 'Đang quét…' : 'Quét lại môi trường'}
             </button>
@@ -165,10 +169,20 @@ export function PreCheckScreen({
       ) : null}
 
       <div className="action-bar">
+        {onReturnToSignIn ? (
+          <button
+            className="btn btn-secondary"
+            type="button"
+            disabled={busy}
+            onClick={onReturnToSignIn}
+          >
+            Quay về đăng nhập
+          </button>
+        ) : null}
         <button
           className="btn btn-primary"
           type="button"
-          disabled={!microphoneReady || busy || scanningEnvironment || blockedByEnvironment}
+          disabled={!microphoneReady || busy || testingMic || scanningEnvironment || blockedByEnvironment}
           onClick={onCheckIn}
         >
           Điểm danh và vào phòng chờ →

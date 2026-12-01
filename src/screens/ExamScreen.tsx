@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ActiveFollowUpState, StudentWorkstationTicket } from '../types/mf04.types'
-import { formatDuration } from '../utils/formatters'
+import { formatDuration, formatRoomLab } from '../utils/formatters'
 import { resolveQuestionImageUrl } from '../utils/question-image'
 import { evaluateTranscriptEdit } from '../utils/transcript-diff'
 
@@ -129,14 +129,14 @@ export function ExamScreen({
             <div className="practice-exam-title-group">
               <p className="practice-exam-eyebrow">{ticket.sessionTitle}</p>
               <h1 id="exam-heading" className="practice-exam-title">
-                {ticket.shiftName} · Phòng {ticket.roomLab} · Ghế #{ticket.seatNumber}
+                {ticket.shiftName} · {formatRoomLab(ticket.roomLab)} · Ghế #{ticket.seatNumber}
               </h1>
             </div>
 
             <div className="practice-exam-banner-meta">
               <span
                 className={`practice-focus-pill ${blurCount > 0 ? 'is-alert' : ''}`}
-                title="Số lần mất tiêu điểm cửa sổ"
+                title="Tối đa 3 lần mất tiêu điểm — chạm lần thứ 4 hệ thống tự động khóa vé thi"
               >
                 Mất tiêu điểm: {blurCount}/3
               </span>
@@ -192,6 +192,7 @@ export function ExamScreen({
                   src={resolvedImageUrl}
                   alt={question.imageDescription ?? `Hình minh họa cho ${question.title}`}
                   loading="lazy"
+                  draggable={false}
                   referrerPolicy="no-referrer"
                   onError={() => {
                     setImageLoadFailed(true)

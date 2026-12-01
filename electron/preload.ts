@@ -36,7 +36,7 @@ type SecuritySnapshot = {
 }
 
 type SecurityEventPayload = {
-  eventType: 'WINDOW_BLUR' | 'TAB_SWITCH' | 'FULLSCREEN_EXIT' | 'MULTI_MONITOR'
+  eventType: 'WINDOW_BLUR' | 'TAB_SWITCH' | 'FULLSCREEN_EXIT' | 'MULTI_MONITOR' | 'DISALLOWED_PROCESS'
   details: string
   timestampUtc: string
 }

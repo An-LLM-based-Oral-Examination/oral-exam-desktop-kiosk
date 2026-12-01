@@ -1413,6 +1413,8 @@ textarea:focus-visible {
 .practice-question-section {
   padding-bottom: 1.35rem;
   border-bottom: 1px solid rgba(130, 174, 219, 0.45);
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .practice-question-section.has-image {
@@ -1438,6 +1440,7 @@ textarea:focus-visible {
   max-height: 240px;
   object-fit: contain;
   border-radius: 10px;
+  -webkit-user-drag: none;
 }
 
 .practice-question-figure figcaption {

@@ -1,5 +1,5 @@
 import type { StudentWorkstationTicket } from '../types/mf04.types'
-import { formatDateTime } from '../utils/formatters'
+import { formatDateTime, formatRoomLab, normalizeShiftStatus } from '../utils/formatters'
 
 interface LobbyScreenProps {
   ticket: StudentWorkstationTicket
@@ -9,6 +9,18 @@ interface LobbyScreenProps {
   onStart: () => Promise<void>
   onResumeSubmit: () => Promise<void>
   onRefreshTicket?: () => Promise<void>
+  onReturnToSignIn?: () => void
+}
+
+const SHIFT_STATUS_LABELS: Record<string, string> = {
+  scheduled: 'Chưa mở ca',
+  in_progress: 'Đang diễn ra',
+  completed: 'Đã kết thúc',
+  cancelled: 'Đã hủy',
+}
+
+function formatShiftStatusLabel(status: string): string {
+  return SHIFT_STATUS_LABELS[status.trim().toLowerCase()] ?? status
 }
 
 export function LobbyScreen({
@@ -19,11 +31,16 @@ export function LobbyScreen({
   onStart,
   onResumeSubmit,
   onRefreshTicket,
+  onReturnToSignIn,
 }: LobbyScreenProps) {
+  const normalizedShiftStatus = normalizeShiftStatus(ticket.shiftStatus)
+  const isShiftTerminated = normalizedShiftStatus === 'completed' || normalizedShiftStatus === 'cancelled'
   const isWaitingForExamPublish =
+    isShiftTerminated ||
     ticket.questions.length === 0 ||
-    ticket.shiftStatus.toLowerCase() !== 'in_progress' ||
+    normalizedShiftStatus !== 'in_progress' ||
     ticket.isExamPublished === false
+  const roomLabel = formatRoomLab(ticket.roomLab)
 
   return (
     <section aria-labelledby="lobby-heading">
@@ -35,10 +52,10 @@ export function LobbyScreen({
             {ticket.shiftName} · {formatDateTime(ticket.startTime)} – {formatDateTime(ticket.endTime)}
           </p>
         </div>
-        <div className="seat-badge" aria-label={`Phòng ${ticket.roomLab}, số máy ${ticket.seatNumber}`}>
+        <div className="seat-badge" aria-label={`${roomLabel}, số máy ${ticket.seatNumber}`}>
           <span>Số máy</span>
           <strong>{ticket.seatNumber}</strong>
-          <span>Phòng {ticket.roomLab}</span>
+          <span>{roomLabel}</span>
         </div>
       </div>
 
@@ -60,11 +77,16 @@ export function LobbyScreen({
           </div>
         </div>
 
-        {isWaitingForExamPublish ? (
+        {isShiftTerminated ? (
+          <div className="rules-note" role="alert">
+            <strong>Ca thi không còn mở ({formatShiftStatusLabel(ticket.shiftStatus)}):</strong> Không thể bắt
+            đầu làm bài cho ca thi này. Vui lòng báo Giám thị hoặc Cán bộ Khảo thí.
+          </div>
+        ) : isWaitingForExamPublish ? (
           <div className="rules-note" role="status">
             <strong>Đã điểm danh thành công:</strong> Ca thi đang ở trạng thái chờ mở hoặc chưa công bố bộ đề
-            (<code>{ticket.shiftStatus}</code>). Hệ thống đang tự động kiểm tra định kỳ để nhận đề ngay khi Cán bộ
-            Khảo thí mở ca.
+            ({formatShiftStatusLabel(ticket.shiftStatus)}). Hệ thống đang tự động kiểm tra định kỳ để nhận đề ngay
+            khi Cán bộ Khảo thí mở ca.
           </div>
         ) : (
           <div className="rules-note">
@@ -74,7 +96,12 @@ export function LobbyScreen({
         )}
 
         <div className="action-bar">
-          {isWaitingForExamPublish && onRefreshTicket ? (
+          {isShiftTerminated && onReturnToSignIn ? (
+            <button className="btn btn-secondary" type="button" onClick={onReturnToSignIn}>
+              Quay về đăng nhập
+            </button>
+          ) : null}
+          {isWaitingForExamPublish && !isShiftTerminated && onRefreshTicket ? (
             <button
               className="btn btn-secondary"
               type="button"
@@ -90,11 +117,13 @@ export function LobbyScreen({
             disabled={isWaitingForExamPublish}
             onClick={hasCompleteDraft ? onResumeSubmit : onStart}
           >
-            {isWaitingForExamPublish
-              ? 'Đang chờ mở ca & phát đề…'
-              : hasCompleteDraft
-                ? 'Gửi lại bản nháp đã lưu →'
-                : 'Bắt đầu làm bài →'}
+            {isShiftTerminated
+              ? `Ca thi ${formatShiftStatusLabel(ticket.shiftStatus).toLowerCase()}`
+              : isWaitingForExamPublish
+                ? 'Đang chờ mở ca & phát đề…'
+                : hasCompleteDraft
+                  ? 'Gửi lại bản nháp đã lưu →'
+                  : 'Bắt đầu làm bài →'}
           </button>
         </div>
       </div>

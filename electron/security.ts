@@ -6,6 +6,7 @@ export type KioskSecurityEventType =
   | 'TAB_SWITCH'
   | 'FULLSCREEN_EXIT'
   | 'MULTI_MONITOR'
+  | 'DISALLOWED_PROCESS'
 
 export interface KioskSecurityEvent {
   eventType: KioskSecurityEventType
@@ -36,7 +37,9 @@ export function configureWindowSecurity(
   window: BrowserWindow,
   electronDirectory: string,
   emitSecurityEvent: (event: KioskSecurityEvent) => void,
+  platform: NodeJS.Platform = process.platform,
 ): void {
+  const isMac = platform === 'darwin'
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, navigationUrl) => {
     if (!isTrustedRendererUrl(navigationUrl, electronDirectory)) event.preventDefault()
@@ -48,29 +51,35 @@ export function configureWindowSecurity(
     const normalizedKey = input.key.toLowerCase()
     const normalizedCode = input.code.toLowerCase()
     const isTabKey = normalizedKey === 'tab' || normalizedCode === 'tab'
-    const isDeveloperShortcut =
+    const hasPrimaryMod = isMac ? input.meta : input.control
+    const isDeveloperOrInspectShortcut =
       normalizedKey === 'f12' ||
-      (input.control && input.shift && ['i', 'j', 'c'].includes(normalizedKey))
+      (hasPrimaryMod && input.shift && (['i', 'j', 'c'].includes(normalizedKey) || ['keyi', 'keyj', 'keyc'].includes(normalizedCode))) ||
+      (isMac && input.meta && input.alt && (['i', 'j', 'c'].includes(normalizedKey) || ['keyi', 'keyj', 'keyc'].includes(normalizedCode))) ||
+      (hasPrimaryMod && ['p', 's', 'u'].includes(normalizedKey))
     const isTaskSwitchShortcut =
       (isAltTabLockEnabled() && input.alt && isTabKey) ||
       (input.meta && isTabKey) ||
-      (input.control && isTabKey)
+      (input.control && isTabKey) ||
+      (!isMac && input.meta) ||
+      (isMac && input.meta && (['h', 'm', 'space', ' '].includes(normalizedKey) || normalizedCode === 'space'))
     const isNavigationShortcut =
       normalizedKey === 'f5' ||
       normalizedKey === 'f11' ||
       normalizedKey === 'browserback' ||
       normalizedKey === 'browserforward' ||
       normalizedKey === 'browserrefresh' ||
-      (input.control && ['r', 'l', 'n', 't', 'w', 'q', 'escape', 'f4', 'p', 's', 'u'].includes(normalizedKey)) ||
-      (input.alt && ['left', 'right', 'f4', 'escape', 'space'].includes(normalizedKey)) ||
-      input.meta
+      (hasPrimaryMod && ['r', 'l', 'n', 't', 'w', 'q', 'escape', 'f4'].includes(normalizedKey)) ||
+      (input.alt && ['left', 'right', 'f4', 'escape', 'space'].includes(normalizedKey))
 
-    if (isDeveloperShortcut || isTaskSwitchShortcut || isNavigationShortcut) {
+    if (isDeveloperOrInspectShortcut || isTaskSwitchShortcut || isNavigationShortcut) {
       event.preventDefault()
       if (input.type === 'keyDown' && !input.isAutoRepeat) {
         emitSecurityEvent({
-          eventType: 'TAB_SWITCH',
-          details: `Electron chặn tổ hợp phím: ${input.key}`,
+          eventType: isDeveloperOrInspectShortcut ? 'DISALLOWED_PROCESS' : 'TAB_SWITCH',
+          details: isDeveloperOrInspectShortcut
+            ? `Electron chặn tổ hợp phím không được phép: ${input.key}`
+            : `Electron chặn tổ hợp phím: ${input.key}`,
           timestampUtc: new Date().toISOString(),
         })
       }

@@ -23,6 +23,7 @@ import {
   buildTurnDraftKey,
   clearTicketAntiCheatLogs,
   clearTicketDrafts,
+  loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
   savePendingAntiCheatLog,
   saveTurnDraft,
@@ -44,7 +45,7 @@ import type {
   StudentWorkstationTicket,
 } from './types/mf04.types'
 import { retryOnce, sha256HexAndBase64 } from './utils/crypto'
-import { errorMessage, isStudentRole } from './utils/formatters'
+import { errorMessage, isStudentRole, normalizeShiftStatus } from './utils/formatters'
 import { evaluateTranscriptEdit } from './utils/transcript-diff'
 
 const stepperSteps: Array<{ id: ScreenId; label: string }> = [
@@ -98,6 +99,16 @@ function splitHeartbeatNotice(message: string): {
     hasMicLow: true,
     nonMicNotice: hasNonMicWarning ? trimmed : '',
   }
+}
+
+function formatBlurWarningMessage(currentBlurCount: number, lockThreshold = 4): string {
+  const safeThreshold = Math.max(2, lockThreshold)
+  const maxAllowed = safeThreshold - 1
+  const remaining = Math.max(0, safeThreshold - currentBlurCount)
+  if (remaining <= 1) {
+    return `Cảnh báo mất tiêu điểm cuối cùng (${currentBlurCount}/${maxAllowed}): Rời cửa sổ thêm 1 lần nữa hệ thống sẽ tự động khóa vé thi.`
+  }
+  return `Cảnh báo mất tiêu điểm (${currentBlurCount}/${maxAllowed}): Cửa sổ làm bài vừa mất tiêu điểm. Còn ${remaining} lần nữa (chạm lần thứ ${safeThreshold}) hệ thống sẽ tự động khóa vé.`
 }
 
 function getStepIndex(screen: ScreenId): number {
@@ -185,8 +196,10 @@ function App() {
   const [studentName, setStudentName] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
+  const [securityWarning, setSecurityWarning] = useState('')
   const [error, setError] = useState('')
   const [microphoneReady, setMicrophoneReady] = useState(false)
+  const [testingMic, setTestingMic] = useState(false)
   const [micTestSeconds, setMicTestSeconds] = useState(0)
   const [micLevel, setMicLevel] = useState(0)
   const [securitySnapshot, setSecuritySnapshot] = useState<KioskSecuritySnapshot | null>(null)
@@ -207,6 +220,7 @@ function App() {
   const [isExitPending, setIsExitPending] = useState(false)
 
   const streamRef = useRef<MediaStream | null>(null)
+  const micTestRunIdRef = useRef(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const currentChunksRef = useRef<Blob[]>([])
   const analyserFrameRef = useRef<number | null>(null)
@@ -215,7 +229,10 @@ function App() {
   const liveAudioSamplesRef = useRef<Array<{ ts: number; db: number }>>([])
   const lowMicStreakRef = useRef(0)
   const micLowNoticeActiveRef = useRef(false)
-  const noticeRef = useRef('')
+  const securityWarningRef = useRef('')
+  const securityWarningSourceRef = useRef<
+    'blur' | 'event' | 'heartbeat-mic' | 'heartbeat-other' | 'agent' | null
+  >(null)
   const refreshingLobbyRef = useRef(false)
   const blurCountRef = useRef(0)
   const lastBlurAtRef = useRef(0)
@@ -225,6 +242,12 @@ function App() {
   const autoSubmitTriggeredRef = useRef(false)
   const lastAutoSubmitAttemptRef = useRef(0)
   const submitExamRef = useRef<(allowIncomplete?: boolean) => Promise<void>>(async () => undefined)
+  const flushPendingTurnDraftsRef = useRef<
+    (currentTicket: StudentWorkstationTicket, requestFollowUp?: boolean) => Promise<void>
+  >(async () => undefined)
+  const syncTicketStateFromServerRef = useRef<
+    (currentTicket: StudentWorkstationTicket) => Promise<'lobby' | 'submitted' | 'blocked'>
+  >(async () => 'lobby')
   const pendingTranscriptAudioRef = useRef<Blob | null>(null)
   const pendingTimestampsRef = useRef<string | null>(null)
   const initialTranscriptRef = useRef('')
@@ -254,8 +277,8 @@ function App() {
     busyRef.current = busy
   }, [busy])
   useEffect(() => {
-    noticeRef.current = notice
-  }, [notice])
+    securityWarningRef.current = securityWarning
+  }, [securityWarning])
 
   useEffect(() => {
     if (!recording) {
@@ -337,32 +360,66 @@ function App() {
     [stopLiveLevelMonitor],
   )
 
+  const updateSecurityWarning = useCallback(
+    (
+      message: string,
+      source: 'blur' | 'event' | 'heartbeat-mic' | 'heartbeat-other' | 'agent' | null,
+    ) => {
+      securityWarningRef.current = message
+      securityWarningSourceRef.current = message ? source : null
+      setSecurityWarning(message)
+    },
+    [],
+  )
+
+  const resetSessionState = useCallback(() => {
+    micTestRunIdRef.current += 1
+    stopMicrophone()
+    apiClient.clearSession()
+    ticketRef.current = null
+    setTicket(null)
+    completedMainIdsRef.current = []
+    setCompletedMainIds([])
+    setQuestionIndex(0)
+    setActiveFollowUp(null)
+    setGeneratingFollowUp(false)
+    setInitialTranscript('')
+    initialTranscriptRef.current = ''
+    setTranscriptDraft('')
+    transcriptDraftRef.current = ''
+    lastValidTranscriptRef.current = ''
+    setTranscriptReviewPending(false)
+    setTranscriptBufferRemaining(0)
+    pendingTranscriptAudioRef.current = null
+    pendingTimestampsRef.current = null
+    autoSubmitTriggeredRef.current = false
+    lastAutoSubmitAttemptRef.current = 0
+    submitInFlightRef.current = false
+    setBusy(false)
+    setTestingMic(false)
+    setCheckingBlockStatus(false)
+    setRefreshingLobbyTicket(false)
+    refreshingLobbyRef.current = false
+    setMicrophoneReady(false)
+    setMicTestSeconds(0)
+    setMicLevel(0)
+    lowMicStreakRef.current = 0
+    micLowNoticeActiveRef.current = false
+    blurCountRef.current = 0
+    lastBlurAtRef.current = 0
+    setBlurCount(0)
+    setMustChangePassword(false)
+    setStudentName('')
+    setPassword('')
+    setNewPassword('')
+    updateSecurityWarning('', null)
+  }, [apiClient, stopMicrophone, updateSecurityWarning])
+
   const handleSessionRevoked = useCallback(
     (event: SessionRevokedEvent) => {
       sessionRevokedRef.current = true
       examTerminatedRef.current = true
-      stopMicrophone()
-      apiClient.clearSession()
-      setTicket(null)
-      setCompletedMainIds([])
-      setQuestionIndex(0)
-      setActiveFollowUp(null)
-      setGeneratingFollowUp(false)
-      setInitialTranscript('')
-      initialTranscriptRef.current = ''
-      setTranscriptDraft('')
-      transcriptDraftRef.current = ''
-      setTranscriptReviewPending(false)
-      setTranscriptBufferRemaining(0)
-      pendingTranscriptAudioRef.current = null
-      pendingTimestampsRef.current = null
-      autoSubmitTriggeredRef.current = false
-      lastAutoSubmitAttemptRef.current = 0
-      submitInFlightRef.current = false
-      setMustChangePassword(false)
-      setStudentName('')
-      setPassword('')
-      setNewPassword('')
+      resetSessionState()
       setNotice('')
 
       const reasonPrefix =
@@ -375,7 +432,7 @@ function App() {
       screenRef.current = 'sign-in'
       setScreen('sign-in')
     },
-    [apiClient, stopMicrophone],
+    [resetSessionState],
   )
 
   useEffect(() => {
@@ -394,9 +451,10 @@ function App() {
       screenRef.current = 'blocked'
       setScreen('blocked')
       setNotice('')
+      updateSecurityWarning('', null)
       setError(message)
     },
-    [stopMicrophone],
+    [stopMicrophone, updateSecurityWarning],
   )
 
   const transitionToSubmitted = useCallback(
@@ -418,9 +476,10 @@ function App() {
       await window.kioskApi?.authorizeExitAfterSubmit().catch(() => undefined)
       apiClient.clearSession()
       setError('')
+      updateSecurityWarning('', null)
       setNotice(noticeText)
     },
-    [apiClient, stopMicrophone],
+    [apiClient, stopMicrophone, updateSecurityWarning],
   )
 
   const handleByodConflict = useCallback(
@@ -463,6 +522,21 @@ function App() {
       const storedUser = apiClient.getStoredUser()
       if (!currentTicket || !storedUser) return
       if (submittedStatuses.has(currentTicket.status)) return
+      if (eventType !== 'WINDOW_BLUR' && !examTerminatedRef.current && screenRef.current === 'exam') {
+        const trimmedDetails = details.trim()
+        const formattedDetails = /[.!?]$/.test(trimmedDetails)
+          ? trimmedDetails
+          : `${trimmedDetails}.`
+        const hasCriticalBlurWarning =
+          securityWarningSourceRef.current === 'blur' && blurCountRef.current >= 3
+        if (!hasCriticalBlurWarning) {
+          micLowNoticeActiveRef.current = false
+          updateSecurityWarning(
+            `Cảnh báo quy chế phòng thi: ${formattedDetails} Hành vi này đã được ghi nhận vào nhật ký giám sát.`,
+            'event',
+          )
+        }
+      }
       const payload = {
         ticketId: currentTicket.id,
         shiftId: currentTicket.shiftId,
@@ -475,6 +549,8 @@ function App() {
       try {
         const dto = await retryOnce(() => apiClient.logAntiCheat(payload))
         if (dto) {
+          const lockThreshold =
+            typeof dto.lockThreshold === 'number' && dto.lockThreshold > 1 ? dto.lockThreshold : 4
           const serverBlurCount =
             typeof dto.lockThreshold === 'number' && typeof dto.remainingStrikes === 'number'
               ? Math.max(0, dto.lockThreshold - dto.remainingStrikes)
@@ -488,9 +564,18 @@ function App() {
           if (dto.isLocked) {
             lockWithReason(
               'SERVER_LOCKED',
-              dto.details || 'Phiên thi đã bị khóa từ máy chủ do vi phạm quy chế thi.',
+              dto.eventType === 'WINDOW_BLUR'
+                ? 'Vé thi đã bị khóa tự động do vượt quá 3 lần mất tiêu điểm. Không thể tiếp tục hoặc tự ý nộp bài từ màn hình này. Vui lòng báo Giám thị phòng thi.'
+                : dto.details || 'Phiên thi đã bị khóa từ máy chủ do vi phạm quy chế thi.',
             )
             return
+          }
+          if (eventType === 'WINDOW_BLUR' && !examTerminatedRef.current && screenRef.current === 'exam') {
+            const effectiveBlurCount = Math.max(blurCountRef.current, serverBlurCount ?? 0)
+            if (effectiveBlurCount > 0 && effectiveBlurCount < lockThreshold) {
+              micLowNoticeActiveRef.current = false
+              updateSecurityWarning(formatBlurWarningMessage(effectiveBlurCount, lockThreshold), 'blur')
+            }
           }
         }
       } catch (logError) {
@@ -512,7 +597,7 @@ function App() {
         }
       }
     },
-    [apiClient, handleByodConflict, lockWithReason],
+    [apiClient, handleByodConflict, lockWithReason, updateSecurityWarning],
   )
 
   useEffect(() => {
@@ -526,15 +611,34 @@ function App() {
     return () => window.removeEventListener('online', onOnline)
   }, [flushPendingAntiCheatLogs])
 
+  const getActiveScreen = useCallback((): ScreenId => screenRef.current, [])
+
   const registerBlur = useCallback(
     async (eventType: string): Promise<void> => {
-      const now = serverNow()
+      if (examTerminatedRef.current || getActiveScreen() !== 'exam') return
+      const now = Date.now()
       if (now - lastBlurAtRef.current < 750) return
       lastBlurAtRef.current = now
       blurCountRef.current += 1
       const nextCount = blurCountRef.current
       setBlurCount(nextCount)
+      if (nextCount > 3) {
+        // Immediately halt recording/actions so slow or offline anti-cheat logging never opens a bypass window.
+        examTerminatedRef.current = true
+        stopMicrophone()
+        updateSecurityWarning(
+          'Đã vượt quá 3 lần mất tiêu điểm — đang niêm phong trạng thái khóa vé thi…',
+          'blur',
+        )
+      } else {
+        micLowNoticeActiveRef.current = false
+        updateSecurityWarning(formatBlurWarningMessage(nextCount, 4), 'blur')
+      }
       await appendAntiCheatLog(eventType, `Mất tiêu điểm lần ${nextCount}`, 'HIGH')
+      const postLogScreen = getActiveScreen()
+      if (postLogScreen === 'blocked' || postLogScreen === 'submitted' || sessionRevokedRef.current) {
+        return
+      }
       if (nextCount > 3) {
         lockWithReason(
           'ANTI_CHEAT',
@@ -542,7 +646,7 @@ function App() {
         )
       }
     },
-    [appendAntiCheatLog, lockWithReason],
+    [appendAntiCheatLog, getActiveScreen, lockWithReason, stopMicrophone, updateSecurityWarning],
   )
 
   useAntiCheatMonitor({
@@ -552,7 +656,10 @@ function App() {
     onWindowBlur: registerBlur,
     onSecurityEvent: appendAntiCheatLog,
     onAgentDisconnect: (message) => {
-      setNotice(message)
+      if (examTerminatedRef.current || screenRef.current !== 'exam') return
+      if (securityWarningSourceRef.current === 'blur' && blurCountRef.current >= 3) return
+      micLowNoticeActiveRef.current = false
+      updateSecurityWarning(message, 'agent')
     },
   })
 
@@ -567,28 +674,45 @@ function App() {
         serverClockOffsetRef.current = serverTime - Date.now()
         setClockNow(serverTime)
       }
+      const hasCriticalBlurWarning =
+        securityWarningSourceRef.current === 'blur' && blurCountRef.current >= 3
       if (response.notice && !response.shouldTerminateExam && !response.isLocked) {
         const { hasMicLow, nonMicNotice } = splitHeartbeatNotice(response.notice)
         if (hasMicLow && !nonMicNotice) {
           lowMicStreakRef.current += 1
-          if (lowMicStreakRef.current >= 2 && (!noticeRef.current || micLowNoticeActiveRef.current)) {
+          if (
+            lowMicStreakRef.current >= 2 &&
+            !hasCriticalBlurWarning &&
+            (!securityWarningRef.current || micLowNoticeActiveRef.current)
+          ) {
             micLowNoticeActiveRef.current = true
-            setNotice(response.notice)
+            updateSecurityWarning(response.notice, 'heartbeat-mic')
           }
         } else if (hasMicLow && nonMicNotice) {
           lowMicStreakRef.current += 1
           micLowNoticeActiveRef.current = false
-          setNotice(lowMicStreakRef.current >= 2 ? response.notice : nonMicNotice)
+          if (!hasCriticalBlurWarning) {
+            updateSecurityWarning(
+              lowMicStreakRef.current >= 2 ? response.notice : nonMicNotice,
+              'heartbeat-other',
+            )
+          }
         } else {
           lowMicStreakRef.current = 0
           micLowNoticeActiveRef.current = false
-          setNotice(nonMicNotice)
+          if (!hasCriticalBlurWarning) {
+            updateSecurityWarning(nonMicNotice, 'heartbeat-other')
+          }
         }
       } else {
         lowMicStreakRef.current = 0
-        if (micLowNoticeActiveRef.current) {
+        if (
+          micLowNoticeActiveRef.current ||
+          securityWarningSourceRef.current === 'heartbeat-mic' ||
+          securityWarningSourceRef.current === 'heartbeat-other'
+        ) {
           micLowNoticeActiveRef.current = false
-          setNotice('')
+          updateSecurityWarning('', null)
         }
       }
       if (!response.isLocked && !submittedStatuses.has(response.ticketStatus)) {
@@ -684,6 +808,8 @@ function App() {
 
   useEffect(() => {
     submitExamRef.current = submitExam
+    flushPendingTurnDraftsRef.current = flushPendingTurnDrafts
+    syncTicketStateFromServerRef.current = syncTicketStateFromServer
   })
 
   useEffect(() => {
@@ -796,6 +922,7 @@ function App() {
     setBusy(true)
     setError('')
     setNotice('')
+    updateSecurityWarning('', null)
     try {
       const response = await apiClient.login(username.trim(), password)
       if (!isStudentRole(response.user.role)) {
@@ -855,11 +982,7 @@ function App() {
     sessionRevokedRef.current = false
     byodConflictRef.current = false
     examTerminatedRef.current = false
-    apiClient.clearSession()
-    setMustChangePassword(false)
-    setStudentName('')
-    setPassword('')
-    setNewPassword('')
+    resetSessionState()
     setError('')
     setNotice('')
     screenRef.current = 'sign-in'
@@ -894,6 +1017,7 @@ function App() {
     setBusy(true)
     setError('')
     setNotice('')
+    updateSecurityWarning('', null)
     try {
       await continueAfterAuthentication()
     } catch (ticketError) {
@@ -929,7 +1053,19 @@ function App() {
 
     const initialBlurCount = typeof loadedTicket.violationCount === 'number' ? loadedTicket.violationCount : 0
     blurCountRef.current = initialBlurCount
+    lastBlurAtRef.current = 0
     setBlurCount(initialBlurCount)
+    updateSecurityWarning('', null)
+
+    if (
+      (loadedTicket.deviceUnlockCount ?? 0) > 0 &&
+      loadedTicket.status !== 'LOCKED' &&
+      !loadedTicket.isKioskLocked &&
+      initialBlurCount === 0 &&
+      !loadedTicket.deviceId
+    ) {
+      await clearTicketAntiCheatLogs(loadedTicket.id).catch(() => undefined)
+    }
 
     const localDrafts = await loadTicketTurnDrafts(loadedTicket.id)
     setPendingTurnDraftsCount(localDrafts.length)
@@ -1021,14 +1157,22 @@ function App() {
   }
 
   async function startMicrophoneTest(): Promise<void> {
+    const runId = ++micTestRunIdRef.current
     stopLiveLevelMonitor()
-    setBusy(true)
+    setTestingMic(true)
     setError('')
     setMicTestSeconds(0)
     setMicLevel(0)
     let acquiredStream: MediaStream | null = null
     try {
       acquiredStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (micTestRunIdRef.current !== runId || screenRef.current !== 'pre-check') {
+        acquiredStream.getTracks().forEach((track) => {
+          track.onended = null
+          track.stop()
+        })
+        return
+      }
       streamRef.current?.getTracks().forEach((track) => {
         track.onended = null
         track.stop()
@@ -1045,6 +1189,14 @@ function App() {
       const decibelSamples: number[] = []
       const testStream = acquiredStream
       const tick = () => {
+        if (micTestRunIdRef.current !== runId || screenRef.current !== 'pre-check') {
+          analyserFrameRef.current = null
+          if (liveAudioContextRef.current === audioContext) {
+            liveAudioContextRef.current = null
+          }
+          void audioContext.close().catch(() => undefined)
+          return
+        }
         if (!hasLiveAudioTrack(testStream)) {
           analyserFrameRef.current = null
           if (liveAudioContextRef.current === audioContext) {
@@ -1055,7 +1207,7 @@ function App() {
             streamRef.current = null
           }
           setMicrophoneReady(false)
-          setBusy(false)
+          setTestingMic(false)
           setError('Microphone bị ngắt kết nối trong quá trình kiểm tra.')
           return
         }
@@ -1083,7 +1235,7 @@ function App() {
           const passingRatio = decibelSamples.length === 0 ? 0 : passingSamples / decibelSamples.length
           const isReady = averageDecibel >= 60 && passingRatio >= 0.6
           setMicrophoneReady(isReady)
-          setBusy(false)
+          setTestingMic(false)
           if (!isReady) {
             setError(`Mức micro trung bình ${Math.round(averageDecibel)} dB hoặc độ ổn định chưa đạt yêu cầu 60 dB.`)
           } else {
@@ -1101,7 +1253,7 @@ function App() {
       }
       tick()
     } catch (microphoneError) {
-      if (liveAudioContextRef.current) {
+      if (micTestRunIdRef.current === runId && liveAudioContextRef.current) {
         void liveAudioContextRef.current.close().catch(() => undefined)
         liveAudioContextRef.current = null
       }
@@ -1114,8 +1266,10 @@ function App() {
           streamRef.current = null
         }
       }
-      setBusy(false)
-      setError(errorMessage(microphoneError))
+      if (micTestRunIdRef.current === runId) {
+        setTestingMic(false)
+        setError(errorMessage(microphoneError))
+      }
     }
   }
 
@@ -1165,10 +1319,14 @@ function App() {
 
       const targetScreen = await syncTicketStateFromServer(updatedTicket)
       if (byodConflictRef.current || sessionRevokedRef.current) return
+      const normalizedUpdatedShiftStatus = normalizeShiftStatus(updatedTicket.shiftStatus)
+      const isUpdatedShiftTerminated =
+        normalizedUpdatedShiftStatus === 'completed' || normalizedUpdatedShiftStatus === 'cancelled'
       if (
         targetScreen === 'lobby' &&
+        !isUpdatedShiftTerminated &&
         (updatedTicket.questions.length === 0 ||
-          updatedTicket.shiftStatus.toLowerCase() !== 'in_progress' ||
+          normalizedUpdatedShiftStatus !== 'in_progress' ||
           updatedTicket.isExamPublished === false)
       ) {
         setNotice('Đã điểm danh thành công. Ca thi đang chờ mở hoặc chưa công bố bộ câu hỏi.')
@@ -1190,19 +1348,41 @@ function App() {
 
   const refreshLobbyTicket = useCallback(async () => {
     const currentTicket = ticketRef.current
-    if (!currentTicket || refreshingLobbyRef.current) return
+    if (!currentTicket || refreshingLobbyRef.current || screenRef.current !== 'lobby') return
     refreshingLobbyRef.current = true
     setRefreshingLobbyTicket(true)
     try {
       const refreshedTicket = await apiClient.getCurrentTicket()
+      if (sessionRevokedRef.current || examTerminatedRef.current || screenRef.current !== 'lobby') {
+        return
+      }
       setTicket(refreshedTicket)
       if (
+        refreshedTicket.status === 'LOCKED' ||
+        (refreshedTicket.isKioskLocked === true && !submittedStatuses.has(refreshedTicket.status))
+      ) {
+        lockWithReason(
+          'SERVER_LOCKED',
+          'Vé thi đã bị khóa từ hệ thống. Vui lòng liên hệ Giám thị hoặc Cán bộ Khảo thí.',
+        )
+        return
+      }
+      if (submittedStatuses.has(refreshedTicket.status)) {
+        await transitionToSubmitted(refreshedTicket.id)
+        return
+      }
+      const refreshedShiftStatus = normalizeShiftStatus(refreshedTicket.shiftStatus)
+      if (refreshedShiftStatus === 'completed' || refreshedShiftStatus === 'cancelled') {
+        setNotice('')
+        return
+      }
+      if (
         refreshedTicket.questions.length > 0 &&
-        refreshedTicket.shiftStatus.toLowerCase() === 'in_progress' &&
+        refreshedShiftStatus === 'in_progress' &&
         refreshedTicket.isExamPublished !== false
       ) {
         let flushByodConflict = false
-        await flushPendingTurnDrafts(refreshedTicket, true).catch((flushError: unknown) => {
+        await flushPendingTurnDraftsRef.current(refreshedTicket, true).catch((flushError: unknown) => {
           const conflict = classifyByodConflict(flushError)
           if (conflict) {
             flushByodConflict = true
@@ -1211,9 +1391,24 @@ function App() {
           }
           setNotice('Còn bản nháp cục bộ chưa đồng bộ hết; hệ thống sẽ thử lại khi nộp bài.')
         })
-        if (flushByodConflict || byodConflictRef.current || sessionRevokedRef.current) return
-        const targetScreen = await syncTicketStateFromServer(refreshedTicket)
-        if (byodConflictRef.current || sessionRevokedRef.current) return
+        if (
+          flushByodConflict ||
+          byodConflictRef.current ||
+          sessionRevokedRef.current ||
+          examTerminatedRef.current ||
+          screenRef.current !== 'lobby'
+        ) {
+          return
+        }
+        const targetScreen = await syncTicketStateFromServerRef.current(refreshedTicket)
+        if (
+          byodConflictRef.current ||
+          sessionRevokedRef.current ||
+          examTerminatedRef.current ||
+          screenRef.current !== 'lobby'
+        ) {
+          return
+        }
         if (targetScreen !== 'lobby') {
           screenRef.current = targetScreen
           setScreen(targetScreen)
@@ -1222,7 +1417,7 @@ function App() {
         }
       }
     } catch (refreshError) {
-      if (sessionRevokedRef.current) return
+      if (sessionRevokedRef.current || screenRef.current !== 'lobby') return
       const conflict = classifyByodConflict(refreshError)
       if (conflict) {
         handleByodConflict(conflict, describeByodConflict(conflict))
@@ -1231,14 +1426,17 @@ function App() {
       refreshingLobbyRef.current = false
       setRefreshingLobbyTicket(false)
     }
-  }, [apiClient, handleByodConflict])
+  }, [apiClient, handleByodConflict, lockWithReason, transitionToSubmitted])
 
   useEffect(() => {
+    const normalizedShiftStatus = normalizeShiftStatus(ticket?.shiftStatus)
     if (
       screen !== 'lobby' ||
       !ticket ||
+      normalizedShiftStatus === 'completed' ||
+      normalizedShiftStatus === 'cancelled' ||
       (ticket.questions.length > 0 &&
-        ticket.shiftStatus.toLowerCase() === 'in_progress' &&
+        normalizedShiftStatus === 'in_progress' &&
         ticket.isExamPublished !== false)
     ) {
       return
@@ -1360,7 +1558,7 @@ function App() {
     if (!ticket || !microphoneReady) return
     if (
       ticket.questions.length === 0 ||
-      ticket.shiftStatus.toLowerCase() !== 'in_progress' ||
+      normalizeShiftStatus(ticket.shiftStatus) !== 'in_progress' ||
       ticket.isExamPublished === false
     ) {
       setError('Ca thi chưa mở hoặc chưa công bố bộ câu hỏi.')
@@ -1379,6 +1577,7 @@ function App() {
     }
     setError('')
     setNotice('')
+    updateSecurityWarning('', null)
     if (!hasLiveAudioTrack(streamRef.current)) {
       try {
         streamRef.current = await navigator.mediaDevices.getUserMedia({ audio: true })
@@ -1397,6 +1596,8 @@ function App() {
 
   function handleToggleRecording(): void {
     if (
+      examTerminatedRef.current ||
+      screenRef.current !== 'exam' ||
       busy ||
       transcribing ||
       generatingFollowUp ||
@@ -1444,7 +1645,7 @@ function App() {
     if (completeQuestionPromiseRef.current) {
       return completeQuestionPromiseRef.current
     }
-    if (!ticket) return null
+    if (examTerminatedRef.current || !ticket) return null
     const question = ticket.questions[questionIndex]
     if (!question) return null
     if (transcriptReviewPending && !pendingTranscriptAudioRef.current) {
@@ -1870,31 +2071,7 @@ function App() {
     sessionRevokedRef.current = false
     byodConflictRef.current = false
     examTerminatedRef.current = false
-    blurCountRef.current = 0
-    setBlurCount(0)
-    stopMicrophone()
-    apiClient.clearSession()
-    setTicket(null)
-    setCompletedMainIds([])
-    completedMainIdsRef.current = []
-    setQuestionIndex(0)
-    setActiveFollowUp(null)
-    setGeneratingFollowUp(false)
-    setInitialTranscript('')
-    initialTranscriptRef.current = ''
-    setTranscriptDraft('')
-    transcriptDraftRef.current = ''
-    setTranscriptReviewPending(false)
-    setTranscriptBufferRemaining(0)
-    pendingTranscriptAudioRef.current = null
-    pendingTimestampsRef.current = null
-    autoSubmitTriggeredRef.current = false
-    lastAutoSubmitAttemptRef.current = 0
-    submitInFlightRef.current = false
-    setMustChangePassword(false)
-    setStudentName('')
-    setPassword('')
-    setNewPassword('')
+    resetSessionState()
     setBlockDetail('')
     setError('')
     setNotice('Đã quay về màn hình đăng nhập. Bản nháp cục bộ (nếu có) vẫn được giữ nguyên.')
@@ -1916,16 +2093,57 @@ function App() {
         return
       }
 
-      const state = await apiClient.getTicketState(ticket.id)
+      let state = await apiClient.getTicketState(ticket.id)
       if (submittedStatuses.has(state.status) && state.status !== 'LOCKED') {
         await transitionToSubmitted(ticket.id, 'Bài thi đã được xác nhận lưu trên máy chủ.')
         return
       }
+      const previousUnlockCount = ticket.deviceUnlockCount ?? 0
+      const eoUnlockedDevice =
+        (state.deviceUnlockCount ?? 0) > previousUnlockCount ||
+        ((state.deviceUnlockCount ?? 0) > 0 && !state.deviceId)
+
+      if (!eoUnlockedDevice) {
+        await flushPendingAntiCheatLogs(ticket.id).catch(() => undefined)
+        if (byodConflictRef.current || sessionRevokedRef.current) return
+        const remainingPending = await loadPendingAntiCheatLogs(ticket.id).catch(() => [])
+        state = await apiClient.getTicketState(ticket.id)
+        if (submittedStatuses.has(state.status) && state.status !== 'LOCKED') {
+          await transitionToSubmitted(ticket.id, 'Bài thi đã được xác nhận lưu trên máy chủ.')
+          return
+        }
+        const eoUnlockedAfterFlush =
+          (state.deviceUnlockCount ?? 0) > previousUnlockCount ||
+          ((state.deviceUnlockCount ?? 0) > 0 && !state.deviceId)
+        if (
+          !eoUnlockedAfterFlush &&
+          (state.isKioskLocked ||
+            state.status === 'LOCKED' ||
+            remainingPending.length > 0 ||
+            blockReason === 'ANTI_CHEAT' ||
+            blurCountRef.current > 3)
+        ) {
+          setNotice(
+            remainingPending.length > 0
+              ? 'Còn sự kiện giám sát chưa đồng bộ lên máy chủ. Vui lòng giữ kết nối mạng và liên hệ Giám thị hoặc Cán bộ Khảo thí.'
+              : 'Vé thi vẫn đang bị khóa trên máy chủ. Vui lòng tiếp tục liên hệ Giám thị hoặc Cán bộ Khảo thí.',
+          )
+          return
+        }
+      }
+
       if (!state.isKioskLocked && state.status !== 'LOCKED') {
         const refreshedTicket = await apiClient.getCurrentTicket()
         if (refreshedTicket.status === 'LOCKED') {
           setNotice('Vé thi vẫn đang bị khóa trên máy chủ. Vui lòng tiếp tục liên hệ Giám thị hoặc Cán bộ Khảo thí.')
           return
+        }
+        const confirmedEoUnlock =
+          eoUnlockedDevice ||
+          (refreshedTicket.deviceUnlockCount ?? 0) > previousUnlockCount ||
+          ((refreshedTicket.deviceUnlockCount ?? 0) > 0 && !refreshedTicket.deviceId)
+        if (confirmedEoUnlock) {
+          await clearTicketAntiCheatLogs(ticket.id).catch(() => undefined)
         }
         byodConflictRef.current = false
         examTerminatedRef.current = false
@@ -2033,8 +2251,16 @@ function App() {
 
       <main className={`main-stage ${isCenteredStage ? 'is-centered' : ''}`}>
         <div className={`stage-container ${containerWidthClass}`}>
-          {notice || error ? (
+          {securityWarning || notice || error ? (
             <div className="banner-stack">
+              {securityWarning ? (
+                <div className="banner banner-warning" role="alert">
+                  <span className="banner-badge" aria-hidden="true">
+                    !
+                  </span>
+                  <span>{securityWarning}</span>
+                </div>
+              ) : null}
               {notice ? (
                 <div className="banner banner-info" role="status">
                   <span className="banner-badge" aria-hidden="true">
@@ -2095,10 +2321,12 @@ function App() {
               platform={runtimeInfo.platform}
               securitySnapshot={securitySnapshot}
               scanningEnvironment={scanningEnvironment}
+              testingMic={testingMic}
               busy={busy}
               onTest={startMicrophoneTest}
               onRescanEnvironment={refreshSecuritySnapshot}
               onCheckIn={handleCheckIn}
+              onReturnToSignIn={handleReturnToSignInFromBlocked}
             />
           ) : null}
 
@@ -2116,6 +2344,7 @@ function App() {
               onStart={startExam}
               onResumeSubmit={() => submitExam(false)}
               onRefreshTicket={refreshLobbyTicket}
+              onReturnToSignIn={handleReturnToSignInFromBlocked}
             />
           ) : null}
 

@@ -11,6 +11,8 @@ interface UseAntiCheatMonitorOptions {
   agentPollIntervalMs?: number
 }
 
+const SECURITY_EVENT_DEBOUNCE_MS = 800
+
 export function useAntiCheatMonitor({
   active,
   altTabTestMode,
@@ -23,111 +25,223 @@ export function useAntiCheatMonitor({
   const callbacksRef = useRef({ onWindowBlur, onSecurityEvent, onAgentDisconnect })
   callbacksRef.current = { onWindowBlur, onSecurityEvent, onAgentDisconnect }
   const reportedSignaturesRef = useRef<Set<string>>(new Set())
+  const lastSecurityEventAtByTypeRef = useRef<Map<string, number>>(new Map())
 
   useEffect(() => {
     if (!active) {
       reportedSignaturesRef.current.clear()
+      lastSecurityEventAtByTypeRef.current.clear()
       return
     }
 
+    let cancelled = false
+    let scanning = false
+
+    const emitDebouncedSecurityEvent = (
+      debounceKey: string,
+      eventType: string,
+      details: string,
+      severity: AntiCheatSeverity,
+    ) => {
+      if (cancelled) return
+      const now = Date.now()
+      const lastAt = lastSecurityEventAtByTypeRef.current.get(debounceKey) ?? 0
+      if (now - lastAt < SECURITY_EVENT_DEBOUNCE_MS) return
+      lastSecurityEventAtByTypeRef.current.set(debounceKey, now)
+      void callbacksRef.current.onSecurityEvent(eventType, details, severity)
+    }
+
     const onVisibilityChange = () => {
-      if (!altTabTestMode && document.visibilityState !== 'visible') {
+      if (!cancelled && !altTabTestMode && document.visibilityState !== 'visible') {
         void callbacksRef.current.onWindowBlur('WINDOW_BLUR')
       }
     }
 
     const onBlur = () => {
-      if (!altTabTestMode) {
+      if (!cancelled && !altTabTestMode) {
         void callbacksRef.current.onWindowBlur('WINDOW_BLUR')
       }
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase()
-      const blocked =
+      const hasPrimaryMod = event.ctrlKey || event.metaKey
+      const blockedTaskOrNav =
         (!altTabTestMode && event.altKey && key === 'tab') ||
         (event.altKey && (key === 'f4' || key === 'arrowleft' || key === 'arrowright')) ||
         (event.metaKey && key === 'tab') ||
         (event.ctrlKey && ['tab', 'r', 'l', 'w', 'q'].includes(key)) ||
-        ['f5', 'f11', 'f12', 'escape'].includes(key)
+        ['f5', 'f11', 'escape'].includes(key)
 
-      if (blocked) {
+      if (blockedTaskOrNav) {
         event.preventDefault()
-        void callbacksRef.current.onSecurityEvent('TAB_SWITCH', `Phím bị chặn: ${event.key}`, 'HIGH')
+        if (!event.repeat) {
+          emitDebouncedSecurityEvent(
+            'renderer:shortcut',
+            'TAB_SWITCH',
+            `Phím bị chặn: ${event.key}`,
+            'HIGH',
+          )
+        }
+        return
       }
+
+      const blockedDeveloperOrInspect =
+        key === 'f12' ||
+        (hasPrimaryMod && event.shiftKey && ['i', 'j', 'c'].includes(key)) ||
+        (event.metaKey && event.altKey && ['i', 'j', 'c'].includes(key))
+
+      if (blockedDeveloperOrInspect) {
+        event.preventDefault()
+        if (!event.repeat) {
+          emitDebouncedSecurityEvent(
+            'renderer:inspect-shortcut',
+            'DISALLOWED_PROCESS',
+            `Tổ hợp phím kiểm tra hệ thống bị chặn trong phòng thi (${event.key}).`,
+            'MEDIUM',
+          )
+        }
+        return
+      }
+
+      const blockedClipboardOrInspect =
+        hasPrimaryMod && ['c', 'x', 'v', 'u', 'p', 's'].includes(key)
+
+      if (blockedClipboardOrInspect) {
+        event.preventDefault()
+        if (!event.repeat) {
+          const modLabel = event.metaKey && !event.ctrlKey ? 'Cmd' : 'Ctrl'
+          emitDebouncedSecurityEvent(
+            'renderer:clipboard-shortcut',
+            'DISALLOWED_PROCESS',
+            `Tổ hợp phím bị chặn trong phòng thi (${modLabel}+${key.toUpperCase()}).`,
+            'MEDIUM',
+          )
+        }
+      }
+    }
+
+    const onContextMenu = (event: MouseEvent) => {
+      event.preventDefault()
+      emitDebouncedSecurityEvent(
+        'renderer:contextmenu',
+        'DISALLOWED_PROCESS',
+        'Thí sinh mở menu chuột phải bị chặn trong phòng thi.',
+        'MEDIUM',
+      )
+    }
+
+    const onClipboardBlocked = (event: ClipboardEvent) => {
+      event.preventDefault()
+      emitDebouncedSecurityEvent(
+        'renderer:clipboard',
+        'DISALLOWED_PROCESS',
+        'Thao tác sao chép/cắt/dán bị chặn trong phòng thi.',
+        'MEDIUM',
+      )
     }
 
     document.addEventListener('visibilitychange', onVisibilityChange)
     window.addEventListener('blur', onBlur)
     window.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('contextmenu', onContextMenu)
+    document.addEventListener('copy', onClipboardBlocked)
+    document.addEventListener('cut', onClipboardBlocked)
+    document.addEventListener('paste', onClipboardBlocked)
 
     const unsubscribeMain = window.kioskApi?.onSecurityEvent((securityEvent) => {
+      if (cancelled) return
       if (altTabTestMode && securityEvent.eventType === 'TAB_SWITCH') return
-      const severity: AntiCheatSeverity = securityEvent.eventType === 'MULTI_MONITOR' ? 'HIGH' : 'HIGH'
-      void callbacksRef.current.onSecurityEvent(securityEvent.eventType, securityEvent.details, severity)
+      const severity: AntiCheatSeverity =
+        securityEvent.eventType === 'DISALLOWED_PROCESS' ? 'MEDIUM' : 'HIGH'
+      emitDebouncedSecurityEvent(
+        `main:${securityEvent.eventType}:${securityEvent.details}`,
+        securityEvent.eventType,
+        securityEvent.details,
+        severity,
+      )
     })
 
     const scanNativeEnvironment = async () => {
-      const snapshot = await window.kioskApi?.getSecuritySnapshot().catch(() => null)
-      const reportOnce = (signature: string, eventType: string, details: string, severity: AntiCheatSeverity) => {
-        if (reportedSignaturesRef.current.has(signature)) return
-        reportedSignaturesRef.current.add(signature)
-        void callbacksRef.current.onSecurityEvent(eventType, details, severity)
-      }
+      if (cancelled || scanning) return
+      scanning = true
+      try {
+        const snapshot = await window.kioskApi?.getSecuritySnapshot().catch(() => null)
+        if (cancelled) return
 
-      if (!snapshot) {
-        if (platform === 'win32') {
-          const message = 'Mất kết nối tác nhân giám sát Windows (Oes.WindowsAgent) trong giờ thi.'
-          reportOnce('WINDOWS_AGENT_DISCONNECTED', 'DEVICE_DISCONNECTION', message, 'CRITICAL')
-          callbacksRef.current.onAgentDisconnect?.(message)
+        const activeSignatures = new Set<string>()
+        const reportOnce = (
+          signature: string,
+          eventType: string,
+          details: string,
+          severity: AntiCheatSeverity,
+        ): boolean => {
+          activeSignatures.add(signature)
+          if (reportedSignaturesRef.current.has(signature)) return false
+          void callbacksRef.current.onSecurityEvent(eventType, details, severity)
+          return true
         }
-        return
-      }
 
-      if (snapshot.displayCount > 1) {
-        reportOnce(
-          `MULTI_MONITOR:${snapshot.displayCount}`,
-          'MULTI_MONITOR',
-          `Phát hiện ${snapshot.displayCount} màn hình đang kết nối trong giờ thi.`,
-          'HIGH',
-        )
-      }
-
-      const agent = snapshot.windowsAgent
-      if (!agent) {
-        if (platform === 'win32') {
-          const message = 'Mất kết nối tác nhân giám sát Windows (Oes.WindowsAgent) trong giờ thi.'
-          reportOnce('WINDOWS_AGENT_DISCONNECTED', 'DEVICE_DISCONNECTION', message, 'CRITICAL')
-          callbacksRef.current.onAgentDisconnect?.(message)
+        if (!snapshot) {
+          if (platform === 'win32') {
+            const message = 'Mất kết nối tác nhân giám sát Windows (Oes.WindowsAgent) trong giờ thi.'
+            if (reportOnce('WINDOWS_AGENT_DISCONNECTED', 'DEVICE_DISCONNECTION', message, 'CRITICAL')) {
+              callbacksRef.current.onAgentDisconnect?.(message)
+            }
+          }
+          reportedSignaturesRef.current = activeSignatures
+          return
         }
-        return
-      }
 
-      reportedSignaturesRef.current.delete('WINDOWS_AGENT_DISCONNECTED')
+        if (snapshot.displayCount > 1) {
+          reportOnce(
+            `MULTI_MONITOR:${snapshot.displayCount}`,
+            'MULTI_MONITOR',
+            `Phát hiện ${snapshot.displayCount} màn hình đang kết nối trong giờ thi.`,
+            'HIGH',
+          )
+        }
 
-      if (agent.vmDetected && agent.vmIndicators.length > 0) {
-        const list = agent.vmIndicators.join(', ')
-        reportOnce(`VM:${list}`, 'VM_DETECTED', `Phát hiện tiến trình máy ảo: ${list}`, 'CRITICAL')
-      }
+        const agent = snapshot.windowsAgent
+        if (!agent) {
+          if (platform === 'win32') {
+            const message = 'Mất kết nối tác nhân giám sát Windows (Oes.WindowsAgent) trong giờ thi.'
+            if (reportOnce('WINDOWS_AGENT_DISCONNECTED', 'DEVICE_DISCONNECTION', message, 'CRITICAL')) {
+              callbacksRef.current.onAgentDisconnect?.(message)
+            }
+          }
+          reportedSignaturesRef.current = activeSignatures
+          return
+        }
 
-      if (agent.remoteControlDetected && agent.remoteControlProcesses.length > 0) {
-        const list = agent.remoteControlProcesses.join(', ')
-        reportOnce(
-          `REMOTE:${list}`,
-          'REMOTE_CONTROL',
-          `Phát hiện phần mềm điều khiển từ xa: ${list}`,
-          'CRITICAL',
-        )
-      }
+        if (agent.vmDetected && agent.vmIndicators.length > 0) {
+          const list = agent.vmIndicators.join(', ')
+          reportOnce(`VM:${list}`, 'VM_DETECTED', `Phát hiện tiến trình máy ảo: ${list}`, 'CRITICAL')
+        }
 
-      if (agent.disallowedProcesses.length > 0) {
-        const list = agent.disallowedProcesses.join(', ')
-        reportOnce(
-          `DISALLOWED:${list}`,
-          'DISALLOWED_PROCESS',
-          `Phát hiện tiến trình không được phép: ${list}`,
-          'HIGH',
-        )
+        if (agent.remoteControlDetected && agent.remoteControlProcesses.length > 0) {
+          const list = agent.remoteControlProcesses.join(', ')
+          reportOnce(
+            `REMOTE:${list}`,
+            'REMOTE_CONTROL',
+            `Phát hiện phần mềm điều khiển từ xa: ${list}`,
+            'CRITICAL',
+          )
+        }
+
+        if (agent.disallowedProcesses.length > 0) {
+          const list = agent.disallowedProcesses.join(', ')
+          reportOnce(
+            `DISALLOWED:${list}`,
+            'DISALLOWED_PROCESS',
+            `Phát hiện tiến trình không được phép: ${list}`,
+            'HIGH',
+          )
+        }
+
+        reportedSignaturesRef.current = activeSignatures
+      } finally {
+        scanning = false
       }
     }
 
@@ -137,9 +251,14 @@ export function useAntiCheatMonitor({
     }, agentPollIntervalMs)
 
     return () => {
+      cancelled = true
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('contextmenu', onContextMenu)
+      document.removeEventListener('copy', onClipboardBlocked)
+      document.removeEventListener('cut', onClipboardBlocked)
+      document.removeEventListener('paste', onClipboardBlocked)
       unsubscribeMain?.()
       window.clearInterval(pollTimer)
     }

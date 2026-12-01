@@ -19,3 +19,13 @@ export function errorMessage(error: unknown): string {
 export function isStudentRole(role: string): boolean {
   return role.toLowerCase() === 'student'
 }
+
+export function formatRoomLab(roomLab?: string | null): string {
+  const trimmed = (roomLab ?? '').trim()
+  if (!trimmed) return 'Phòng thi'
+  return /^(phòng|phong)(?:[\s\-:_.]|$)/iu.test(trimmed) ? trimmed : `Phòng ${trimmed}`
+}
+
+export function normalizeShiftStatus(status?: string | null): string {
+  return (status ?? '').trim().toLowerCase()
+}
