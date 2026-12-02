@@ -1,4 +1,4 @@
-import type { StudentWorkstationTicket } from '../types/mf04.types'
+import type { StudentWorkstationTicket } from '../types/official-exam.types'
 import { formatDateTime, formatRoomLab, normalizeShiftStatus } from '../utils/formatters'
 
 interface LobbyScreenProps {

@@ -16,7 +16,7 @@ desktop-kiosk/
 │   ├── config.ts               # Cấu hình runtime, URL API, cờ lockdown & trusted origins
 │   ├── device.ts               # Quản lý X-Device-Id bền vững (^[A-Za-z0-9._:-]{16,128}$)
 │   ├── security.ts             # Lockdown cửa sổ, chặn phím tắt, theo dõi màn hình & đẩy sự kiện an ninh
-│   └── windows-agent.ts        # Cầu nối an toàn tới native/Oes.WindowsAgent (có fallback)
+│   └── windows-agent.ts        # Cầu nối tới Oes.WindowsAgent; fallback chỉ dành cho development
 ├── native/
 │   └── Oes.WindowsAgent/       # Sidecar .NET 8 trên Windows (dò đa màn hình, VM, remote control, tiến trình cấm)
 ├── scripts/                    # Script build sidecar & kiểm chứng tự động
@@ -40,7 +40,7 @@ desktop-kiosk/
 4. **Không lộ điểm tại Kiosk:** Không hiển thị điểm số, nhận xét AI hay nút phúc khảo tại Desktop Kiosk.
 5. **Trạng thái vé chữ HOA:** Chỉ dùng 7 trạng thái `SCHEDULED`, `IN_PROGRESS`, `SUBMITTED`, `AI_GRADED`, `AUDITED`, `PUBLISHED`, `LOCKED`.
 6. **Persist-First & Offline Journal mã hóa:** Audio và metadata cục bộ bắt buộc mã hóa `AES-256-GCM` trong IndexedDB; chỉ xóa journal sau khi Backend xác nhận bài đã nộp.
-7. **Graceful Degradation cho Native Sidecar:** `native/Oes.WindowsAgent` tăng cường giám sát trên Windows, nhưng ứng dụng phải vẫn vận hành ổn định (fallback sang tín hiệu Electron) trên macOS/môi trường chưa build sidecar.
+7. **Windows-only & Fail-Closed ở production:** Bản thi thật chỉ hỗ trợ Windows 10/11 x64. Kiến trúc bảo mật đích vẫn là **TPM-backed identity + Backend one-time challenge + MachineGuid + Windows Agent VM signals + fail-closed**. Đợt MF-04 v3 tiếp tục dùng BYOD hiện có trong khi chờ Backend challenge; thiếu Agent hoặc không xác minh được môi trường thì phải chặn. TPM/challenge triển khai tăng dần qua feature flag nhưng không được xóa khỏi kiến trúc đích.
 
 ---
 

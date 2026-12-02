@@ -10,6 +10,8 @@ interface SignInScreenProps {
   runtimeReady: boolean
   runtimeError?: string
   appVersion: string
+  deviceId?: string
+  apiHealth?: 'checking' | 'online' | 'offline'
   isKioskMode: boolean
   onUsername: (value: string) => void
   onPassword: (value: string) => void
@@ -29,6 +31,8 @@ export function SignInScreen({
   runtimeReady,
   runtimeError,
   appVersion,
+  deviceId = '',
+  apiHealth = 'checking',
   isKioskMode,
   onUsername,
   onPassword,
@@ -40,13 +44,19 @@ export function SignInScreen({
 }: SignInScreenProps) {
   const [showPassword, setShowPassword] = useState(false)
   const [showNewPassword, setShowNewPassword] = useState(false)
+  void deviceId
+  void apiHealth
 
   if (!runtimeReady) {
     return (
-      <section className="card-elevated" aria-labelledby="signin-heading">
+      <section className="card-elevated auth-card" aria-labelledby="signin-heading">
         <div className="auth-header">
-          <div className="auth-emblem" aria-hidden="true">
-            OE
+          <div className="auth-brand-row">
+            <div className="auth-emblem" aria-hidden="true">OE</div>
+            <div className="auth-brand-copy">
+              <strong>ORAL EXAM</strong>
+              <span>DESKTOP KIOSK</span>
+            </div>
           </div>
           <h1 id="signin-heading">
             {runtimeError ? 'Không thể khởi tạo Kiosk' : 'Đang khởi tạo môi trường Kiosk'}
@@ -84,10 +94,14 @@ export function SignInScreen({
   }
 
   return (
-    <section className="card-elevated" aria-labelledby="signin-heading">
+    <section className="card-elevated auth-card" aria-labelledby="signin-heading">
       <div className="auth-header">
-        <div className="auth-emblem" aria-hidden="true">
-          OE
+        <div className="auth-brand-row">
+          <div className="auth-emblem" aria-hidden="true">OE</div>
+          <div className="auth-brand-copy">
+            <strong>ORAL EXAM</strong>
+            <span>DESKTOP KIOSK</span>
+          </div>
         </div>
         <h1 id="signin-heading">{mustChangePassword ? 'Đổi mật khẩu bắt buộc' : 'Đăng nhập phòng thi'}</h1>
         <p>
@@ -182,7 +196,7 @@ export function SignInScreen({
       </form>
 
       <div className="auth-footer">
-        <span>{isKioskMode ? 'Chế độ khóa Kiosk' : 'Chế độ thử nghiệm'}</span>
+        <span>Ứng dụng thi vấn đáp chính thức</span>
         <span>Phiên bản {appVersion}</span>
       </div>
     </section>

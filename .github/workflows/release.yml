@@ -51,17 +51,7 @@ jobs:
 
       - name: Generate SHA-256 Checksums
         shell: pwsh
-        run: |
-          $files = Get-ChildItem -Path "release\*" -File -Include *.exe,*.blockmap
-          if (-not $files) {
-            throw "No installer artifacts produced under release/."
-          }
-          $lines = foreach ($file in $files) {
-            $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($file.Name)"
-          }
-          $lines | Set-Content -Path release/SHA256SUMS.txt -Encoding utf8
-          Get-Content release/SHA256SUMS.txt
+        run: ./scripts/generate-release-checksums.ps1
 
       - name: Upload Installer Build Artifact
         uses: actions/upload-artifact@v4

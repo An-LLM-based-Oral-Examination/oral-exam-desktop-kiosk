@@ -1,10 +1,10 @@
 import type {
-  AntiCheatLogRequest,
   PendingAntiCheatLogRecord,
   TurnDraft,
   TurnDraftMetadata,
   TurnDraftStage,
-} from '../types/mf04.types'
+} from '../types/offline-draft.types'
+import type { AntiCheatLogRequest } from '../types/anti-cheat.types'
 
 const databaseName = 'oral-exam-desktop-kiosk'
 const databaseVersion = 3

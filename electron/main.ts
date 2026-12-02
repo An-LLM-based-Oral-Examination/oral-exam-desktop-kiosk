@@ -9,6 +9,7 @@ import {
   isWindowLockdownEnabled,
 } from './config'
 import { getOrCreatePersistentDeviceId } from './device'
+import { createLocalLogger, type LocalLogger } from './local-logger'
 import {
   configureWindowSecurity,
   enforceKioskWindow,
@@ -27,8 +28,22 @@ const electronDirectory = __dirname
 const MAX_R2_UPLOAD_BYTES = 26 * 1024 * 1024
 const ALLOWED_UPLOAD_HEADER_NAMES = new Set(['content-type', 'if-none-match'])
 let mainWindow: BrowserWindow | null = null
+let authenticatedWindowMode = false
 let exitAuthorized = false
 let stopDisplayWatcher: (() => void) | null = null
+let localLogger: LocalLogger | null = null
+const PACKAGED_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https://oralexam.io.vn",
+  "connect-src 'self' https://oralexam.io.vn https://*.r2.cloudflarestorage.com",
+  "media-src 'self' blob:",
+  "object-src 'none'",
+  "frame-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ')
 
 function isTrustedSender(sender: Electron.WebContents): boolean {
   return Boolean(mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents)
@@ -36,6 +51,7 @@ function isTrustedSender(sender: Electron.WebContents): boolean {
 
 function sendSecurityEventToRenderer(event: KioskSecurityEvent): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
+  localLogger?.warn('security-event', { eventType: event.eventType })
   mainWindow.webContents.send('kiosk:security-event', event)
 }
 
@@ -143,6 +159,32 @@ function configureIpc(): void {
   ipcMain.handle('authorize-exit-after-submit', (event) => {
     if (!isTrustedSender(event.sender)) return false
     exitAuthorized = true
+    return true
+  })
+
+  ipcMain.handle('enter-authenticated-mode', (event) => {
+    if (!isTrustedSender(event.sender) || !mainWindow || mainWindow.isDestroyed()) return false
+    authenticatedWindowMode = true
+    mainWindow.setFullScreen(true)
+    if (isWindowLockdownEnabled()) {
+      mainWindow.setKiosk(true)
+      mainWindow.setAlwaysOnTop(true, 'screen-saver')
+      mainWindow.setContentProtection(true)
+    }
+    mainWindow.focus()
+    return true
+  })
+
+  ipcMain.handle('enter-sign-in-mode', (event) => {
+    if (!isTrustedSender(event.sender) || !mainWindow || mainWindow.isDestroyed()) return false
+    authenticatedWindowMode = false
+    mainWindow.setAlwaysOnTop(false)
+    if (mainWindow.isKiosk()) mainWindow.setKiosk(false)
+    if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false)
+    if (mainWindow.isMaximized()) mainWindow.unmaximize()
+    mainWindow.setSize(620, 760)
+    mainWindow.center()
+    mainWindow.focus()
     return true
   })
 
@@ -266,6 +308,12 @@ function configureIpc(): void {
         redirect: 'error',
         signal: AbortSignal.timeout(60_000),
       })
+      if (!response.ok) {
+        localLogger?.warn('r2-upload-rejected', {
+          status: response.status,
+          byteLength: bodyBytes.byteLength,
+        })
+      }
       const responseHeaders: Record<string, string> = {}
       response.headers.forEach((value, key) => {
         responseHeaders[key] = value
@@ -279,6 +327,10 @@ function configureIpc(): void {
         bodyText: bodyText ? bodyText.slice(0, 2000) : undefined,
       }
     } catch (uploadError) {
+      localLogger?.error('r2-upload-network-error', {
+        byteLength: bodyBytes.byteLength,
+        error: uploadError,
+      })
       return {
         ok: false,
         status: 0,
@@ -296,22 +348,23 @@ function configureIpc(): void {
 async function createMainWindow(): Promise<void> {
   const kioskMode = isWindowLockdownEnabled()
   exitAuthorized = false
+  authenticatedWindowMode = false
   const preloadPath = path.join(electronDirectory, 'preload.cjs')
 
   mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 1024,
-    minHeight: 720,
+    width: 620,
+    height: 760,
+    minWidth: 520,
+    minHeight: 640,
     show: false,
-    fullscreen: kioskMode,
-    kiosk: kioskMode,
-    frame: !kioskMode,
-    closable: !kioskMode,
-    minimizable: !kioskMode,
-    maximizable: !kioskMode,
-    skipTaskbar: kioskMode,
-    alwaysOnTop: kioskMode,
+    fullscreen: false,
+    kiosk: false,
+    frame: true,
+    closable: true,
+    minimizable: true,
+    maximizable: true,
+    skipTaskbar: false,
+    alwaysOnTop: false,
     autoHideMenuBar: true,
     backgroundColor: '#08111f',
     webPreferences: {
@@ -322,24 +375,57 @@ async function createMainWindow(): Promise<void> {
     },
   })
 
-  configureWindowSecurity(mainWindow, electronDirectory, sendSecurityEventToRenderer)
+  ipcMain.handle('check-api-health', async (event) => {
+    if (!isTrustedSender(event.sender)) {
+      return { online: false, status: 403 }
+    }
+
+    let healthUrl: URL
+    try {
+      healthUrl = new URL('/health', getApiBaseUrl())
+    } catch {
+      return { online: false, status: 0 }
+    }
+
+    try {
+      const response = await net.fetch(healthUrl.toString(), {
+        method: 'HEAD',
+        redirect: 'error',
+        signal: AbortSignal.timeout(3_000),
+      })
+      return { online: response.ok, status: response.status }
+    } catch {
+      return { online: false, status: 0 }
+    }
+  })
+
+  if (kioskMode) mainWindow.setContentProtection(true)
+
+  configureWindowSecurity(
+    mainWindow,
+    electronDirectory,
+    sendSecurityEventToRenderer,
+    process.platform,
+    () => authenticatedWindowMode,
+  )
   stopDisplayWatcher?.()
   stopDisplayWatcher = watchDisplayChanges(sendSecurityEventToRenderer)
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show()
-    if (mainWindow) enforceKioskWindow(mainWindow)
   })
   mainWindow.on('close', (event) => {
     if (!isWindowLockdownEnabled() || exitAuthorized) return
     event.preventDefault()
-    if (mainWindow) enforceKioskWindow(mainWindow)
+    if (authenticatedWindowMode && mainWindow) enforceKioskWindow(mainWindow)
   })
   mainWindow.on('minimize', () => {
-    if (mainWindow) enforceKioskWindow(mainWindow)
+    if (authenticatedWindowMode && mainWindow) enforceKioskWindow(mainWindow)
   })
   mainWindow.on('blur', () => {
-    if (mainWindow) setTimeout(() => mainWindow && enforceKioskWindow(mainWindow), 0)
+    if (authenticatedWindowMode && mainWindow) {
+      setTimeout(() => authenticatedWindowMode && mainWindow && enforceKioskWindow(mainWindow), 0)
+    }
   })
   mainWindow.on('closed', () => {
     stopDisplayWatcher?.()
@@ -353,6 +439,18 @@ async function createMainWindow(): Promise<void> {
   }
 
   await mainWindow.loadFile(path.join(electronDirectory, '..', 'dist', 'index.html'))
+}
+
+function configurePackagedContentSecurityPolicy(): void {
+  if (!app.isPackaged) return
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [PACKAGED_CSP],
+      },
+    })
+  })
 }
 
 function configureApiCorsBridge(): void {
@@ -433,15 +531,25 @@ if (!hasSingleInstanceLock) {
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore()
-      enforceKioskWindow(mainWindow)
+      if (authenticatedWindowMode) enforceKioskWindow(mainWindow)
+      else mainWindow.focus()
     }
   })
 
   app.whenReady().then(async () => {
+    localLogger = createLocalLogger(path.join(app.getPath('logs'), 'oral-exam-desktop-kiosk'))
+    localLogger.info('application-ready', {
+      appVersion: app.getVersion(),
+      packaged: app.isPackaged,
+      platform: process.platform,
+      kioskMode: isWindowLockdownEnabled(),
+    })
     Menu.setApplicationMenu(null)
-    startWindowsAgentWatch(electronDirectory, 15_000)
+    const agentWatchStarted = startWindowsAgentWatch(electronDirectory, 15_000)
+    if (!agentWatchStarted) localLogger.warn('windows-agent-watch-unavailable')
     configureIpc()
     configureApiCorsBridge()
+    configurePackagedContentSecurityPolicy()
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
       const allowed =
         permission === 'media' &&
@@ -463,6 +571,7 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on('before-quit', () => {
+  localLogger?.info('application-before-quit')
   stopWindowsAgentWatch()
 })
 

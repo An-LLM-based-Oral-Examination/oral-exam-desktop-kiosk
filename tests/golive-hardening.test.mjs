@@ -739,7 +739,7 @@ test('B5: SignInScreen gates login until runtime-info resolves and preserves aut
 
     // Run mic test & check-in: auth token MUST still be intact and checkIn MUST send the synced deviceId
     await act(async () => {
-      dom.clickEl(dom.findButton(container, 'Bắt đầu kiểm tra'))
+      dom.clickEl(dom.findButton(container, 'Kiểm tra micro (10s)'))
       await new Promise((r) => setTimeout(r, 20))
     })
     await act(async () => {
@@ -787,6 +787,8 @@ test('R3: LOCKED ticket preserves BlockedScreen on login, recovers to PreCheckSc
   }
 
   const dom = createFakeDomEnvironment()
+  let enterAuthenticatedModeCalls = 0
+  let enterSignInModeCalls = 0
   const fakeWindow = {
     document: dom.doc,
     HTMLElement: dom.FakeElement,
@@ -831,6 +833,14 @@ test('R3: LOCKED ticket preserves BlockedScreen on login, recovers to PreCheckSc
       }),
       authorizeExitAfterSubmit: async () => true,
       requestExit: async () => true,
+      enterAuthenticatedMode: async () => {
+        enterAuthenticatedModeCalls += 1
+        return true
+      },
+      enterSignInMode: async () => {
+        enterSignInModeCalls += 1
+        return true
+      },
       onSecurityEvent: () => () => {},
     },
   }
@@ -970,9 +980,15 @@ test('R3: LOCKED ticket preserves BlockedScreen on login, recovers to PreCheckSc
 
       await act(async () => {
         dom.clickEl(dom.findButton(container, 'Quay về đăng nhập'))
+        await new Promise((resolve) => setTimeout(resolve, 0))
       })
       assert.match(container.textContent, /Đăng nhập phòng thi/)
       assert.ok(dom.findById(container, 'username'))
+      assert.equal(enterAuthenticatedModeCalls, 2)
+      assert.ok(
+        enterSignInModeCalls >= 2,
+        'initial sign-in and return path must both restore compact window mode',
+      )
     } finally {
       await act(async () => {
         rootInstance2.unmount()
@@ -1006,6 +1022,7 @@ test('R7: upload-audio-to-r2 enforces strict *.r2.cloudflarestorage.com allowlis
     isKiosk: () => true,
     setFullScreen: () => {},
     setKiosk: () => {},
+    setContentProtection: () => {},
     setAlwaysOnTop: () => {},
     focus: () => {},
     show: () => {},
@@ -1168,10 +1185,15 @@ test('B6 & R7: release packaging config, workflow wildcard, gitignore, lockfile 
   const releaseYml = read('.github/workflows/release.yml')
   const gitignore = read('.gitignore')
   const verifyScript = read('scripts/verify-kiosk.mjs')
+  const checksumScript = read('scripts/generate-release-checksums.ps1')
 
-  // B6: electron-builder outputs to release/ and PowerShell wildcard matches *.exe + *.blockmap
+  // B6: electron-builder outputs to release/ and local/CI packaging share the same checksum script
   assert.equal(pkg.build?.directories?.output, 'release')
-  assert.match(releaseYml, /Get-ChildItem -Path "release\\\*" -File -Include \*\.exe,\*\.blockmap/)
+  assert.match(pkg.scripts?.['package:win'] ?? '', /generate-release-checksums\.ps1/)
+  assert.match(releaseYml, /run: \.\/scripts\/generate-release-checksums\.ps1/)
+  assert.match(checksumScript, /Get-FileHash[^\r\n]+-Algorithm SHA256/)
+  assert.match(checksumScript, /\.Extension -in @\("\.exe", "\.blockmap"\)/)
+  assert.match(checksumScript, /SHA256SUMS\.txt/)
   assert.match(releaseYml, /release\/\*\.exe/)
   assert.match(releaseYml, /release\/\*\.blockmap/)
   assert.match(releaseYml, /release\/SHA256SUMS\.txt/)
@@ -1207,20 +1229,34 @@ test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL crede
     let permissionRequestHandler = null
     let permissionCheckHandler = null
     let enforceCount = 0
+    let fullScreen = false
+    let kiosk = false
+    const windowModeCalls = []
     const fakeWindow = {
       isDestroyed: () => false,
-      isFullScreen: () => false,
+      isFullScreen: () => fullScreen,
       isMinimized: () => true,
-      isKiosk: () => false,
+      isKiosk: () => kiosk,
+      isMaximized: () => false,
       restore: () => {
         enforceCount += 1
       },
-      setFullScreen: () => {
+      setFullScreen: (value) => {
+        fullScreen = value
+        windowModeCalls.push(['fullscreen', value])
         enforceCount += 1
       },
-      setKiosk: () => {},
-      setAlwaysOnTop: () => {},
+      setKiosk: (value) => {
+        kiosk = value
+        windowModeCalls.push(['kiosk', value])
+      },
+      unmaximize: () => windowModeCalls.push(['unmaximize']),
+      setSize: (width, height) => windowModeCalls.push(['size', width, height]),
+      center: () => windowModeCalls.push(['center']),
+      setContentProtection: () => {},
+      setAlwaysOnTop: (value) => windowModeCalls.push(['alwaysOnTop', value]),
       focus: () => {
+        windowModeCalls.push(['focus'])
         enforceCount += 1
       },
       show: () => {},
@@ -1313,6 +1349,9 @@ test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL crede
       getPermissionRequestHandler: () => permissionRequestHandler,
       getPermissionCheckHandler: () => permissionCheckHandler,
       getEnforceCount: () => enforceCount,
+      getWindowModeCalls: () => windowModeCalls,
+      isFullScreen: () => fullScreen,
+      isKiosk: () => kiosk,
     }
   }
 
@@ -1363,9 +1402,19 @@ test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL crede
       assert.equal(chkHandler(env.fakeWindow.webContents, 'media', 'file://', { mediaTypes: ['audio', 'video'] }), false)
       assert.equal(chkHandler(env.fakeWindow.webContents, 'geolocation', 'file://', {}), false)
 
+      // Window lifecycle: authentication locks fullscreen; returning to sign-in restores 620x760.
+      const trustedEvent = { sender: env.fakeWindow.webContents }
+      assert.equal(await env.ipcHandlers.get('enter-authenticated-mode')(trustedEvent), true)
+      assert.equal(env.isFullScreen(), true)
+      assert.equal(env.isKiosk(), true)
+      assert.equal(await env.ipcHandlers.get('enter-sign-in-mode')(trustedEvent), true)
+      assert.equal(env.isFullScreen(), false)
+      assert.equal(env.isKiosk(), false)
+      assert.deepEqual(env.getWindowModeCalls().slice(-2), [['center'], ['focus']])
+      assert.ok(env.getWindowModeCalls().some((call) => call[0] === 'size' && call[1] === 620 && call[2] === 760))
+
       // upload-audio-to-r2 hardening checks
       const uploadHandler = env.ipcHandlers.get('upload-audio-to-r2')
-      const trustedEvent = { sender: env.fakeWindow.webContents }
       const validR2Url = 'https://bucket.r2.cloudflarestorage.com/official/turn.webm?X-Amz-Signature=ok'
 
       const emptyBufRes = await uploadHandler(trustedEvent, {
@@ -1440,6 +1489,7 @@ test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL crede
       assert.equal(fetchedHeadersObj.get('content-type'), 'application/octet-stream')
       assert.equal(fetchedHeadersObj.get('x-amz-checksum-sha256'), 'hash2')
       assert.equal(fetchedHeadersObj.get('if-none-match'), '"etag"')
+      env.appListeners.get('before-quit')?.()
     }
   } finally {
     Module._load = originalLoad

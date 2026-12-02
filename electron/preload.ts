@@ -56,6 +56,11 @@ type R2UploadResponse = {
   errorMessage?: string
 }
 
+type ApiHealthResponse = {
+  online: boolean
+  status: number
+}
+
 const configuredApiBaseUrl =
   process.env.ORAL_EXAM_API_BASE_URL ?? process.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:5000/api/v1'
 
@@ -82,6 +87,8 @@ contextBridge.exposeInMainWorld('kioskApi', {
   },
   getSecuritySnapshot: (): Promise<SecuritySnapshot | null> =>
     ipcRenderer.invoke('security-snapshot') as Promise<SecuritySnapshot | null>,
+  checkApiHealth: (): Promise<ApiHealthResponse> =>
+    ipcRenderer.invoke('check-api-health') as Promise<ApiHealthResponse>,
   onSecurityEvent: (listener: (event: SecurityEventPayload) => void): (() => void) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: SecurityEventPayload) => {
       listener(payload)
@@ -93,6 +100,8 @@ contextBridge.exposeInMainWorld('kioskApi', {
   },
   requestExit: (): Promise<boolean> => ipcRenderer.invoke('request-exit'),
   authorizeExitAfterSubmit: (): Promise<boolean> => ipcRenderer.invoke('authorize-exit-after-submit'),
+  enterAuthenticatedMode: (): Promise<boolean> => ipcRenderer.invoke('enter-authenticated-mode'),
+  enterSignInMode: (): Promise<boolean> => ipcRenderer.invoke('enter-sign-in-mode'),
   uploadAudioToR2: (request: R2UploadRequest): Promise<R2UploadResponse> =>
     ipcRenderer.invoke('upload-audio-to-r2', request) as Promise<R2UploadResponse>,
 })

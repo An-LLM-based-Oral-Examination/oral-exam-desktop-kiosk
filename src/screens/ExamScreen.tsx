@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react'
-import type { ActiveFollowUpState, StudentWorkstationTicket } from '../types/mf04.types'
+import type { ActiveFollowUpState } from '../types/kiosk.types'
+import type { StudentWorkstationTicket } from '../types/official-exam.types'
 import { formatDuration, formatRoomLab } from '../utils/formatters'
 import { resolveQuestionImageUrl } from '../utils/question-image'
+import { resolveQuestionPolicy } from '../utils/question-policy'
+import { requiresSectionAdvanceConfirmation } from '../utils/section-runtime'
 import { evaluateTranscriptEdit } from '../utils/transcript-diff'
 
 interface ExamScreenProps {
@@ -10,6 +13,7 @@ interface ExamScreenProps {
   question: StudentWorkstationTicket['questions'][number]
   questionIndex: number
   completedMainCount: number
+  completedMainIds?: string[]
   activeFollowUp: ActiveFollowUpState | null
   generatingFollowUp: boolean
   initialTranscript: string
@@ -20,6 +24,10 @@ interface ExamScreenProps {
   busy: boolean
   blurCount: number
   remainingSeconds: number
+  examRemainingSeconds?: number
+  sectionRemainingSeconds?: number
+  isOnline?: boolean
+  pendingTurnDraftsCount?: number
   transcriptReviewPending: boolean
   transcriptBufferRemaining: number
   onToggleRecording: () => void
@@ -27,6 +35,7 @@ interface ExamScreenProps {
   onRestoreOriginalTranscript: () => void
   onComplete: () => Promise<void>
   onSubmit: (allowIncomplete?: boolean) => Promise<void>
+  onAdvanceSection?: (confirmUnanswered: boolean) => Promise<void>
 }
 
 const DIFFICULTY_LABELS: Record<string, { label: string; toneClass: string }> = {
@@ -48,6 +57,7 @@ export function ExamScreen({
   question,
   questionIndex,
   completedMainCount,
+  completedMainIds = [],
   activeFollowUp,
   generatingFollowUp,
   initialTranscript,
@@ -58,6 +68,10 @@ export function ExamScreen({
   busy,
   blurCount,
   remainingSeconds,
+  examRemainingSeconds = remainingSeconds,
+  sectionRemainingSeconds = remainingSeconds,
+  isOnline = true,
+  pendingTurnDraftsCount = 0,
   transcriptReviewPending,
   transcriptBufferRemaining,
   onToggleRecording,
@@ -65,15 +79,40 @@ export function ExamScreen({
   onRestoreOriginalTranscript,
   onComplete,
   onSubmit,
+  onAdvanceSection,
 }: ExamScreenProps) {
   const totalQuestions = ticket.questions.length
   const progressPercent =
     totalQuestions > 0 ? Math.round((Math.min(completedMainCount, totalQuestions) / totalQuestions) * 100) : 0
   const allMainCompleted = completedMainCount >= totalQuestions && !activeFollowUp && !generatingFollowUp
-  const allowsTranscriptEdit = ticket.examInputMode === 'VoiceWithTranscriptEdit'
+  const questionPolicy = resolveQuestionPolicy(question, ticket)
+  const allowsTranscriptEdit = questionPolicy.inputMode === 'VoiceWithTranscriptEdit'
   const inputModeLabel = allowsTranscriptEdit ? 'Ghi âm & rà soát transcript' : 'Chỉ ghi âm giọng nói'
-  const timerUrgencyClass =
-    remainingSeconds <= 60 ? 'is-danger' : remainingSeconds <= 300 ? 'is-warning' : ''
+  const examTimerUrgencyClass =
+    examRemainingSeconds <= 60 ? 'is-danger' : examRemainingSeconds <= 300 ? 'is-warning' : ''
+  const sectionTimerUrgencyClass =
+    sectionRemainingSeconds <= 15 ? 'is-danger' : sectionRemainingSeconds <= 60 ? 'is-warning' : ''
+  const hasSections = Boolean(ticket.sections?.length && ticket.sectionStates?.length)
+  const activeSectionState = ticket.sectionStates?.find(
+    (state) => state.sectionId === ticket.activeSectionId || state.status === 'IN_PROGRESS',
+  )
+  const activeSectionQuestionIds = ticket.questions
+    .filter((candidate) => candidate.sectionId === activeSectionState?.sectionId)
+    .map((candidate) => candidate.questionId)
+  const unansweredInSection = activeSectionQuestionIds.filter(
+    (questionId) => !completedMainIds.includes(questionId),
+  ).length
+  const [showAdvanceConfirm, setShowAdvanceConfirm] = useState(false)
+  const [submitConfirmMode, setSubmitConfirmMode] = useState<'submit' | 'final-section' | null>(null)
+  const activeSectionDefinition = ticket.sections?.find(
+    (section) => section.sectionId === activeSectionState?.sectionId,
+  )
+  const isFinalSection = Boolean(
+    activeSectionState &&
+      activeSectionState.sectionOrderIndex ===
+        Math.max(...(ticket.sections?.map((section) => section.orderIndex) ?? [activeSectionState.sectionOrderIndex])),
+  )
+  const sectionTransitionBusy = busy || recording || transcribing || generatingFollowUp || transcriptReviewPending
 
   const difficultyKey = (question.difficulty ?? '').trim().toLowerCase()
   const difficultyMeta = DIFFICULTY_LABELS[difficultyKey] ?? {
@@ -87,7 +126,7 @@ export function ExamScreen({
       : null
   const isEditExceeded = editEval?.isExceeded === true
 
-  const safeBufferTotal = Math.max(10, Math.min(300, ticket.transcriptBufferSeconds || 60))
+  const safeBufferTotal = questionPolicy.transcriptBufferSeconds || 60
   const bufferProgressPercent = Math.max(0, Math.min(100, (transcriptBufferRemaining / safeBufferTotal) * 100))
 
   const canUseSpaceShortcut =
@@ -119,6 +158,28 @@ export function ExamScreen({
     setImageLoadFailed(false)
   }, [question.questionId, resolvedImageUrl])
 
+  useEffect(() => {
+    if (!showAdvanceConfirm) return
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !sectionTransitionBusy) setShowAdvanceConfirm(false)
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [sectionTransitionBusy, showAdvanceConfirm])
+
+  const requestSectionAdvance = () => {
+    if (!onAdvanceSection || sectionTransitionBusy) return
+    if (requiresSectionAdvanceConfirmation(unansweredInSection)) {
+      setShowAdvanceConfirm(true)
+      return
+    }
+    if (isFinalSection) {
+      setSubmitConfirmMode('final-section')
+      return
+    }
+    void onAdvanceSection(false)
+  }
+
   return (
     <section className="practice-exam-shell" aria-labelledby="exam-heading">
       {/* ─── Deep Navy Academic Header (matches PracticeSessionPage) ─── */}
@@ -134,6 +195,10 @@ export function ExamScreen({
             </div>
 
             <div className="practice-exam-banner-meta">
+              <span className={`practice-network-pill ${isOnline ? 'is-online' : 'is-offline'}`} role="status">
+                {isOnline ? 'Trực tuyến' : 'Ngoại tuyến'}
+                {pendingTurnDraftsCount > 0 ? ` · ${pendingTurnDraftsCount} nháp chờ` : ''}
+              </span>
               <span
                 className={`practice-focus-pill ${blurCount > 0 ? 'is-alert' : ''}`}
                 title="Tối đa 3 lần mất tiêu điểm — chạm lần thứ 4 hệ thống tự động khóa vé thi"
@@ -141,12 +206,24 @@ export function ExamScreen({
                 Mất tiêu điểm: {blurCount}/3
               </span>
               <span
-                className={`practice-timer-pill ${timerUrgencyClass}`}
+                className={`practice-timer-pill ${examTimerUrgencyClass}`}
                 role="timer"
-                aria-label="Thời gian còn lại của ca thi"
+                aria-label="Tổng thời gian còn lại của bài thi"
               >
-                Còn {formatDuration(remainingSeconds)}
+                {hasSections ? 'Tổng đề · ' : 'Còn '}{formatDuration(examRemainingSeconds)}
               </span>
+              {hasSections ? (
+                <span
+                  className={`practice-timer-pill ${sectionTimerUrgencyClass}`}
+                  role="timer"
+                  aria-label="Thời gian còn lại của phần đang làm"
+                >
+                  Phần {activeSectionState?.sectionOrderIndex ?? 1} · {formatDuration(sectionRemainingSeconds)}
+                  {(activeSectionState?.carryOverSeconds ?? 0) > 0
+                    ? ` (+${formatDuration(activeSectionState?.carryOverSeconds ?? 0)} dư)`
+                    : ''}
+                </span>
+              ) : null}
             </div>
           </div>
 
@@ -179,6 +256,39 @@ export function ExamScreen({
           </div>
         </div>
       </header>
+
+      {hasSections ? (
+        <nav className="section-stepper" aria-label="Tiến độ các phần thi">
+          {ticket.sections?.map((section) => {
+            const state = ticket.sectionStates?.find((candidate) => candidate.sectionId === section.sectionId)
+            const status = state?.status ?? 'NOT_STARTED'
+            const statusLabel =
+              status === 'COMPLETED'
+                ? 'Đã hoàn thành'
+                : status === 'TIMED_OUT'
+                  ? 'Hết giờ'
+                  : status === 'IN_PROGRESS'
+                    ? 'Đang làm'
+                    : 'Chưa mở'
+            return (
+              <button
+                key={section.sectionId}
+                className={`section-step is-${status.toLowerCase().replace('_', '-')}`}
+                type="button"
+                disabled
+                aria-current={status === 'IN_PROGRESS' ? 'step' : undefined}
+                title="Các phần được mở tuần tự và không thể quay lại"
+              >
+                <span className="section-step-index">{section.orderIndex}</span>
+                <span>
+                  <strong>{section.title}</strong>
+                  <small>{statusLabel}</small>
+                </span>
+              </button>
+            )
+          })}
+        </nav>
+      ) : null}
 
       {/* ─── Clean White Main Stage ─── */}
       <div className="practice-exam-body">
@@ -244,6 +354,14 @@ export function ExamScreen({
               ) : null}
 
               <span className="practice-mode-pill">{inputModeLabel}</span>
+              {!activeFollowUp && question.questionTypeName ? (
+                <span className="practice-neutral-pill">{question.questionTypeName}</span>
+              ) : null}
+              {!activeFollowUp && typeof question.maxPoints === 'number' ? (
+                <span className="practice-neutral-pill">
+                  Trọng số {question.maxPoints.toLocaleString('vi-VN')} điểm
+                </span>
+              ) : null}
             </div>
 
             {activeFollowUp ? (
@@ -275,7 +393,7 @@ export function ExamScreen({
                 <p>Vui lòng giữ nguyên cửa sổ thi trong giây lát.</p>
               </div>
             </div>
-          ) : allMainCompleted ? (
+          ) : allMainCompleted && !hasSections ? (
             <div className="practice-complete-card" role="status">
               <div className="practice-complete-icon" aria-hidden="true">
                 ✓
@@ -289,7 +407,7 @@ export function ExamScreen({
                 className="practice-primary-btn"
                 type="button"
                 disabled={busy}
-                onClick={() => onSubmit(false)}
+                onClick={() => setSubmitConfirmMode('submit')}
               >
                 {busy ? 'Đang nộp bài…' : 'Nộp bài và khóa kiosk →'}
               </button>
@@ -445,7 +563,99 @@ export function ExamScreen({
             </div>
           )}
         </div>
+
+        {hasSections && activeSectionState?.status === 'IN_PROGRESS' && onAdvanceSection ? (
+          <div className="section-completion-bar">
+            <div>
+              <strong>{activeSectionDefinition?.title ?? `Phần ${activeSectionState.sectionOrderIndex}`}</strong>
+              <span>
+                {unansweredInSection > 0
+                  ? `Còn ${unansweredInSection} câu chưa có câu trả lời.`
+                  : 'Tất cả câu trong phần đã có câu trả lời.'}
+              </span>
+            </div>
+            <button
+              className="section-advance-btn"
+              type="button"
+              disabled={sectionTransitionBusy}
+              onClick={requestSectionAdvance}
+            >
+              {sectionTransitionBusy
+                ? 'Đang xử lý…'
+                : isFinalSection
+                  ? 'Hoàn thành phần cuối →'
+                  : 'Hoàn thành và sang phần tiếp →'}
+            </button>
+          </div>
+        ) : null}
       </div>
+
+      {showAdvanceConfirm ? (
+        <div className="section-modal-backdrop" role="presentation">
+          <div
+            className="section-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="section-confirm-title"
+            aria-describedby="section-confirm-description"
+          >
+            <p className="practice-buffer-eyebrow">Xác nhận khóa phần</p>
+            <h2 id="section-confirm-title">Vẫn còn {unansweredInSection} câu chưa trả lời</h2>
+            <p id="section-confirm-description">
+              Các câu trống sẽ được ghi nhận 0 điểm. Sau khi hoàn thành, bạn không thể quay lại phần này;
+              thời gian còn dư sẽ được chuyển theo quy định của đề thi.
+            </p>
+            <div className="section-modal-actions">
+              <button
+                className="btn btn-ghost"
+                type="button"
+                disabled={sectionTransitionBusy}
+                onClick={() => setShowAdvanceConfirm(false)}
+              >
+                Tiếp tục làm bài
+              </button>
+              <button
+                className="section-advance-btn"
+                type="button"
+                disabled={sectionTransitionBusy}
+                onClick={() => {
+                  setShowAdvanceConfirm(false)
+                  void onAdvanceSection?.(true)
+                }}
+              >
+                Xác nhận hoàn thành phần
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {submitConfirmMode ? (
+        <div className="section-modal-backdrop" role="presentation">
+          <div className="section-modal" role="dialog" aria-modal="true" aria-labelledby="submit-confirm-title">
+            <p className="practice-buffer-eyebrow">Xác nhận nộp bài</p>
+            <h2 id="submit-confirm-title">Nộp bài và khóa phiên thi?</h2>
+            <p>Sau khi máy chủ xác nhận, bạn không thể sửa hoặc ghi âm lại câu trả lời.</p>
+            <div className="section-modal-actions">
+              <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => setSubmitConfirmMode(null)}>
+                Kiểm tra lại
+              </button>
+              <button
+                className="section-advance-btn"
+                type="button"
+                disabled={busy || !isOnline || pendingTurnDraftsCount > 0}
+                onClick={() => {
+                  const mode = submitConfirmMode
+                  setSubmitConfirmMode(null)
+                  if (mode === 'final-section') void onAdvanceSection?.(false)
+                  else void onSubmit(false)
+                }}
+              >
+                Xác nhận nộp bài
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   )
 }

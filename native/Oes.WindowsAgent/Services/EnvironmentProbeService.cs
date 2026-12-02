@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32;
@@ -77,8 +78,30 @@ public sealed class EnvironmentProbeService
         "chatgpt",
         "copilot",
         "claude",
+        "chrome",
+        "msedge",
+        "firefox",
+        "brave",
+        "opera",
+        "teams",
+        "ms-teams",
+        "skype",
+        "slack",
+        "loom",
+        "screenclippinghost",
         "vncserver"
     };
+
+    private static readonly string[] VirtualAudioTokens =
+    [
+        "vb-audio",
+        "vb-cable",
+        "voicemeeter",
+        "virtual audio",
+        "obs virtual",
+        "cable output",
+        "cable input"
+    ];
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);
@@ -124,6 +147,8 @@ public sealed class EnvironmentProbeService
             }
         }
 
+        if (OperatingSystem.IsWindows()) AddVirtualAudioIndicators(disallowedProcesses);
+
         if (IsRemoteDesktopSession())
         {
             remoteProcesses.Add("rdp-session");
@@ -144,6 +169,38 @@ public sealed class EnvironmentProbeService
             DisallowedProcesses: disallowedProcesses.ToArray(),
             ProbedAtUtc: DateTimeOffset.UtcNow
         );
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void AddVirtualAudioIndicators(ISet<string> indicators)
+    {
+        const string captureDevicesPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture";
+        try
+        {
+            using var captureDevices = Registry.LocalMachine.OpenSubKey(captureDevicesPath, writable: false);
+            if (captureDevices is null) return;
+
+            foreach (var deviceKeyName in captureDevices.GetSubKeyNames())
+            {
+                using var properties = captureDevices.OpenSubKey($@"{deviceKeyName}\Properties", writable: false);
+                if (properties is null) continue;
+                foreach (var valueName in properties.GetValueNames())
+                {
+                    if (properties.GetValue(valueName) is not string value) continue;
+                    var token = VirtualAudioTokens.FirstOrDefault(candidate =>
+                        value.Contains(candidate, StringComparison.OrdinalIgnoreCase));
+                    if (token is not null) indicators.Add($"virtual-audio:{token}");
+                }
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Fail-closed is enforced by the Electron client when the Agent itself is unavailable.
+        }
+        catch (System.Security.SecurityException)
+        {
+            // Registry access can be restricted by lab policy; keep the remaining process signals.
+        }
     }
 
     private static bool IsRemoteDesktopSession()

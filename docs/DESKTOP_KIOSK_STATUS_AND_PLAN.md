@@ -1,25 +1,41 @@
-# Báo Cáo Hiện Trạng & Kế Hoạch Hoàn Thiện Desktop Kiosk (MF-04)
+﻿# Báo Cáo Hiện Trạng & Kế Hoạch Hoàn Thiện Desktop Kiosk (MF-04 v3 — Bản Chốt Go-Live)
 
-> **Dự án:** Hệ Thống Luyện Thi & Đánh Giá Vấn Đáp Bằng LLM (FA26SE166 — SEP490)  
-> **Phân hệ:** `oral-exam-desktop-kiosk` (Electron 45 + React 19 + Vite 8 + TypeScript + `.NET 8 Oes.WindowsAgent`)  
-> **Ngày lập báo cáo:** 01/12/2026  
-> **Nhánh tích hợp chuẩn:** `develop` (đã tích hợp gói gia cố bảo mật/anti-cheat mới nhất; các thành viên tạo nhánh `feat/...` hoặc `fix/...` từ nhánh mới nhất của repo)  
-> **Mức độ hoàn thiện ước tính:** **~80–85% phần lõi nghiệp vụ** — đã chạy được luồng thi thật end-to-end với Backend, cần hoàn thiện UX phòng thi thực tế, siết bảo mật OS, đóng gói/test máy sạch Windows và chạy E2E thật để đạt chuẩn Go-Live 24–120 SV.
+> **Dự án:** Hệ Thống Luyện Thi & Đánh Giá Vấn Đáp Bằng LLM (FA26SE166 — SEP490 FPTU TP.HCM)
+> **Phân hệ:** `oral-exam-desktop-kiosk` (Electron 45 + React 19 + Vite 8 + TypeScript + `.NET 8 Oes.WindowsAgent`)
+> **Ngày cập nhật:** 02/12/2026
+> **Nhánh tích hợp chuẩn:** `develop` (mọi thành viên tách nhánh `feat/...` hoặc `fix/...` từ `develop` mới nhất và mở PR để Team Leader review)
+> **Mức độ hoàn thiện hiện tại:** **~97% phần lõi nghiệp vụ; ~88–90% mức sẵn sàng Go-Live** — build & `80/80` unit/contract tests đang PASS; Stabilization Gate `DK-FIX-01..03` đã PASS, gồm E2E provider thật với 2 câu phụ. Còn hiệu chỉnh mic thực địa và đóng gói `.exe` trên máy Windows sạch trước Go-Live.
+> **Quyết định kiến trúc đã chốt cho đợt Go-Live MF-04 v3:**
+> 1. **Nền tảng Production:** Chỉ hỗ trợ **Windows 10/11 x64** (không phát hành macOS cho luồng thi thật).
+> 2. **Đăng nhập Kiosk:** Giữ nguyên **2 ô `username + password` $\to$ `GET /api/v1/official-exams/tickets/current`** khớp 100% Backend v3. Cụm `ExamCode` + `SemesterType` (`BE-OE-01..05` / `DK-00`) **hoãn sang đợt v3.1** (không làm blocker).
+> 3. **Device Trust:** Kiến trúc bảo mật đích vẫn là **TPM-backed identity + Backend one-time challenge + MachineGuid + Windows Agent VM signals + fail-closed**. Đợt MF-04 v3 giữ BYOD hiện có (`MachineGuid` + `safeStorage` + `X-Kiosk-Session-Token` + Agent) cùng `setContentProtection(true)` và CSP; TPM/challenge được triển khai ở P2 qua feature flag do phụ thuộc Backend, không bị loại khỏi kiến trúc.
 
 ---
 
-## 1. Kiến Trúc & Luồng Hoạt Động Hiện Tại
+## 0. Ranh Giới Sở Hữu & Vùng Cấm Đụng (Hard Boundary)
 
-Desktop Kiosk được tách thành repo độc lập, tổ chức theo **kiến trúc 3 tầng** kết nối chung Backend `.NET 8` (`https://oralexam.io.vn/api/v1` ở bản production, `http://127.0.0.1:5000/api/v1` ở local):
+| Phạm vi | Quyền hạn | Lưu ý bắt buộc |
+| :--- | :---: | :--- |
+| **`oral-exam-desktop-kiosk/**`** | **ĐƯỢC SỬA** *(trên nhánh `feat/...` / `fix/...`, mở PR vào `develop`)* | Bắt buộc pass `npm run verify` (`Exit Code 0`) trước khi mở PR. Không push thẳng lên `develop`/`main`. |
+| **`05_Source_Code/backend/**` & `frontend/**`** | **CẤM ĐỤNG** | Do nhánh Backend v3 và Web SPA phụ trách. Mọi góp ý/lệch Contract báo lại Team Leader (Thành) xử lý 1 đầu mối. |
+| **Vùng đã khóa Red-Team trong Desktop Kiosk** | **CẤM PHÁ LOGIC CỐT LÕI** | Không phá `electron/security.ts`, `electron/device.ts`, `electron/preload.ts` (sandbox & R2 IPC), `src/hooks/useAntiCheatMonitor.ts` (đếm `WINDOW_BLUR` 1/3–3/3 + queue offline chống bypass), `WaitingTicketScreen`, `LobbyScreen`, `BlockedScreen`, `SubmittedScreen` (`0%` lộ điểm), luồng `/auth/kiosk/*`, Zero Web Storage JWT và các route cũ của `src/services/api.ts`. |
+
+> **Chi tiết hợp đồng API, DTO, sơ đồ luồng nhiều Phần và luật ca biên:** xem tài liệu đồng hành **`HUONG_DAN_TICH_HOP_MF04_V3_DESKTOP_KIOSK.md`**.
+
+---
+
+## 1. Kiến Trúc Tổng Thể (3 Tầng — Windows 10/11 x64)
+
+Desktop Kiosk là repo độc lập, kết nối chung Backend `.NET 8` (`https://oralexam.io.vn/api/v1` ở bản packaged production, `http://127.0.0.1:5000/api/v1` ở local):
 
 ```mermaid
 flowchart LR
-  SignIn["Đăng nhập SV (/auth/kiosk/*)"] --> Ticket["Lấy vé thi hiện tại"]
-  Ticket --> PreCheck["PreCheck: Test mic 30s >= 60 dB + Quét Windows Agent"]
-  PreCheck --> CheckIn["Điểm danh BYOD (khóa 1 máy + 1 phiên)"]
+  SignIn["Đăng nhập SV 2 ô (/auth/kiosk/password-login)"] --> Ticket["Lấy vé thi (GET /tickets/current)"]
+  Ticket --> PreCheck["PreCheck: Chọn & Test mic 30s >= 60 dB + Quét Windows Agent"]
+  PreCheck --> CheckIn["Điểm danh BYOD (khóa 1 máy + 1 phiên + mở Phần 1 / fast-forward)"]
   CheckIn --> Lobby["Phòng chờ (auto-poll 5s chờ mở ca/phát đề)"]
-  Lobby --> Exam["Làm bài từng câu + AI Follow-up + Đếm ngược server"]
-  Exam --> Journal["Lưu nháp mã hóa AES-256-GCM (IndexedDB)"]
+  Lobby --> Exam["Làm bài nhiều Phần (2 đồng hồ + Policy theo từng câu + Carry-Over)"]
+  Exam --> Journal["Lưu nháp mã hóa AES-256-GCM (IndexedDB gắn sectionId/slotId)"]
   Journal --> R2["Upload R2 qua Electron Main IPC + SHA-256"]
   R2 --> Submit["Nộp bài Persist-First -> SUBMITTED"]
   Submit --> Done["SubmittedScreen (0% lộ điểm, mở khóa nút thoát)"]
@@ -27,170 +43,154 @@ flowchart LR
 
 | Tầng | Thư mục / Tệp chính | Trách nhiệm |
 | :--- | :--- | :--- |
-| **Renderer (React 19)** | `src/App.tsx`, `src/screens/*`, `src/hooks/*`, `src/services/*`, `src/utils/*`, `src/styles/app.css` | UI 7 màn hình thí sinh, gọi REST API (giữ token trong RAM), ghi âm `.webm`, nhật ký offline mã hóa AES-GCM, đồng bộ lượt trả lời |
-| **Electron Shell & Preload** | `electron/main.ts`, `electron/preload.ts`, `electron/config.ts`, `electron/device.ts`, `electron/security.ts`, `electron/windows-agent.ts` | Cửa sổ Kiosk sandboxed, khóa phím tắt, cầu nối `window.kioskApi`, quản lý `X-Device-Id`, upload R2 bằng `net.fetch` (không dính CORS trình duyệt) |
-| **Native Windows Sidecar** | `native/Oes.WindowsAgent/` (`Program.cs`, `EnvironmentProbeService.cs`) | Tiến trình `.NET 8` chạy nền (`--watch 15000 --parent-pid`) không cần quyền Admin: lấy `MachineGuid`, đếm màn hình, dò VM, điều khiển từ xa và tiến trình cấm |
-| **CI/CD & Kiểm thử** | `scripts/verify-kiosk.mjs`, `scripts/build-windows-agent.ps1`, `tests/*.test.mjs`, `.github/workflows/{ci,release}.yml` | TypeCheck, build Electron/Renderer/Native, chạy 60 unit/contract tests và đóng gói Windows NSIS `.exe` + `SHA256SUMS.txt` |
+| **Renderer (React 19)** | `src/App.tsx`, `src/screens/*`, `src/hooks/*`, `src/services/*`, `src/types/*`, `src/utils/*`, `src/styles/app.css` | UI 7 màn hình thí sinh, gọi REST API (JWT giữ trong RAM), ghi âm `.webm`, nhật ký offline mã hóa AES-GCM, đồng bộ lượt trả lời & chuyển Phần |
+| **Electron Shell & Preload** | `electron/main.ts`, `electron/preload.ts`, `electron/config.ts`, `electron/device.ts`, `electron/security.ts`, `electron/windows-agent.ts`, `electron/local-logger.ts` | Cửa sổ Kiosk sandboxed, khóa phím tắt, cầu nối `window.kioskApi`, quản lý `X-Device-Id`, upload R2 bằng `net.fetch` và local log JSONL có che dữ liệu nhạy cảm + xoay vòng giới hạn |
+| **Native Windows Sidecar** | `native/Oes.WindowsAgent/` (`Program.cs`, `EnvironmentProbeService.cs`) | Tiến trình `.NET 8` chạy nền (`--watch 15000 --parent-pid`) không cần Admin: lấy `MachineGuid`, đếm màn hình, dò VM/RDP, phần mềm điều khiển từ xa, tiến trình cấm & mic ảo |
+| **CI/CD & Kiểm thử** | `scripts/verify-kiosk.mjs`, `scripts/build-windows-agent.ps1`, `tests/*.test.mjs`, `.github/workflows/{ci,release}.yml` | TypeCheck, build Electron/Renderer/Native, chạy **`75/75`** unit/contract tests và đóng gói Windows NSIS `.exe` + `SHA256SUMS.txt` |
 
 ---
 
 ## 2. Báo Cáo Chi Tiết Những Gì ĐÃ LÀM XONG
 
 ### 2.1. Xác thực, Phiên & Định danh BYOD
-- [x] Đăng nhập sinh viên qua `/auth/kiosk/password-login`, chặn role khác ngoài `student`.
+- [x] Đăng nhập sinh viên 2 ô qua `/auth/kiosk/password-login`, chặn role khác ngoài `student`.
 - [x] Bắt buộc đổi mật khẩu lần đầu (`mustChangePassword = true`) qua `/auth/kiosk/change-password`, có nút hủy quay về đăng nhập.
-- [x] **Zero Web Storage cho JWT:** Access token, Refresh token và `X-Kiosk-Session-Token` chỉ nằm trong bộ nhớ `ApiClient`; tự động xoay vòng refresh token theo cơ chế single-flight (chống đua 401 song song) và thu hồi phiên sạch khi dính `401`/`403`/`409`.
-- [x] Khóa cứng API production (`https://oralexam.io.vn/api/v1`) khi app ở chế độ packaged (`app.isPackaged === true`).
-- [x] Định danh thiết bị bền vững `X-Device-Id` (`electron/device.ts`) mã hóa bằng Electron `safeStorage` kết hợp `MachineGuid` từ `Oes.WindowsAgent`, không bị lệch sau cold-start hoặc restart app.
+- [x] **Zero Web Storage cho JWT:** Access token, Refresh token và `X-Kiosk-Session-Token` chỉ nằm trong RAM `ApiClient`; tự động xoay vòng refresh token single-flight (chống đua 401 song song) và thu hồi phiên sạch khi dính `401`/`403`/`409`.
+- [x] Khóa cứng API production (`https://oralexam.io.vn/api/v1`) khi app packaged (`app.isPackaged === true`).
+- [x] Định danh thiết bị bền vững `X-Device-Id` (`electron/device.ts`) mã hóa bằng Electron `safeStorage` kết hợp `MachineGuid` từ `Oes.WindowsAgent`, ổn định qua cold-start/restart.
 - [x] Phân loại và xử lý đủ 3 lỗi xung đột BYOD `HTTP 409`: `DEVICE_MISMATCH`, `DEVICE_IN_USE_OTHER_TICKET`, `ACTIVE_SESSION_CONFLICT`.
 
-### 2.2. Luồng Kiểm Tra Thiết Bị, Phòng Chờ & Làm Bài MF-04
-- [x] **PreCheckScreen:** Kiểm tra micro 30 giây (`≥ 60 dB`), hiển thị trạng thái kết nối máy chủ, chế độ Kiosk, số màn hình và kết quả quét `Oes.WindowsAgent`; đã tách state `testingMic` + `micTestRunIdRef` cùng nút **`Quay về đăng nhập`** giúp thoát an toàn giữa lúc đo mà không treo nút đăng nhập và không rò rỉ `MediaStream`/`AudioContext`.
-- [x] **WaitingTicketScreen & LobbyScreen:** Chờ cấp vé khi chưa có vé (`404`); điểm danh check-in; tự polling mỗi 5 giây khi ca chưa mở hoặc chưa phát đề; hiển thị đúng tên phòng (chống lỗi `Phòng Phòng 101`); dừng polling và hiện cảnh báo + nút thoát khi ca chuyển `completed`/`cancelled`, khóa ngay nếu vé `LOCKED` hoặc chuyển màn nộp nếu `SUBMITTED`.
-- [x] **ExamScreen:**
-  - Đồng hồ đếm ngược theo giờ máy chủ (`serverNowUtc`), tự động nộp bài (`submitExam(true)`) khi hết giờ ca thi.
-  - Ghi âm từng câu `.webm` (nút bấm hoặc phím `Space`), hỗ trợ hiển thị ảnh minh họa câu hỏi (`draggable={false}`, chặn `javascript:`/`vbscript:`).
-  - Hỗ trợ đủ 2 chế độ: `VoiceOnly` (bỏ qua STT client, cấm gõ) và `VoiceWithTranscriptEdit` (buffer hiệu đính 10–300 giây, tính tỷ lệ sửa Levenshtein khớp 100% Backend `≤ 35%`, tự hoàn nguyên bản hợp lệ gần nhất khi hết buffer).
-  - Hỗ trợ câu hỏi đào sâu AI (`requestNextFollowUp`) và khôi phục câu hỏi phụ dang dở sau khi khởi động lại/crash.
-- [x] **Persist-First, Offline AES-GCM & Upload R2:**
-  - Lưu bản nháp âm thanh + metadata mã hóa `AES-256-GCM` vào IndexedDB **trước** khi gọi STT/upload (`RECORDED` → `UPLOAD_AUTHORIZED` → `AUDIO_UPLOADED` → `ANSWER_SUBMITTED`).
-  - Upload trực tiếp lên Cloudflare R2 qua Electron Main IPC `upload-audio-to-r2` (`net.fetch`, whitelist chặt `*.r2.cloudflarestorage.com` ở bản đóng gói, giới hạn 26 MiB, `redirect: 'error'`, gửi SHA-256 hex + Base64, xử lý idempotent HTTP `412`).
-  - **SubmittedScreen:** 0% lộ điểm, không cho phúc khảo tại Kiosk, chỉ gọi `authorizeExitAfterSubmit()` mở nút đóng app sau khi Backend xác nhận `SUBMITTED`.
+### 2.2. Thiết Bị, Phòng Chờ, Làm Bài & Nền Tảng MF-04 v3 (Đã hoàn tất trên nhánh team)
+- [x] **PreCheckScreen & Chọn Microphone (`DK-08` — phần code + unit test đã xong):** Dropdown chọn mic (`enumerateDevices`) dùng chung cho test mic 30s (`≥ 60 dB`) và toàn bộ lượt ghi âm; đổi/ngắt thiết bị tự hủy trạng thái đạt và yêu cầu đo lại; tách `testingMic` + `micTestRunIdRef` cùng nút `Quay về đăng nhập` thoát sạch không rò rỉ `MediaStream`/`AudioContext`.
+- [x] **Nền tảng MF-04 v3 Contract-First (`DK-V3-01`, `DK-V3-03` xong; `DK-V3-02` đã xong helper + test):** Đã tách types rõ ràng (`official-exam.types.ts`, `offline-draft.types.ts`), parser additive nhận `sections[]`/`sectionStates[]`/slot + fallback legacy, thêm `completeSection` + phân loại lỗi `409 SECTION_LOCKED`, và viết helper `resolveQuestionPolicy` kèm unit test policy hỗn hợp.
+- [x] **WaitingTicketScreen & LobbyScreen:** Chờ cấp vé (`404`), check-in, auto-poll 5s, dừng polling khi ca `completed`/`cancelled`, khóa ngay khi vé `LOCKED`, chuyển màn nộp khi `SUBMITTED`.
+- [x] **Persist-First, Offline AES-GCM & Upload R2:** Lưu bản nháp âm thanh + metadata mã hóa `AES-256-GCM` vào IndexedDB trước khi gọi STT/upload; upload R2 qua Electron Main IPC (`*.r2.cloudflarestorage.com`, ≤ 26 MiB, `redirect: 'error'`, SHA-256 hex + Base64, idempotent `412`); `SubmittedScreen` 0% lộ điểm và chỉ mở nút thoát sau khi Backend xác nhận `SUBMITTED`.
 
-### 2.3. Chống Gian Lận & Đồng Bộ Với Backend (Đã hoàn thiện & Red-Team PASS)
-- [x] **Lockdown cửa sổ:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `fullscreen`, `kiosk`, `alwaysOnTop`, `closable: false` (khi `KIOSK_MODE=1`), chặn mở cửa sổ mới/điều hướng ngoài origin tin cậy/webview, khóa single-instance.
-- [x] **Chặn thao tác gian lận:** Chặn chuột phải, bôi đen nội dung đề (`user-select: none`), kéo ảnh, `copy`/`cut`/`paste`, và phân loại chuẩn tổ hợp phím trên cả Windows & macOS (`F12`, `Ctrl/Cmd+Shift+I/J/C`, `Cmd+Option+I/J/C`, `Ctrl/Cmd+P/S/U` → `DISALLOWED_PROCESS`; `Alt+Tab`/`Ctrl+Tab`/`F5`/`F11`/`Cmd+Q` → `TAB_SWITCH`; không chặn nhầm `Cmd+A/Z` khi sửa transcript trên macOS).
-- [x] **Đếm mất tiêu điểm (`WINDOW_BLUR`) chuẩn xác:** Tách riêng banner cảnh báo vàng (`banner-warning`), tách hoàn toàn đếm blur (`1/3`, `2/3`, `3/3`) khỏi các cảnh báo hành vi khác (không còn lẫn số lượng), dừng ghi âm & khóa cục bộ ngay lập tức khi chạm lần thứ 4 (trước khi chờ mạng trả về) và giữ nguyên trạng thái `SERVER_LOCKED`.
-- [x] **Chống bypass anti-cheat khi ngắt mạng:** Hàng đợi `pending-anti-cheat-logs` trong IndexedDB lưu kèm `clientEventId` (idempotent). Khi bấm `Kiểm tra lại trạng thái vé` trên `BlockedScreen`, app bắt buộc xả toàn bộ log offline lên server trước và chỉ xóa hàng đợi khi xác nhận Khảo thí thực sự đã mở khóa thiết bị (`deviceUnlockCount` tăng hoặc `deviceUnlockCount > 0 && !deviceId`).
-- [x] **Heartbeat 20 giây (`useKioskHeartbeat`):** Đồng bộ giờ server, báo độ lớn micro, số màn hình, trạng thái fullscreen và xử lý lệnh khóa/kết thúc ca từ server.
-- [x] **Native Windows Agent (`Oes.WindowsAgent`):** Chạy nền theo vòng đời Electron (`--watch 15000 --parent-pid`, tự thoát sạch khi Electron tắt), phát hiện đa màn hình (`SM_CMONITORS`), Remote Desktop (`SM_REMOTESESSION`), máy ảo (process + SMBIOS Registry), phần mềm điều khiển từ xa (TeamViewer, AnyDesk, UltraViewer, RustDesk, Parsec...) và 19 tiến trình cấm; tự báo lại nếu SV tắt rồi bật lại ứng dụng cấm giữa giờ thi.
-- [x] **Đồng bộ phía Backend (`oral-exam-system`):** Backend cập nhật mốc tính `WINDOW_BLUR` theo `LastDeviceUnlockedAt` (căn chuẩn độ phân giải `1µs` PostgreSQL) giúp SV sau khi được Khảo thí mở khóa vé có thể vào thi tiếp bình thường với hạn mức blur mới, đồng thời giữ nguyên 100% log lịch sử kiểm toán.
+### 2.3. Chống Gian Lận & Đồng Bộ Backend (Red-Team Vòng 3 PASS)
+- [x] **Lockdown cửa sổ:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `fullscreen`, `kiosk`, `alwaysOnTop`, `closable: false` (khi `KIOSK_MODE=1`), chặn cửa sổ mới/webview, khóa single-instance.
+- [x] **Chặn thao tác gian lận:** Chặn chuột phải, bôi đen đề, kéo ảnh, `copy`/`cut`/`paste`, DevTools và các phím tắt hệ thống/điều hướng.
+- [x] **Đếm `WINDOW_BLUR` chuẩn xác & chống bypass offline:** Tách banner cảnh báo `1/3`, `2/3`, `3/3`; chạm lần 4 dừng ghi âm & khóa tức thì; hàng đợi `pending-anti-cheat-logs` xả lên server trước khi kiểm tra mở khóa ở `BlockedScreen`.
+- [x] **Heartbeat 20s & `Oes.WindowsAgent`:** Đồng bộ giờ server, báo mức micro/màn hình/fullscreen; tiến trình native tự thoát sạch theo Electron (`--watch 15000 --parent-pid`), dò đa màn hình, RDP, VM, remote control và tiến trình cấm.
 
 ### 2.4. Trạng Thái Kiểm Chứng Tự Động Hiện Tại
 | Hạng mục kiểm chứng | Kết quả gần nhất | Ghi chú |
 | :--- | :--- | :--- |
 | TypeScript (`tsc` app + node) | **PASS (0 lỗi)** | Kiểm tra trên `tsconfig.app.json` & `tsconfig.node.json` |
 | Build Electron + Renderer (`vite`) | **PASS** | Xuất `dist-electron/{main,preload}.cjs` & `dist/` |
-| Build Native `Oes.WindowsAgent` (.NET 8 Release) | **PASS (0 warning, 0 error)** | Đã test `--probe` và stress test `--watch --parent-pid` |
-| Unit & Contract Tests (`npm run verify`) | **PASS (`60/60`, 0 fail, 0 skip)** | Đã gồm test runtime anti-cheat, macOS shortcuts, hủy mic, chống bypass offline |
+| Build Native `Oes.WindowsAgent` (.NET 8 Release) | **PASS (0 warning, 0 error)** | Đã test `--probe` & `--watch --parent-pid` |
+| Unit & Contract Tests (`npm run verify`) | **PASS (`80/80`, 0 fail, 0 skip)** | Chạy lại ngày 2026-12-02; TypeScript, Electron/Renderer, Windows Agent Release và toàn bộ test đều PASS |
 | Red-Team Security Audit | **PASS (Vòng 3 — 0 🔴, 0 🟡)** | Đã thẩm định đối kháng chéo BE + Web + Desktop |
-| E2E thật (Electron + BE + PostgreSQL + R2) | **CHƯA CÓ** | Toàn bộ 60 test hiện tại là mock DOM/API |
-| Cài thử `.exe` NSIS trên máy Windows sạch | **CHƯA CHẠY** | Mới có script & workflow CI, chưa nghiệm thu thực địa |
+| E2E thật (Electron + BE v3 + PG16 + R2) | **PASS — STABILIZATION** | PASS health Main IPC → đăng nhập → mic 10s → không POST anti-cheat trước check-in → R2/SHA-256 → câu chính + câu phụ #1 + câu phụ #2 → `SUBMITTED`; provider Gemini thật, STT dùng fixture xác định riêng cho bài test follow-up. Không có HTTP/CORS error và dữ liệu PG/R2/IndexedDB đã reset sạch |
+| Cài thử `.exe` NSIS trên máy Windows sạch | **CHƯA CHẠY** | Cần nghiệm thu thực địa trên máy không cài Node/.NET SDK |
 
 ---
 
-## 3. Những Phần CÒN THIẾU / CẦN LÀM Để Hoàn Chỉnh Go-Live
+## 3. Kế Hoạch Thực Thi Go-Live `MF-04 v3` (4 Giai Đoạn — ~10–12 Ngày Làm Việc)
 
-### Nhóm A — Trải Nghiệm Phòng Thi & Độ Tin Cậy Ghi Âm (`P0 — Bắt buộc`)
-1. **Chọn thiết bị Microphone (`enumerateDevices`) trên `PreCheckScreen`:** Hiện `App.tsx` gọi `getUserMedia({ audio: true })` lấy mic mặc định của Windows. Khi SV cắm tai nghe USB/Bluetooth hoặc máy có mic ảo, không chọn được đúng mic sẽ rớt test hoặc thu tiếng rè. Cần dropdown chọn mic, hiển thị tên thiết bị đang dùng, lưu `selectedAudioDeviceId` cho toàn bộ phiên thi và nhắc chọn lại khi ngắt kết nối.
-2. **Hiệu chỉnh ngưỡng test mic 30s (`≥ 60 dB`) trên laptop thật:** Công thức hiện tại đòi hỏi `averageDecibel >= 60 && passingRatio >= 0.6` suốt 30 giây liên tục — khi SV ngắt nhịp thở dễ bị rớt oan. Cần test thực tế trên 3–5 mẫu laptop (Windows 10/11, laptop văn phòng, laptop gaming, tai nghe Bluetooth) để tinh chỉnh công thức đo cho thực tế mà vẫn đảm bảo quy chuẩn ≥ 60 dB trong 30 giây.
-3. **Chặn nộp đoạn thu âm im lặng / quá ngắn / nhại lại đề:** Bổ sung kiểm tra thời lượng thu âm tối thiểu (`>= 1–2s`), kiểm tra mức âm thanh/transcript rỗng và phát hiện nhại lại đề thi (tương tự `isLikelySilentOrInvalidTranscript` & `looksLikeQuestionEcho` bên Web) để nhắc SV thu lại trước khi niêm phong lên R2.
-4. **Hiển thị trạng thái mạng & hàng đợi đồng bộ offline trên `ExamScreen`:** Đưa `pendingTurnDraftsCount` và trạng thái `Trực tuyến / Mất kết nối (đang lưu nháp mã hóa)` lên giao diện làm bài + thêm hộp thoại xác nhận trước khi bấm `Nộp bài và khóa kiosk` (tránh bấm nhầm) + danh sách nhanh tiến độ các câu `1..N`.
-5. **Hiển thị chẩn đoán nhanh trên `SignInScreen`:** Kiểm tra kết nối API (`/health`), hiển thị mã thiết bị rút gọn (`DeviceId`) và phiên bản Kiosk ngay màn đăng nhập để Giám thị dễ hỗ trợ tại phòng thi.
+> **Nguyên tắc thực thi:** Tập trung 100% hoàn thành **Giai đoạn 1 → 4** để Go-Live/Demo mượt mà cùng Backend v3 & Web SPA. Các hạng mục `ExamCode` (v3.1) và `TPM 2.0 + Code Signing` nằm ở **Mục 5 (Backlog Phase Sau)**, tuyệt đối **không để chặn tiến độ 4 giai đoạn dưới đây**.
 
-### Nhóm B — Siết Bảo Mật & Chống Gian Lận Nâng Cao (`P0 — Bắt buộc`)
-1. **Chống chụp / quay màn hình cấp hệ điều hành:** Bật `mainWindow.setContentProtection(true)` trong `electron/main.ts` khi `isWindowLockdownEnabled()` (Windows `WDA_EXCLUDEFROMCAPTURE` khiến PrintScreen, Snipping Tool, OBS, Discord/Zoom share chỉ thu ra màn hình đen).
-2. **Mở rộng `Oes.WindowsAgent` (`EnvironmentProbeService.cs`):**
-   - Bổ sung nhóm trình duyệt (`chrome`, `msedge`, `firefox`, `brave`, `coccoc`, `opera`), công cụ chat/họp/AI/macro (`teams`, `ms-teams`, `messenger`, `slack`, `cursor`, `code`, `perplexity`, `snippingtool`, `screenclippinghost`, `autohotkey`, `powertoys`).
-   - Dò và cảnh báo thiết bị âm thanh ảo / loopback (`VB-Cable`, `VoiceMeeter`, `OBS Virtual Audio`) tránh phát giọng AI qua mic ảo.
-3. **Siết Content-Security-Policy (CSP) riêng cho bản Production:** Hiện `index.html` vẫn mở `http://127.0.0.1:5000`, `localhost:5000`, `ws://127.0.0.1:5174` cho cả bản build release. Cần thiết lập CSP production qua `session.defaultSession.webRequest.onHeadersReceived` chỉ cho phép `https://oralexam.io.vn` và `https://*.r2.cloudflarestorage.com`.
-4. **Cổng kiểm tra phiên bản tối thiểu (App Version Gate):** Khi khởi động, Kiosk kiểm tra version tối thiểu từ Backend (hoặc header `X-Kiosk-Version`), chặn bản cũ và hiển thị link tải bộ cài mới nhất từ GitHub Releases.
-5. **Lối thoát khẩn cấp cho Giám thị (Proctor Emergency Exit):** Ở chế độ khóa thật (`KIOSK_MODE=1`, `closable: false`), cần lối thoát có kiểm soát tại màn `SignIn`/`PreCheck`/`Blocked` (không mở khi đang ở màn `exam`) để phòng thi xử lý máy lỗi/mất mạng mà không phải tắt nóng nguồn laptop SV.
+### Giai đoạn 1 — Hoàn Tất Runtime & UI `MF-04 v3` Contract-First (Ngày 1–4, làm ngay)
+| Mã Task | Ưu tiên | Trạng thái | Hạng mục & Phạm vi | Tiêu chí hoàn thành (DoD) |
+| :--- | :---: | :---: | :--- | :--- |
+| **DK-V3-01** | `P0` | **DONE** | Types + parser additive + fallback legacy | Đã tách `official-exam.types.ts`, `offline-draft.types.ts` *(giữ re-export tại `mf04.types.ts`)*; contract test PASS |
+| **DK-V3-02** | `P0` | **DONE** | Nối `resolveQuestionPolicy` xuyên suốt App, ExamScreen, recovery và turn-sync | Mọi câu hỏi đã đọc `inputMode`, `transcriptBufferSeconds`, `hasFollowUp`, `maxFollowUpQuestions` từ `currentQuestion` (fallback `ticket.*`); recovery và offline replay dùng cùng policy; `npm run verify` PASS |
+| **DK-V3-03** | `P0` | **DONE** | API `completeSection` + phân loại lỗi `409 SECTION_LOCKED` | Route `POST /official-exams/tickets/{ticketId}/sections/{sectionId}/complete`, parser và `isSectionLockedError` PASS contract test |
+| **DK-V3-04** | `P0` | **DONE** | Offline draft gắn `sectionId` / `structureSlotId` & xử lý `409 SECTION_LOCKED` (`offline-draft.ts`, `turn-sync.ts`) | Draft lưu metadata section/slot; draft quá hạn bị xóa và callback đồng bộ state được gọi; regression test chứng minh queue tiếp tục gửi draft hợp lệ; `npm run verify` PASS |
+| **DK-V3-05** | `P0` | **DONE** | State machine nhiều Phần + 2 đồng hồ server (`App.tsx`) | Deadline Phần/Tổng dùng giờ server; chống gọi trùng `completeSection`; timeout dừng/niêm phong lượt hiện tại rồi chuyển Phần; `< 15s` cắt follow-up; check-in/state/heartbeat cập nhật fast-forward; `autoSubmittedOnTimeout` sang `SubmittedScreen`; legacy fallback PASS |
+| **DK-V3-06** | `P0` | **DONE** | UI Section Stepper, 2 đồng hồ, nhãn loại câu/trọng số & modal chuyển Phần (`ExamScreen.tsx`, `app.css`) | Stepper chỉ hiển thị và khóa quay lại; 2 đồng hồ server-authoritative + carry-over; metadata không lộ điểm chấm; nút hoàn thành Phần gọi flow hiện có và bắt xác nhận khi còn câu trống; render contract test PASS |
+| **DK-V3-07** | `P0` | **DONE** | 8 kịch bản test MF-04 v3 (`tests/mf04-v3-sections.test.mjs`) | Đã khóa parse/fallback, mixed policy, carry-over, modal câu trống, timeout khởi phát trong grace `5s`, cutoff follow-up biên `14/15s`, offline `409 SECTION_LOCKED`, fast-forward và auto-submit; toàn bộ `75/75` test PASS |
 
-### Nhóm C — Đóng Gói, Ghi Log Chẩn Đoán & Tương Thích (`P1`)
-1. **Build & test thực tế bộ cài Windows NSIS (`.exe`) trên máy sạch:** Chạy `npm run package:win`, kiểm tra dung lượng bộ cài (cân nhắc tối ưu publish `Oes.WindowsAgent`), cài thử trên máy Windows chưa có Node & chưa có `.NET 8 SDK`, xác nhận `Oes.WindowsAgent.exe` chạy ổn định và kiểm tra luồng vượt cảnh báo Windows SmartScreen.
-2. **File log chẩn đoán xoay vòng cục bộ (`userData/logs`):** Vì bản production khóa DevTools, cần ghi log lỗi mạng/IPC/STT/upload/mic ra file text xoay vòng theo ngày (lọc tuyệt đối không ghi JWT, mật khẩu, nội dung câu hỏi/bài làm) để kỹ thuật viên thu log khi có sự cố.
-3. **Phạm vi macOS (Tùy quyết định Team Leader):** Nếu cho phép SV dùng MacBook thi thật thì bổ sung target `mac` (`.dmg`), khai báo `NSMicrophoneUsageDescription` trong `Info.plist` và cơ chế kiểm tra tiến trình nhẹ trên macOS. Nếu chốt chỉ dùng Windows thì ghi rõ quy định phòng thi.
+### Giai đoạn 2 — Độ Tin Cậy Phòng Thi & Hardening Windows (Ngày 4–7)
+| Mã Task | Ưu tiên | Trạng thái | Hạng mục & Phạm vi | Tiêu chí hoàn thành (DoD) |
+| :--- | :---: | :---: | :--- | :--- |
+| **DK-08** | `P0` | **IN PROGRESS** | Hiệu chỉnh thực địa ngưỡng test mic 30s (`≥ 60 dB`) | Code chọn mic + unit test đã xong; còn test thực tế trên 3–5 laptop Windows + tai nghe để tinh chỉnh ngưỡng không rớt oan mà vẫn chặn mic tắt/im lặng |
+| **DK-09** | `P0` | **DONE** | Audio guard, badge mạng/offline & xác nhận nộp bài (`App.tsx`, `ExamScreen.tsx`, `SignInScreen.tsx`) | Audio guard và nộp bài đã PASS E2E; health đã chuyển sang IPC hẹp qua Electron Main, runtime trả `200/online` và không còn lỗi CORS |
+| **DK-10** | `P0` | **DONE** | Chống chụp màn hình OS, siết CSP production & mở rộng `Oes.WindowsAgent` (`electron/main.ts`, `index.html`, `native/Oes.WindowsAgent/**`) | Kiosk bật `setContentProtection(true)`; packaged CSP chỉ cho API production/R2; Agent bổ sung browser/chat/screenshot và quét Registry thiết bị audio ảo; Native Release build + test PASS |
+| **DK-11** | `P1` | **DONE — CHỜ E2E THẬT** | Cổng kiểm tra version tối thiểu, lối thoát khẩn cấp Cán bộ Khảo thí & log xoay vòng (`electron/main.ts`, `electron/local-logger.ts`, `App.tsx`, Backend Official Exams) | Backend từ chối Kiosk dưới version tối thiểu bằng `426 KIOSK_UPGRADE_REQUIRED`; challenge thoát khẩn cấp do `examination_officer` cấp, gắn ticket + device, chỉ lưu SHA-256, hết hạn và dùng đúng một lần; Desktop chỉ mở khóa sau khi Backend trả `exitAuthorized=true`. Local log JSONL xoay vòng và che dữ liệu nhạy cảm; Desktop `80/80` và Backend targeted `26/26` PASS |
 
-### Nhóm D — Kiểm Thử E2E Thật & Diễn Tập Phòng Lab (`P0 — Bắt buộc trước Go-Live`)
-1. **Bộ E2E tự động với Electron thật (`Playwright _electron.launch`):** Nối trực tiếp Backend + PostgreSQL + Whisper + Gemini + Cloudflare R2 cho 5 kịch bản:
-   - Luồng chuẩn `VoiceOnly` + `VoiceWithTranscriptEdit` (có follow-up) → xác nhận file `STT_MSSV.webm` + SHA-256 trên R2 và Giám khảo nghe lại được trên Waveform.
-   - Rớt mạng giữa bài → lưu AES-GCM → có mạng lại → tự flush không mất câu.
-   - Mất tiêu điểm 4 lần (cả online & offline) → `LOCKED` → Khảo thí mở khóa → SV điểm danh lại và thi tiếp thành công.
-   - Xung đột thiết bị BYOD (`DEVICE_MISMATCH`, `DEVICE_IN_USE_OTHER_TICKET`, `ACTIVE_SESSION_CONFLICT`).
-   - Môi trường vi phạm (2 màn hình, mở OBS/Discord/AnyDesk) → chặn tại `PreCheck` & ghi log khi mở trong giờ thi.
-2. **Diễn tập phòng Lab thực tế:** Chạy pilot 5–10 máy BYOD thật (tiến tới bài test tải 24 SV/phòng) phối hợp đủ 4 vai trò: Khảo thí ↔ Giám thị ↔ Sinh viên (Desktop App) ↔ Giám khảo.
+### Giai đoạn 2.5 — Stabilization Gate trước khi triển khai `v4.1` (bắt buộc, làm ngay)
 
-### Nhóm E — Tài Liệu & Bàn Giao (`P2`)
-1. Cập nhật `docs/ARCHITECTURE.md` & `docs/WALKTHROUGH.md` cho khớp cấu trúc code hiện tại (bỏ `WelcomeScreen` cũ, cập nhật `--watch 15000 --parent-pid`, `turn-sync.ts`, `useAntiCheatMonitor`, `useKioskHeartbeat`, R2 IPC).
-2. Soạn **Hướng dẫn cài đặt & kiểm tra máy cho Sinh viên** (kèm hướng dẫn vượt SmartScreen, chọn mic, xử lý mất Wi-Fi) và **Runbook xử lý sự cố cho Giám thị / Khảo thí**.
+> **Quy tắc:** Không bắt đầu Slot/Writing/Media Cache của `v4.1` cho đến khi cả ba task dưới đây PASS unit/contract test, E2E thật và reset dữ liệu kiểm thử sạch. Không sửa Backend cho ba task này; nếu phát hiện hợp đồng Backend không đủ thì dừng đúng điểm phụ thuộc và báo phê duyệt riêng.
 
----
+| Mã Task | Ưu tiên | Trạng thái | Phạm vi triển khai | Tiêu chí hoàn thành (DoD) |
+| :--- | :---: | :---: | :--- | :--- |
+| **DK-FIX-01** | `P0` | **DONE** | Tách quét môi trường pre-check khỏi gửi anti-cheat có session. Pre-check vẫn quét/fail-closed tại máy; chỉ gửi log Backend sau check-in khi có `X-Kiosk-Session-Token`. | Regression test PASS và E2E thật ghi nhận `antiCheatBeforeCheckIn=0`; vé chưa bind vẫn check-in được. Các nhánh BYOD conflict sau bind tiếp tục được khóa bởi contract/resilience tests hiện có |
+| **DK-FIX-02** | `P1` | **DONE** | Chuyển `/health` từ `fetch` trong Renderer sang IPC hẹp `check-api-health`: Renderer → Preload → Electron Main `net.fetch`, timeout 3s, chỉ dùng API origin đã cấu hình. | Contract test PASS; runtime E2E trả `{ online: true, status: 200 }`; không có HTTP/CORS console error; không cung cấp generic URL fetch IPC |
+| **DK-FIX-03** | `P0` | **DONE** | Runner `npm run test:e2e:followup` yêu cầu opt-in dữ liệu dùng một lần, transcript fixture theo từng lượt và số câu phụ tối thiểu; chờ provider hữu hạn, kiểm tra `followUpIndex`, parent, object key, SHA-256 rồi nộp bài. | Provider được ghim `gemini-2.5-flash`; E2E provider thật PASS chuỗi `0 → 1 → 2` (`followUpCount=2`). STT được stub có chủ đích trong fixture này để tách kiểm thử provider khỏi sai số audio giả; STT thật đã PASS ở luồng core riêng. PG/R2/IndexedDB được reset sạch sau test |
 
-## 4. Kế Hoạch Thực Thi Theo Ticket / PR Cho Team (4 Giai Đoạn — ~10–12 Ngày)
+**Cổng thoát Giai đoạn 2.5 — PASS ngày 02/12/2026:** `npm run verify` xanh; E2E core và E2E follow-up 2 lượt xanh; không còn CORS console error; `antiCheatBeforeCheckIn=0`; dữ liệu vé test trở lại `SCHEDULED/PENDING`, không còn submission/log/object R2/draft cục bộ. Được phép bắt đầu `v4.1`.
 
-> **Lưu ý đầu vào:** Các thành viên `git pull` nhánh mới nhất của repo `oral-exam-desktop-kiosk`, chạy `npm install && npm run verify` đạt `Exit Code 0`, sau đó tách nhánh mới theo từng mã task (`feat/dk-01-...`, `fix/...`) rồi mở PR vào `develop`.
+### Thứ tự triển khai sau Stabilization Gate
 
-### Giai đoạn 1 — Hoàn thiện UX Phòng Thi & Độ Tin Cậy Audio (Ngày 1–3)
-| Mã Task | Ưu tiên | Hạng mục & File tác động | Người làm đề xuất | Tiêu chí hoàn thành (DoD) |
-| :--- | :---: | :--- | :---: | :--- |
-| **DK-01** | `P0` | **Chọn Microphone & giữ thiết bị thu âm xuyên suốt** (`src/screens/PreCheckScreen.tsx`, `src/App.tsx`, `src/styles/app.css`) | Hoàng | Dropdown liệt kê đủ mic từ `enumerateDevices`, chọn mic nào đo & ghi âm đúng mic đó; rút tai nghe giữa bài báo lỗi rõ và cho kết nối lại |
-| **DK-02** | `P0` | **Hiệu chỉnh thuật toán đo mic 30s ≥ 60 dB trên máy thật** (`src/App.tsx`, `src/screens/PreCheckScreen.tsx`) | Hoàng + Hải | Đo thực nghiệm trên 3–5 laptop thật (Windows 10/11 + tai nghe); SV nói bình thường đạt ổn định, không nói/mic tắt vẫn bị chặn cứng |
-| **DK-03** | `P0` | **Chặn nộp audio quá ngắn / im lặng / nhại đề** (`src/App.tsx`, `src/utils/transcript-diff.ts` hoặc `src/utils/audio-guard.ts`) | Hoàng | Thu âm `< 1.5s`, audio im lặng hoặc STT lặp nguyên văn đề bị chặn và yêu cầu thu lại; có unit test đầy đủ |
-| **DK-04** | `P0` | **Badge trạng thái mạng, số nháp offline & xác nhận nộp bài trên `ExamScreen`** (`src/screens/ExamScreen.tsx`, `src/App.tsx`, `src/styles/app.css`) | Hải + Hoàng | Hiển thị trực quan `Online/Offline`, số lượt `pendingTurnDraftsCount`, tiến độ từng câu `1..N`, hộp thoại xác nhận trước khi nộp |
-| **DK-05** | `P1` | **Hiển thị ping API, `DeviceId` rút gọn & version ở `SignInScreen`** (`src/screens/SignInScreen.tsx`, `src/App.tsx`) | Hải | Mở app thấy ngay trạng thái kết nối máy chủ (`Sẵn sàng` / `Không kết nối được API`), `DeviceId` rút gọn & phiên bản |
+1. Sửa **DK-FIX-01** trước vì đang có khả năng chặn nhầm sinh viên hợp lệ.
+2. Sửa **DK-FIX-02** để trạng thái kết nối phản ánh đúng Backend và loại bỏ CORS.
+3. Hoàn thiện **DK-FIX-03** trên hợp đồng v3 hiện tại, gồm cả success và graceful degradation.
+4. Chạy lại `npm run verify` và E2E thật; lưu report/screenshots đã che dữ liệu nhạy cảm.
+5. Chỉ sau đó mới bắt đầu Chặng 2 `v4.1`: Section carry-over = 0 → Slot contracts/timer → private media cache → audio play counter → `STIMULUS_MULTI_ORAL` → `TEXT_WRITING`.
 
-### Giai đoạn 2 — Siết Bảo Mật Electron & Nâng Cấp `Oes.WindowsAgent` (Ngày 3–6)
-| Mã Task | Ưu tiên | Hạng mục & File tác động | Người làm đề xuất | Tiêu chí hoàn thành (DoD) |
-| :--- | :---: | :--- | :---: | :--- |
-| **DK-06** | `P0` | **Bật chống chụp/quay màn hình OS `setContentProtection(true)` & siết CSP production** (`electron/main.ts`, `index.html`) | Hoàng | Khi `KIOSK_MODE=1`, Snipping Tool / PrintScreen / OBS thu ra màn hình đen; bản packaged không còn cho phép `127.0.0.1` trong CSP |
-| **DK-07** | `P0` | **Mở rộng danh sách tiến trình cấm & phát hiện mic ảo trên `Oes.WindowsAgent`** (`native/Oes.WindowsAgent/Services/EnvironmentProbeService.cs`) | Tốt | Bắt đủ trình duyệt phổ biến, app chat/AI overlay, công cụ chụp màn hình và thiết bị audio ảo; bổ sung test tự động cho probe |
-| **DK-08** | `P1` | **Cổng kiểm tra phiên bản Kiosk tối thiểu (Version Gate)** (`electron/config.ts`, `src/services/api.ts`, `src/App.tsx` + endpoint nhỏ ở BE nếu cần) | Thành + Tốt | Bản Kiosk thấp hơn ngưỡng tối thiểu bị chặn ở màn khởi động kèm thông báo & đường dẫn tải bản mới |
-| **DK-09** | `P1` | **Lối thoát khẩn cấp cho Giám thị & Log chẩn đoán xoay vòng cục bộ** (`electron/main.ts`, `electron/preload.ts`, `src/App.tsx`) | Hoàng | Giám thị có thể thoát sạch ở `SignIn`/`PreCheck`/`Blocked` (cấm ở `exam`); log lỗi lưu xoay vòng trong `userData/logs`, 0 rò rỉ token/mật khẩu/đề |
-
-### Giai đoạn 3 — Đóng Gói `.exe`, Nghiệm Thu Máy Sạch & E2E Thật (Ngày 6–9)
-| Mã Task | Ưu tiên | Hạng mục & File tác động | Người làm đề xuất | Tiêu chí hoàn thành (DoD) |
-| :--- | :---: | :--- | :---: | :--- |
-| **DK-10** | `P0` | **Build & cài thử bộ cài Windows NSIS (`.exe`) trên máy sạch** (`package.json`, `scripts/build-windows-agent.ps1`, `.github/workflows/release.yml`) | Thành + Hoàng | Cài `.exe` trên máy Windows chưa có Node/.NET 8, chạy thi thành công từ đầu đến cuối với VPS `https://oralexam.io.vn`, kiểm khớp `SHA256SUMS.txt` |
-| **DK-11** | `P0` | **Viết bộ E2E Playwright (`_electron.launch`) 5 kịch bản vàng** (`tests/e2e/` + script `npm run test:e2e`) | Tốt | Chạy tự động 5/5 kịch bản (happy path + follow-up + R2, offline recovery, blur 4 lần + EO mở khóa, BYOD conflict, môi trường bẩn) nối BE/DB/R2 thật |
-| **DK-12** | `P2` | ***(Tùy chọn nếu hỗ trợ MacBook)*** **Đóng gói macOS `.dmg` & quyền `NSMicrophoneUsageDescription`** (`package.json`, `build/`, `.github/workflows/release.yml`) | Hoàng | Cài và cấp quyền mic bình thường trên macOS không bị crash/chặn |
+### Giai đoạn 3 — Đóng Gói `.exe` Máy Sạch & E2E Thật Với Backend v3 (Ngày 7–10)
+| Mã Task | Ưu tiên | Hạng mục | Tiêu chí hoàn thành (DoD) |
+| :--- | :---: | :--- | :--- |
+| **DK-12** | `P0` | **PARTIAL — Build & cài thử Windows NSIS `.exe` trên máy sạch** (`package.json`, `scripts/build-windows-agent.ps1`, `scripts/generate-release-checksums.ps1`, `.github/workflows/release.yml`) | Đã build thành công `OralExam-Desktop-Kiosk-0.1.1.exe` kèm Agent self-contained và xác minh `SHA256SUMS.txt` trên máy phát triển. Còn cài trên máy Windows chưa có Node/`.NET 8 SDK`, xác nhận Agent chạy sạch và ghi quy trình vượt cảnh báo SmartScreen |
+| **DK-13** | `P0` | **E2E Electron (`Playwright _electron.launch`) nối Backend v3 thật** (`tests/e2e/`) | PASS trọn luồng MF-04 v3 (nhiều Phần, carry-over, timeout grace `5s`, `409 SECTION_LOCKED`, fast-forward đổi máy, offline recovery, blur 4 lần + EO mở khóa, xung đột BYOD, môi trường cấm) |
+| **DK-14** | `P0` | **Staging smoke với dịch vụ thật (Whisper + Gemini + Cloudflare R2)** | Xác nhận 1 bài thi thật tải đủ `STT_MSSV.webm` + SHA-256 lên R2, Giám khảo nghe lại được trên Waveform và chấm trọng số `10.00` chính xác (không dùng dịch vụ thật làm CI gate gây nhiễu) |
 
 ### Giai đoạn 4 — Diễn Tập Phòng Lab & Bàn Giao WAVE-02 (Ngày 10–12)
-| Mã Task | Ưu tiên | Hạng mục & File tác động | Người làm đề xuất | Tiêu chí hoàn thành (DoD) |
-| :--- | :---: | :--- | :---: | :--- |
-| **DK-13** | `P0` | **Diễn tập thực địa 5–10 máy BYOD (4 vai trò đồng thời)** | Cả team 4 người | Khảo thí mở ca → Giám thị điểm danh → 5–10 SV thi đồng loạt trên Desktop App → Giám khảo nghe đủ 100% audio trên Waveform & hậu kiểm; chốt và vá toàn bộ lỗi phát sinh |
-| **DK-14** | `P2` | **Cập nhật tài liệu kỹ thuật, Hướng dẫn SV & Runbook Giám thị** (`docs/ARCHITECTURE.md`, `docs/WALKTHROUGH.md`, `docs/STUDENT_GUIDE.md`, `docs/PROCTOR_RUNBOOK.md`) | Hải + Thành | Tài liệu khớp 100% code hiện tại, sẵn sàng phát cho SV/Giám thị và nộp hồ sơ bảo vệ |
+| Mã Task | Ưu tiên | Hạng mục | Tiêu chí hoàn thành (DoD) |
+| :--- | :---: | :--- | :--- |
+| **DK-15** | `P0` | **Diễn tập thực địa 5–10 máy Windows BYOD $\to$ tải 24 SV/phòng** | Phối hợp đủ 4 vai trò (EO ↔ Giám thị ↔ SV Desktop ↔ Giám khảo); ghi nhận & vá toàn bộ lỗi P0/P1 trước Go-Live |
+| **DK-16** | `P1` | **Cập nhật tài liệu kỹ thuật, Hướng dẫn SV & Runbook Giám thị** (`docs/ARCHITECTURE.md`, `docs/WALKTHROUGH.md`, `docs/STUDENT_GUIDE.md`, `docs/PROCTOR_RUNBOOK.md`) | Tài liệu khớp 100% bản phát hành (gồm xử lý SmartScreen, chọn mic, mất Wi-Fi, đổi máy/mở khóa thiết bị) |
 
 ---
 
-## 5. Hướng Dẫn Setup & Quy Chuẩn Bắt Buộc Khi Team Code
+## 4. Hướng Dẫn Setup & 7 Bất Biến Cấm Vi Phạm
 
-### 5.1. Lệnh chạy local trên Windows (dùng **PowerShell**, không dùng CMD)
+### 4.1. Lệnh chạy local trên Windows (dùng **PowerShell**)
 ```powershell
 git clone https://github.com/An-LLM-based-Oral-Examination/oral-exam-desktop-kiosk.git
 cd oral-exam-desktop-kiosk
 git checkout develop
-npm install
+npm ci
 
-# Chạy cổng kiểm chứng đầy đủ (TypeCheck + Build + Windows Agent + 60 Tests)
+# Cổng kiểm chứng bắt buộc (TypeCheck + Build + Windows Agent + 65+ Tests)
 npm run verify
 
-# Chạy Desktop App chế độ cửa sổ để debug (có thể đóng cửa sổ tự do)
-$env:KIOSK_MODE = '0'
+# Chạy cửa sổ debug (KIOSK_MODE=0 — hiện taskbar và cảnh báo FULLSCREEN_EXIT là bình thường)
 npm run dev
 
-# Chạy chế độ thử nghiệm tắt phạt Alt-Tab (khi cần chuyển qua lại Web EO để bấm mở ca)
-$env:KIOSK_MODE = '0'
-$env:KIOSK_DISABLE_ALT_TAB = '1'
-npm run dev
+# Chạy dev chế độ fullscreen/kiosk thật với API local để test lockdown
+npm run dev:kiosk
 
 # Đóng gói bộ cài đặt Windows (.exe) trong thư mục release/
 npm run package:win
 ```
 
-### 5.2. 7 Bất Biến Cấm Vi Phạm (theo `AGENTS.md`)
-1. **Cách ly Electron tuyệt đối:** Giữ nguyên `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`; không mở quyền mở cửa sổ mới/webview.
-2. **Preload tự chứa:** `electron/preload.ts` tuyệt đối không thêm runtime relative import (`import ... from './...'`) để đảm bảo chạy dưới `sandbox: true`.
-3. **Không lưu JWT ra Web Storage:** Cấm lưu token vào `localStorage`/`sessionStorage`; chỉ giữ trong RAM của `ApiClient`.
-4. **0% lộ điểm tại Kiosk:** Không hiển thị điểm, nhận xét AI hay nút phúc khảo trong Desktop App.
+### 4.2. 7 Bất Biến Kỹ Thuật Cấm Vi Phạm
+1. **Cách ly Electron tuyệt đối:** Giữ nguyên `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`; không mở cửa sổ mới/webview.
+2. **Preload tự chứa:** `electron/preload.ts` tuyệt đối không thêm runtime relative import (`import ... from './...'`).
+3. **Zero Web Storage cho JWT:** Cấm lưu token vào `localStorage`/`sessionStorage`; chỉ giữ trong RAM `ApiClient`.
+4. **0% lộ điểm tại Kiosk:** Không hiển thị điểm chấm, nhận xét AI hay nút phúc khảo trong Desktop App.
 5. **Trạng thái vé viết HOA:** Chỉ dùng đúng 7 trạng thái `SCHEDULED`, `IN_PROGRESS`, `SUBMITTED`, `AI_GRADED`, `AUDITED`, `PUBLISHED`, `LOCKED`.
-6. **Persist-First & mã hóa cục bộ:** Luôn lưu audio/metadata mã hóa `AES-256-GCM` vào IndexedDB trước khi gửi STT/upload; chỉ xóa nháp sau khi server xác nhận `SUBMITTED`.
-7. **Cổng trước khi mở PR:** Bắt buộc chạy `npm run verify` đạt `Exit Code 0`, viết test cho mọi tính năng/lỗi mới, và tuân thủ Conventional Commits (`feat(kiosk): ...`, `fix(kiosk): ...`, `test(kiosk): ...`).
+6. **Persist-First & mã hóa cục bộ:** Luôn lưu audio/metadata mã hóa `AES-256-GCM` vào IndexedDB trước khi gọi STT/upload; chỉ xóa toàn bộ nháp vé sau khi server xác nhận `SUBMITTED` *(ngoại trừ nháp của Phần đã `409 SECTION_LOCKED`)*.
+7. **Windows-only & Cổng PR:** Production chỉ phát hành Windows 10/11 x64; mọi PR bắt buộc `npm run verify` đạt `Exit Code 0` và đúng Conventional Commits (`feat(mf-04): ...`, `feat(kiosk): ...`, `fix(kiosk): ...`).
 
 ---
 
-## 6. Hai Quyết Định Cần Team Leader (Thành) Chốt Trước Khi Chia Task
-1. **Phạm vi hệ điều hành phòng thi:** Chốt **chỉ phát hành Windows (`.exe`)** hay làm thêm **macOS (`.dmg`)** (Task `DK-12`)?
-2. **Mức độ siết tiến trình & tính năng TTS:**
-   - Có **chặn cứng trình duyệt** (`chrome`, `msedge`, `coccoc`, `firefox`) ngay tại `PreCheckScreen` không?
-   - Có cần bổ sung nút **nghe đọc câu hỏi (TTS)** trên `ExamScreen` hay giữ nguyên chỉ hiển thị chữ + hình minh họa như hiện tại?
+## 5. Backlog Phase Sau (`P2 / Sau Khi Go-Live MF-04 v3` — KHÔNG CHẶN ĐỢT NÀY)
+
+Các đề xuất nâng cao từ team rất có giá trị về mặt bảo mật & vận hành sản phẩm thật, được lưu lại rõ ràng để triển khai ở các đợt kế tiếp sau khi hoàn tất Go-Live & Demo `MF-04 v3`:
+
+1. **Đợt `v3.1` — Mã kỳ thi công khai (`ExamCode` — `DK-00`):**
+   - Nếu mở rộng cho thi diện rộng nhiều môn đồng thời trong cùng ngày, cân nhắc thêm `OfficialExamSession.ExamCode` (`COURSE_SEMESTER_ATTEMPT_######`) + endpoint `POST /official-exams/kiosk/resolve-ticket` (rate-limit, không lộ thông tin session ngoài roster) để màn đăng nhập nhận thêm `ExamCode`.
+   - Không vội sửa `SemesterType` hay khóa nhập tay `ExamSet.SetCode` để giữ ổn định luồng TBM/GV hiện tại.
+2. **Đợt `P2` — Hoàn thiện kiến trúc Device Trust đã chốt (`TPM 2.0 + Backend One-Time Challenge + Code Signing`):**
+   - Chỉ triển khai sau khi có ngân sách/chứng chỉ Code Signing và mở rộng Backend thêm bảng đăng ký public key + challenge dùng 1 lần (CSPRNG, hash-at-rest, atomic consume, canonical payload test vector C# ↔ TS).
+   - Bắt buộc rollout theo **feature flag phía server (`requireTpmDeviceProof = false` mặc định)** cùng quy trình revoke/re-enroll của Khảo thí để không làm tắc phòng thi khi laptop thiếu TPM hoặc cài lại Windows.
+   - Ghi đúng bản chất bảo mật: TPM chứng minh proof-of-possession (không thay thế attestation tuyệt đối) và VM signals là lớp giảm/phát hiện rủi ro độc lập.
+
+---
+
+## 6. Các quyết định đã chốt cho đợt E2E
+1. `PreCheckScreen` áp dụng fail-closed đối với tiến trình trình duyệt, công cụ điều khiển/ghi màn hình và virtual audio mà Windows Agent phát hiện trong Kiosk production.
+2. Chưa bổ sung TTS trong phạm vi Go-Live hiện tại; câu hỏi tiếp tục hiển thị bằng chữ và hình theo contract Backend v3 để tránh mở thêm nguồn phát âm thanh trong phòng thi.
+3. E2E thật phải dùng Backend v3 đã áp dụng migration `AddKioskVersionPolicyAndEmergencyExitChallenge` và dữ liệu ca thi hợp lệ; cần kiểm tra cả `426 KIOSK_UPGRADE_REQUIRED`, challenge hết hạn/dùng lại/sai thiết bị và luồng thoát được cấp quyền.

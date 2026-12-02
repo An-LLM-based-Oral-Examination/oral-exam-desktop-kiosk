@@ -1,4 +1,4 @@
-import type { BlockReason } from '../types/mf04.types'
+import type { BlockReason } from '../types/kiosk.types'
 
 interface BlockedScreenProps {
   blurCount: number

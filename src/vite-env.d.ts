@@ -63,12 +63,20 @@ declare global {
     errorMessage?: string
   }
 
+  interface KioskApiHealthResponse {
+    online: boolean
+    status: number
+  }
+
   interface KioskApi {
     getRuntimeInfo: () => Promise<KioskRuntimeInfo | null>
     getSecuritySnapshot: () => Promise<KioskSecuritySnapshot | null>
+    checkApiHealth?: () => Promise<KioskApiHealthResponse>
     onSecurityEvent: (listener: (event: KioskSecurityEvent) => void) => () => void
     requestExit: () => Promise<boolean>
     authorizeExitAfterSubmit: () => Promise<boolean>
+    enterAuthenticatedMode?: () => Promise<boolean>
+    enterSignInMode?: () => Promise<boolean>
     uploadAudioToR2: (request: KioskR2UploadRequest) => Promise<KioskR2UploadResponse>
   }
 

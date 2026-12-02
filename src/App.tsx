@@ -15,6 +15,8 @@ import {
   ApiProblemError,
   classifyByodConflict,
   describeByodConflict,
+  isSectionLockedError,
+  isKioskUpgradeRequiredError,
   isTicketLockedError,
   isTicketNotInProgressError,
   isValidKioskDeviceId,
@@ -23,6 +25,7 @@ import {
   buildTurnDraftKey,
   clearTicketAntiCheatLogs,
   clearTicketDrafts,
+  deleteTurnDraft,
   loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
   savePendingAntiCheatLog,
@@ -35,17 +38,31 @@ import {
 } from './services/turn-sync'
 import type {
   ActiveFollowUpState,
-  AntiCheatSeverity,
   BlockReason,
+  ScreenId,
+} from './types/kiosk.types'
+import type { AntiCheatSeverity } from './types/anti-cheat.types'
+import type {
   ByodConflictCode,
   KioskHeartbeatResponse,
   OfficialExamTicketStateResponse,
-  ScreenId,
-  SessionRevokedEvent,
   StudentWorkstationTicket,
-} from './types/mf04.types'
+} from './types/official-exam.types'
+import type { SessionRevokedEvent } from './types/auth.types'
+import { describeAudioGuardFailure, evaluateAudioCapture, isPromptEcho } from './utils/audio-guard'
 import { retryOnce, sha256HexAndBase64 } from './utils/crypto'
 import { errorMessage, isStudentRole, normalizeShiftStatus } from './utils/formatters'
+import { resolveQuestionPolicy } from './utils/question-policy'
+import {
+  canRequestFollowUpForActiveSection,
+  firstQuestionIndexForSection,
+  getActiveSectionState,
+  getExamDeadlineMs,
+  getExamRemainingSeconds,
+  getSectionRemainingSeconds,
+  hasSectionRuntime,
+  mergeSectionRuntime,
+} from './utils/section-runtime'
 import { evaluateTranscriptEdit } from './utils/transcript-diff'
 
 const stepperSteps: Array<{ id: ScreenId; label: string }> = [
@@ -120,9 +137,9 @@ function getStepIndex(screen: ScreenId): number {
 
 function resolvePendingFollowUpFromState(
   state: OfficialExamTicketStateResponse,
-  maxFollowUpQuestions: number,
+  ticket: StudentWorkstationTicket,
 ): ActiveFollowUpState | null {
-  if (maxFollowUpQuestions <= 0 || state.followUps.length === 0) return null
+  if (state.followUps.length === 0) return null
 
   const byQuestion = new Map<string, typeof state.followUps>()
   for (const item of state.followUps) {
@@ -132,18 +149,22 @@ function resolvePendingFollowUpFromState(
   }
 
   for (const [questionId, items] of byQuestion.entries()) {
+    const question = ticket.questions.find((candidate) => candidate.questionId === questionId)
+    if (!question) continue
+    const policy = resolveQuestionPolicy(question, ticket)
+    if (!policy.hasFollowUp || policy.maxFollowUpQuestions <= 0) continue
     const sorted = [...items].sort((a, b) => a.followUpIndex - b.followUpIndex)
     const latest = sorted[sorted.length - 1]
     if (
       latest &&
       latest.generatedFollowUpPrompt &&
-      latest.followUpIndex < maxFollowUpQuestions
+      latest.followUpIndex < policy.maxFollowUpQuestions
     ) {
       return {
         questionId,
         parentSubmissionId: latest.submissionId,
         followUpIndex: latest.followUpIndex + 1,
-        maxFollowUpQuestions,
+        maxFollowUpQuestions: policy.maxFollowUpQuestions,
         prompt: latest.generatedFollowUpPrompt,
       }
     }
@@ -199,6 +220,8 @@ function App() {
   const [securityWarning, setSecurityWarning] = useState('')
   const [error, setError] = useState('')
   const [microphoneReady, setMicrophoneReady] = useState(false)
+  const [audioDevices, setAudioDevices] = useState<Array<{ deviceId: string; label: string }>>([])
+  const [selectedAudioDeviceId, setSelectedAudioDeviceId] = useState('')
   const [testingMic, setTestingMic] = useState(false)
   const [micTestSeconds, setMicTestSeconds] = useState(0)
   const [micLevel, setMicLevel] = useState(0)
@@ -218,6 +241,11 @@ function App() {
   const [pendingTurnDraftsCount, setPendingTurnDraftsCount] = useState(0)
   const [refreshingLobbyTicket, setRefreshingLobbyTicket] = useState(false)
   const [isExitPending, setIsExitPending] = useState(false)
+  const [isOnline, setIsOnline] = useState(() => navigator.onLine)
+  const [apiHealth, setApiHealth] = useState<'checking' | 'online' | 'offline'>('checking')
+  const [showEmergencyExit, setShowEmergencyExit] = useState(false)
+  const [emergencyExitChallenge, setEmergencyExitChallenge] = useState('')
+  const [emergencyExitPending, setEmergencyExitPending] = useState(false)
 
   const streamRef = useRef<MediaStream | null>(null)
   const micTestRunIdRef = useRef(0)
@@ -227,6 +255,8 @@ function App() {
   const liveAudioContextRef = useRef<AudioContext | null>(null)
   const liveAudioLevelRef = useRef<number | null>(null)
   const liveAudioSamplesRef = useRef<Array<{ ts: number; db: number }>>([])
+  const recordingStartedAtRef = useRef<number | null>(null)
+  const recordingPeakLevelRef = useRef<number | null>(null)
   const lowMicStreakRef = useRef(0)
   const micLowNoticeActiveRef = useRef(false)
   const securityWarningRef = useRef('')
@@ -239,9 +269,14 @@ function App() {
   const ticketRef = useRef<StudentWorkstationTicket | null>(null)
   const serverClockOffsetRef = useRef(0)
   const submitInFlightRef = useRef(false)
+  const sectionTransitionInFlightRef = useRef(false)
+  const sectionTimeoutTriggeredRef = useRef<string | null>(null)
   const autoSubmitTriggeredRef = useRef(false)
   const lastAutoSubmitAttemptRef = useRef(0)
   const submitExamRef = useRef<(allowIncomplete?: boolean) => Promise<void>>(async () => undefined)
+  const completeActiveSectionRef = useRef<
+    (reason: 'MANUAL_NEXT' | 'SECTION_TIMEOUT', confirmUnanswered: boolean) => Promise<void>
+  >(async () => undefined)
   const flushPendingTurnDraftsRef = useRef<
     (currentTicket: StudentWorkstationTicket, requestFollowUp?: boolean) => Promise<void>
   >(async () => undefined)
@@ -318,8 +353,47 @@ function App() {
     streamRef.current = null
     recorderRef.current = null
     recordingRef.current = false
+    recordingStartedAtRef.current = null
+    recordingPeakLevelRef.current = null
     setRecording(false)
   }, [stopLiveLevelMonitor])
+
+  const refreshAudioDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return
+    const devices = (await navigator.mediaDevices.enumerateDevices())
+      .filter((device) => device.kind === 'audioinput')
+      .map((device, index) => ({
+        deviceId: device.deviceId,
+        label: device.label || `Microphone ${index + 1}`,
+      }))
+    setAudioDevices(devices)
+    setSelectedAudioDeviceId((current) => {
+      if (devices.some((device) => device.deviceId === current)) return current
+      return devices[0]?.deviceId ?? ''
+    })
+  }, [])
+
+  const selectedAudioConstraints = useCallback(
+    (): MediaTrackConstraints | boolean =>
+      selectedAudioDeviceId ? { deviceId: { exact: selectedAudioDeviceId } } : true,
+    [selectedAudioDeviceId],
+  )
+
+  const handleSelectAudioDevice = useCallback(
+    (deviceId: string) => {
+      if (deviceId === selectedAudioDeviceId) return
+      micTestRunIdRef.current += 1
+      stopMicrophone()
+      setTestingMic(false)
+      setMicrophoneReady(false)
+      setMicTestSeconds(0)
+      setMicLevel(0)
+      setSelectedAudioDeviceId(deviceId)
+      setNotice('Đã đổi microphone. Vui lòng kiểm tra lại trước khi điểm danh.')
+      setError('')
+    },
+    [selectedAudioDeviceId, stopMicrophone],
+  )
 
   const startLiveLevelMonitor = useCallback(
     (stream: MediaStream) => {
@@ -350,6 +424,9 @@ function App() {
             if (entry.db > peakDb) peakDb = entry.db
           }
           liveAudioLevelRef.current = peakDb
+          if (recordingRef.current) {
+            recordingPeakLevelRef.current = Math.max(recordingPeakLevelRef.current ?? 0, peakDb)
+          }
           analyserFrameRef.current = requestAnimationFrame(measure)
         }
         measure()
@@ -442,6 +519,12 @@ function App() {
     }
   }, [apiClient, handleSessionRevoked])
 
+  useEffect(() => {
+    if (screen === 'sign-in') {
+      void window.kioskApi?.enterSignInMode?.()
+    }
+  }, [screen])
+
   const lockWithReason = useCallback(
     (reason: BlockReason, message: string) => {
       examTerminatedRef.current = true
@@ -531,8 +614,9 @@ function App() {
           securityWarningSourceRef.current === 'blur' && blurCountRef.current >= 3
         if (!hasCriticalBlurWarning) {
           micLowNoticeActiveRef.current = false
+          void formattedDetails
           updateSecurityWarning(
-            `Cảnh báo quy chế phòng thi: ${formattedDetails} Hành vi này đã được ghi nhận vào nhật ký giám sát.`,
+            'Hệ thống phát hiện dấu hiệu môi trường chưa phù hợp. Giám thị đã nhận được cảnh báo.',
             'event',
           )
         }
@@ -602,14 +686,44 @@ function App() {
 
   useEffect(() => {
     const onOnline = () => {
+      setIsOnline(true)
       const currentTicket = ticketRef.current
       if (currentTicket && !submittedStatuses.has(currentTicket.status)) {
         void flushPendingAntiCheatLogs(currentTicket.id).catch(() => undefined)
       }
     }
+    const onOffline = () => setIsOnline(false)
     window.addEventListener('online', onOnline)
-    return () => window.removeEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
   }, [flushPendingAntiCheatLogs])
+
+  useEffect(() => {
+    if (screen !== 'sign-in' || !runtimeReady || !isOnline) {
+      setApiHealth(isOnline ? 'checking' : 'offline')
+      return
+    }
+    setApiHealth('checking')
+    let cancelled = false
+    const checkApiHealth = window.kioskApi?.checkApiHealth
+    if (!checkApiHealth) {
+      setApiHealth('offline')
+      return
+    }
+    void checkApiHealth()
+      .then((response) => {
+        if (!cancelled) setApiHealth(response.online ? 'online' : 'offline')
+      })
+      .catch(() => {
+        if (!cancelled) setApiHealth('offline')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isOnline, runtimeInfo.apiBaseUrl, runtimeReady, screen])
 
   const getActiveScreen = useCallback((): ScreenId => screenRef.current, [])
 
@@ -650,16 +764,19 @@ function App() {
   )
 
   useAntiCheatMonitor({
-    active: screen === 'exam',
+    active: screen === 'pre-check' || screen === 'lobby' || screen === 'exam',
+    reportSecurityEvents: screen === 'lobby' || screen === 'exam',
     altTabTestMode: runtimeInfo.altTabTestMode,
     platform: runtimeInfo.platform,
     onWindowBlur: registerBlur,
     onSecurityEvent: appendAntiCheatLog,
+    onSecuritySnapshot: setSecuritySnapshot,
     onAgentDisconnect: (message) => {
       if (examTerminatedRef.current || screenRef.current !== 'exam') return
       if (securityWarningSourceRef.current === 'blur' && blurCountRef.current >= 3) return
       micLowNoticeActiveRef.current = false
-      updateSecurityWarning(message, 'agent')
+      void message
+      updateSecurityWarning('Không thể xác minh môi trường thi. Vui lòng liên hệ Giám thị.', 'agent')
     },
   })
 
@@ -673,6 +790,10 @@ function App() {
       if (Number.isFinite(serverTime)) {
         serverClockOffsetRef.current = serverTime - Date.now()
         setClockNow(serverTime)
+      }
+      const currentTicket = ticketRef.current
+      if (currentTicket && (response.sectionStates || response.activeSectionId || response.examDeadlineUtc)) {
+        setTicket(mergeSectionRuntime(currentTicket, response))
       }
       const hasCriticalBlurWarning =
         securityWarningSourceRef.current === 'blur' && blurCountRef.current >= 3
@@ -752,6 +873,10 @@ function App() {
       lockWithReason('SERVER_LOCKED', lockDetailMessage)
     },
     onByodConflict: handleByodConflict,
+    onUpgradeRequired: (message) => {
+      stopMicrophone()
+      lockWithReason('SERVER_LOCKED', message)
+    },
   })
 
   const refreshSecuritySnapshot = useCallback(async () => {
@@ -770,8 +895,26 @@ function App() {
   useEffect(() => {
     if (screen === 'pre-check') {
       void refreshSecuritySnapshot()
+      void refreshAudioDevices().catch((deviceError: unknown) => {
+        setError(errorMessage(deviceError))
+      })
     }
-  }, [refreshSecuritySnapshot, screen])
+  }, [refreshAudioDevices, refreshSecuritySnapshot, screen])
+
+  useEffect(() => {
+    if (!navigator.mediaDevices?.addEventListener) return
+    const handleDeviceChange = () => {
+      void refreshAudioDevices()
+        .then(() => {
+          setMicrophoneReady(false)
+          stopMicrophone()
+          setNotice('Danh sách microphone đã thay đổi. Vui lòng chọn và kiểm tra lại thiết bị thu âm.')
+        })
+        .catch((deviceError: unknown) => setError(errorMessage(deviceError)))
+    }
+    navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange)
+    return () => navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange)
+  }, [refreshAudioDevices, stopMicrophone])
 
   useEffect(() => {
     if (screen !== 'exam') return
@@ -808,14 +951,15 @@ function App() {
 
   useEffect(() => {
     submitExamRef.current = submitExam
+    completeActiveSectionRef.current = completeActiveSection
     flushPendingTurnDraftsRef.current = flushPendingTurnDrafts
     syncTicketStateFromServerRef.current = syncTicketStateFromServer
   })
 
   useEffect(() => {
     if (screen !== 'exam' || !ticket) return
-    const deadline = Date.parse(ticket.endTime)
-    if (!Number.isFinite(deadline)) return
+    const deadline = getExamDeadlineMs(ticket)
+    if (deadline === null) return
     const intervalId = window.setInterval(() => {
       const now = serverNow()
       setClockNow(now)
@@ -830,6 +974,25 @@ function App() {
         autoSubmitTriggeredRef.current = true
         lastAutoSubmitAttemptRef.current = now
         void submitExamRef.current(true)
+      }
+    }, 250)
+    return () => window.clearInterval(intervalId)
+  }, [screen, ticket])
+
+  useEffect(() => {
+    if (screen !== 'exam' || !ticket || !hasSectionRuntime(ticket)) return
+    const activeSection = getActiveSectionState(ticket)
+    if (!activeSection || activeSection.status !== 'IN_PROGRESS') return
+    const intervalId = window.setInterval(() => {
+      const remaining = getSectionRemainingSeconds(ticketRef.current ?? ticket, serverNow())
+      if (
+        remaining === 0 &&
+        sectionTimeoutTriggeredRef.current !== activeSection.sectionId &&
+        !sectionTransitionInFlightRef.current &&
+        !submitInFlightRef.current
+      ) {
+        sectionTimeoutTriggeredRef.current = activeSection.sectionId
+        void completeActiveSectionRef.current('SECTION_TIMEOUT', true)
       }
     }, 250)
     return () => window.clearInterval(intervalId)
@@ -900,6 +1063,9 @@ function App() {
       onDraftsCountChange: setPendingTurnDraftsCount,
       onByodConflict: (conflict) => handleByodConflict(conflict, describeByodConflict(conflict)),
       onTicketLocked: (lockError) => lockWithReason('SERVER_LOCKED', errorMessage(lockError)),
+      onSectionLocked: async () => {
+        await syncTicketStateFromServer(currentTicket)
+      },
     })
   }
 
@@ -939,6 +1105,7 @@ function App() {
       }
       setPassword('')
       setNewPassword('')
+      await window.kioskApi?.enterAuthenticatedMode?.()
       await continueAfterAuthentication()
     } catch (loginError) {
       if (sessionRevokedRef.current) return
@@ -1050,6 +1217,7 @@ function App() {
     pendingTimestampsRef.current = null
     autoSubmitTriggeredRef.current = false
     lastAutoSubmitAttemptRef.current = 0
+    sectionTimeoutTriggeredRef.current = null
 
     const initialBlurCount = typeof loadedTicket.violationCount === 'number' ? loadedTicket.violationCount : 0
     blurCountRef.current = initialBlurCount
@@ -1128,6 +1296,8 @@ function App() {
     }
 
     examTerminatedRef.current = false
+    const mergedTicket = mergeSectionRuntime(currentTicket, state)
+    setTicket(mergedTicket)
 
     const doneMainIds = Array.from(
       new Set(state.followUps.filter((item) => item.followUpIndex === 0).map((item) => item.questionId)),
@@ -1137,17 +1307,24 @@ function App() {
 
     const pendingFollowUp = resolvePendingFollowUpFromState(
       state,
-      currentTicket.hasFollowUp ? currentTicket.maxFollowUpQuestions : 0,
+      mergedTicket,
     )
     if (pendingFollowUp) {
-      const qIdx = currentTicket.questions.findIndex((q) => q.questionId === pendingFollowUp.questionId)
+      const qIdx = mergedTicket.questions.findIndex((q) => q.questionId === pendingFollowUp.questionId)
       setQuestionIndex(qIdx >= 0 ? qIdx : 0)
       setActiveFollowUp(pendingFollowUp)
       setNotice('Đã khôi phục câu hỏi phụ đang dang dở từ máy chủ. Bạn có thể tiếp tục trả lời.')
     } else {
       setActiveFollowUp(null)
-      const nextIdx = currentTicket.questions.findIndex((q) => !doneMainIds.includes(q.questionId))
-      setQuestionIndex(nextIdx < 0 ? Math.max(0, currentTicket.questions.length - 1) : nextIdx)
+      const activeSectionId = mergedTicket.activeSectionId
+      const nextIdx = mergedTicket.questions.findIndex(
+        (q) => !doneMainIds.includes(q.questionId) && (!activeSectionId || q.sectionId === activeSectionId),
+      )
+      setQuestionIndex(
+        nextIdx < 0
+          ? firstQuestionIndexForSection(mergedTicket, activeSectionId)
+          : nextIdx,
+      )
       if (doneMainIds.length > 0) {
         setNotice(`Đã khôi phục tiến độ ${doneMainIds.length}/${currentTicket.questions.length} câu hỏi từ máy chủ.`)
       }
@@ -1165,7 +1342,8 @@ function App() {
     setMicLevel(0)
     let acquiredStream: MediaStream | null = null
     try {
-      acquiredStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      acquiredStream = await navigator.mediaDevices.getUserMedia({ audio: selectedAudioConstraints() })
+      await refreshAudioDevices().catch(() => undefined)
       if (micTestRunIdRef.current !== runId || screenRef.current !== 'pre-check') {
         acquiredStream.getTracks().forEach((track) => {
           track.onended = null
@@ -1211,7 +1389,7 @@ function App() {
           setError('Microphone bị ngắt kết nối trong quá trình kiểm tra.')
           return
         }
-        const elapsed = Math.min(30, Math.floor((performance.now() - startedAt) / 1000))
+        const elapsed = Math.min(MIC_TEST_DURATION_SECONDS, Math.floor((performance.now() - startedAt) / 1000))
         analyser.getByteTimeDomainData(samples)
         let sum = 0
         for (const sample of samples) {
@@ -1223,7 +1401,7 @@ function App() {
         decibelSamples.push(decibel)
         setMicTestSeconds(elapsed)
         setMicLevel(decibel)
-        if (elapsed < 30) {
+        if (elapsed < MIC_TEST_DURATION_SECONDS) {
           analyserFrameRef.current = requestAnimationFrame(tick)
         } else {
           analyserFrameRef.current = null
@@ -1239,7 +1417,7 @@ function App() {
           if (!isReady) {
             setError(`Mức micro trung bình ${Math.round(averageDecibel)} dB hoặc độ ổn định chưa đạt yêu cầu 60 dB.`)
           } else {
-            setNotice(`Micro đạt trung bình ${Math.round(averageDecibel)} dB và ổn định trong 30 giây.`)
+            setNotice(`Micro đạt trung bình ${Math.round(averageDecibel)} dB và ổn định trong ${MIC_TEST_DURATION_SECONDS} giây.`)
           }
           if (liveAudioContextRef.current === audioContext) {
             liveAudioContextRef.current = null
@@ -1296,8 +1474,15 @@ function App() {
         ...refreshedTicket,
         status: checkedIn.status,
         examSetId: checkedIn.examSetId ?? refreshedTicket.examSetId,
+        activeSectionId: checkedIn.activeSectionId ?? refreshedTicket.activeSectionId,
+        examDeadlineUtc: checkedIn.examDeadlineUtc ?? refreshedTicket.examDeadlineUtc,
+        sectionStates: checkedIn.sectionStates ?? refreshedTicket.sectionStates,
       }
       setTicket(updatedTicket)
+      if (checkedIn.autoSubmittedOnTimeout) {
+        await transitionToSubmitted(updatedTicket.id)
+        return
+      }
 
       await flushPendingAntiCheatLogs(updatedTicket.id).catch(() => undefined)
       if (byodConflictRef.current || sessionRevokedRef.current) return
@@ -1483,7 +1668,7 @@ function App() {
     let stream = streamRef.current
     if (!hasLiveAudioTrack(stream)) {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        stream = await navigator.mediaDevices.getUserMedia({ audio: selectedAudioConstraints() })
         streamRef.current = stream
       } catch (micError) {
         setError(errorMessage(micError))
@@ -1503,6 +1688,8 @@ function App() {
       }
       recorderRef.current = recorder
       recorder.start(250)
+      recordingStartedAtRef.current = performance.now()
+      recordingPeakLevelRef.current = null
       startLiveLevelMonitor(stream)
       recordingRef.current = true
       setRecording(true)
@@ -1580,7 +1767,7 @@ function App() {
     updateSecurityWarning('', null)
     if (!hasLiveAudioTrack(streamRef.current)) {
       try {
-        streamRef.current = await navigator.mediaDevices.getUserMedia({ audio: true })
+        streamRef.current = await navigator.mediaDevices.getUserMedia({ audio: selectedAudioConstraints() })
       } catch (streamError) {
         setError(errorMessage(streamError))
         return
@@ -1662,14 +1849,24 @@ function App() {
         let rawVoiceTranscript = initialTranscriptRef.current
         let finalTranscript = transcriptDraftRef.current.trim()
         let timestampsWhisper = pendingTimestampsRef.current
-        const isVoiceOnly = ticket.examInputMode === 'VoiceOnly'
+        const questionPolicy = resolveQuestionPolicy(question, ticket)
+        const isVoiceOnly = questionPolicy.inputMode === 'VoiceOnly'
         const elapsed = questionStartedAt ? Math.max(1, Math.round((serverNow() - questionStartedAt) / 1000)) : 1
         const currentFollowUpIndex = activeFollowUp ? activeFollowUp.followUpIndex : 0
         const currentParentId = activeFollowUp ? activeFollowUp.parentSubmissionId : null
         const currentPrompt = activeFollowUp ? activeFollowUp.prompt : null
 
         if (!audio) {
+          const captureDurationMs =
+            recordingStartedAtRef.current === null ? 0 : performance.now() - recordingStartedAtRef.current
+          const capturePeakLevel = recordingPeakLevelRef.current
           audio = await stopQuestionRecording()
+          recordingStartedAtRef.current = null
+          recordingPeakLevelRef.current = null
+          if (!isAutoBufferFinalize) {
+            const captureFailure = evaluateAudioCapture(captureDurationMs, capturePeakLevel)
+            if (captureFailure) throw new Error(describeAudioGuardFailure(captureFailure))
+          }
           if (audio.size === 0) {
             if (submitInFlightRef.current) return null
             throw new Error('Không thu được dữ liệu âm thanh cho lượt trả lời này. Vui lòng kiểm tra micro.')
@@ -1687,6 +1884,8 @@ function App() {
                 shiftId: ticket.shiftId,
                 studentId: ticket.studentId,
                 questionId: question.questionId,
+                sectionId: question.sectionId ?? null,
+                structureSlotId: question.structureSlotId ?? null,
                 followUpIndex: currentFollowUpIndex,
                 parentSubmissionId: currentParentId,
                 followUpPrompt: currentPrompt,
@@ -1719,6 +1918,11 @@ function App() {
                 : `${question.title} ${question.content}`
               const transcription = await apiClient.transcribe(audio, hint, '')
               rawVoiceTranscript = transcription.text.trim()
+              if (!isAutoBufferFinalize && isPromptEcho(rawVoiceTranscript, `${question.title} ${question.content}`)) {
+                await deleteTurnDraft(draftKey).catch(() => undefined)
+                setPendingTurnDraftsCount((current) => Math.max(0, current - 1))
+                throw new Error(describeAudioGuardFailure('PROMPT_ECHO'))
+              }
               finalTranscript = rawVoiceTranscript
               timestampsWhisper = transcription.timestampsJson ?? null
               pendingTimestampsRef.current = timestampsWhisper
@@ -1733,6 +1937,8 @@ function App() {
                 shiftId: ticket.shiftId,
                 studentId: ticket.studentId,
                 questionId: question.questionId,
+                sectionId: question.sectionId ?? null,
+                structureSlotId: question.structureSlotId ?? null,
                 followUpIndex: currentFollowUpIndex,
                 parentSubmissionId: currentParentId,
                 followUpPrompt: currentPrompt,
@@ -1758,9 +1964,9 @@ function App() {
             pendingTimestampsRef.current = null
           }
 
-          if (ticket.examInputMode === 'VoiceWithTranscriptEdit' && !submitInFlightRef.current) {
+          if (questionPolicy.inputMode === 'VoiceWithTranscriptEdit' && !submitInFlightRef.current) {
             pendingTranscriptAudioRef.current = audio
-            const bufferSeconds = Math.max(10, Math.min(300, ticket.transcriptBufferSeconds))
+            const bufferSeconds = questionPolicy.transcriptBufferSeconds
             initialTranscriptRef.current = rawVoiceTranscript
             transcriptDraftRef.current = finalTranscript
             setInitialTranscript(rawVoiceTranscript)
@@ -1837,7 +2043,8 @@ function App() {
         }
 
         // Check AI Follow-Up if enabled and allowed
-        if (answerResult.canRequestFollowUp && ticket.hasFollowUp) {
+        const sectionHasFollowUpTime = canRequestFollowUpForActiveSection(ticket, serverNow())
+        if (answerResult.canRequestFollowUp && questionPolicy.hasFollowUp && sectionHasFollowUpTime) {
           setGeneratingFollowUp(true)
           setNotice('Đang tạo câu hỏi phụ từ AI…')
           try {
@@ -1962,6 +2169,76 @@ function App() {
       if (completeQuestionPromiseRef.current === run) {
         completeQuestionPromiseRef.current = null
       }
+    }
+  }
+
+  async function completeActiveSection(
+    reason: 'MANUAL_NEXT' | 'SECTION_TIMEOUT',
+    confirmUnanswered: boolean,
+  ): Promise<void> {
+    const currentTicket = ticketRef.current
+    if (
+      !currentTicket ||
+      !hasSectionRuntime(currentTicket) ||
+      sectionTransitionInFlightRef.current ||
+      submitInFlightRef.current ||
+      examTerminatedRef.current
+    ) {
+      return
+    }
+    const activeSection = getActiveSectionState(currentTicket)
+    if (!activeSection || activeSection.status !== 'IN_PROGRESS') return
+
+    sectionTransitionInFlightRef.current = true
+    setBusy(true)
+    setError('')
+    try {
+      if (completeQuestionPromiseRef.current) {
+        await completeQuestionPromiseRef.current
+      }
+      if (recordingRef.current || pendingTranscriptAudioRef.current) {
+        await completeQuestion(true)
+      }
+      await flushPendingTurnDrafts(currentTicket, false)
+
+      const response = await apiClient.completeSection(currentTicket.id, activeSection.sectionId, {
+        reason,
+        confirmUnanswered,
+      })
+      const updatedTicket = mergeSectionRuntime(currentTicket, {
+        activeSectionId: response.activeSectionId,
+        sectionStates: response.sectionStates,
+      })
+      setTicket(updatedTicket)
+      sectionTimeoutTriggeredRef.current = null
+
+      if (response.allSectionsFinished) {
+        await submitExamRef.current(true)
+        return
+      }
+
+      const nextSectionId = response.nextSection?.sectionId ?? response.activeSectionId
+      setQuestionIndex(firstQuestionIndexForSection(updatedTicket, nextSectionId))
+      setActiveFollowUp(null)
+      if (response.unusedSecondsCarriedOver > 0) {
+        setNotice(`Đã cộng ${response.unusedSecondsCarriedOver} giây thời gian dư sang Phần tiếp theo.`)
+      } else if (reason === 'SECTION_TIMEOUT') {
+        setNotice('Phần vừa hết giờ đã được niêm phong. Hệ thống đã chuyển sang Phần tiếp theo.')
+      }
+    } catch (sectionError) {
+      if (isSectionLockedError(sectionError)) {
+        await syncTicketStateFromServer(currentTicket)
+        return
+      }
+      if (isTicketLockedError(sectionError)) {
+        lockWithReason('SERVER_LOCKED', errorMessage(sectionError))
+        return
+      }
+      setError(errorMessage(sectionError))
+      sectionTimeoutTriggeredRef.current = null
+    } finally {
+      sectionTransitionInFlightRef.current = false
+      if (!submitInFlightRef.current) setBusy(false)
     }
   }
 
@@ -2182,6 +2459,29 @@ function App() {
     }
   }
 
+  async function handleEmergencyExit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault()
+    if (!ticket || !emergencyExitChallenge.trim() || emergencyExitPending) return
+    setEmergencyExitPending(true)
+    setError('')
+    try {
+      const response = await apiClient.consumeEmergencyExitChallenge(ticket.id, emergencyExitChallenge)
+      if (!response.exitAuthorized) throw new Error('Backend không cấp quyền thoát Kiosk.')
+      stopMicrophone()
+      await window.kioskApi?.authorizeExitAfterSubmit()
+      await window.kioskApi?.requestExit()
+    } catch (exitError) {
+      if (isKioskUpgradeRequiredError(exitError)) {
+        lockWithReason('SERVER_LOCKED', errorMessage(exitError))
+      } else {
+        setError(errorMessage(exitError))
+      }
+    } finally {
+      setEmergencyExitChallenge('')
+      setEmergencyExitPending(false)
+    }
+  }
+
   const currentQuestion = ticket?.questions[questionIndex] ?? null
   const activeStepIndex = getStepIndex(screen)
   const showStepper = screen === 'pre-check' || screen === 'lobby'
@@ -2198,7 +2498,7 @@ function App() {
 
   return (
     <div className="kiosk-app">
-      <header className="topbar">
+      <header className={`topbar ${screen === 'sign-in' ? 'is-auth' : ''}`}>
         <div className="brand-lockup" aria-label="Oral Exam Desktop Kiosk">
           <span className="brand-mark" aria-hidden="true">
             OE
@@ -2246,10 +2546,15 @@ function App() {
               {isExitPending ? 'Đang đóng…' : 'Thoát'}
             </button>
           ) : null}
+          {ticket && screen !== 'sign-in' && screen !== 'submitted' ? (
+            <button className="btn btn-ghost" type="button" onClick={() => setShowEmergencyExit(true)}>
+              Thoát khẩn cấp
+            </button>
+          ) : null}
         </div>
       </header>
 
-      <main className={`main-stage ${isCenteredStage ? 'is-centered' : ''}`}>
+      <main className={`main-stage ${isCenteredStage ? 'is-centered' : ''} ${screen === 'sign-in' ? 'is-auth-stage' : ''}`}>
         <div className={`stage-container ${containerWidthClass}`}>
           {securityWarning || notice || error ? (
             <div className="banner-stack">
@@ -2290,6 +2595,8 @@ function App() {
               runtimeReady={runtimeReady}
               runtimeError={runtimeError}
               appVersion={runtimeInfo.appVersion}
+              deviceId={runtimeInfo.deviceId}
+              apiHealth={apiHealth}
               isKioskMode={runtimeInfo.isKioskMode}
               onUsername={setUsername}
               onPassword={setPassword}
@@ -2313,6 +2620,8 @@ function App() {
           {screen === 'pre-check' ? (
             <PreCheckScreen
               microphoneReady={microphoneReady}
+              audioDevices={audioDevices}
+              selectedAudioDeviceId={selectedAudioDeviceId}
               micTestSeconds={micTestSeconds}
               micLevel={micLevel}
               displayCount={runtimeInfo.displayCount}
@@ -2324,6 +2633,7 @@ function App() {
               testingMic={testingMic}
               busy={busy}
               onTest={startMicrophoneTest}
+              onSelectAudioDevice={handleSelectAudioDevice}
               onRescanEnvironment={refreshSecuritySnapshot}
               onCheckIn={handleCheckIn}
               onReturnToSignIn={handleReturnToSignInFromBlocked}
@@ -2355,6 +2665,7 @@ function App() {
               question={currentQuestion}
               questionIndex={questionIndex}
               completedMainCount={completedMainIds.length}
+              completedMainIds={completedMainIds}
               activeFollowUp={activeFollowUp}
               generatingFollowUp={generatingFollowUp}
               initialTranscript={initialTranscript}
@@ -2364,7 +2675,11 @@ function App() {
               transcribing={transcribing}
               busy={busy}
               blurCount={blurCount}
-              remainingSeconds={Math.max(0, Math.ceil((Date.parse(ticket.endTime) - clockNow) / 1000))}
+              remainingSeconds={getExamRemainingSeconds(ticket, clockNow)}
+              examRemainingSeconds={getExamRemainingSeconds(ticket, clockNow)}
+              sectionRemainingSeconds={getSectionRemainingSeconds(ticket, clockNow)}
+              isOnline={isOnline}
+              pendingTurnDraftsCount={pendingTurnDraftsCount}
               transcriptReviewPending={transcriptReviewPending}
               transcriptBufferRemaining={transcriptBufferRemaining}
               onToggleRecording={handleToggleRecording}
@@ -2374,6 +2689,9 @@ function App() {
                 await completeQuestion(false)
               }}
               onSubmit={submitExam}
+              onAdvanceSection={(confirmUnanswered) =>
+                completeActiveSection('MANUAL_NEXT', confirmUnanswered)
+              }
             />
           ) : null}
 
@@ -2393,8 +2711,40 @@ function App() {
           ) : null}
         </div>
       </main>
+      {showEmergencyExit ? (
+        <div className="section-modal-backdrop" role="presentation">
+          <form className="section-modal" role="dialog" aria-modal="true" onSubmit={handleEmergencyExit}>
+            <span className="practice-buffer-eyebrow">Chỉ dùng khi có Cán bộ Khảo thí</span>
+            <h2>Thoát Kiosk khẩn cấp</h2>
+            <p>Nhập challenge dùng một lần do Cán bộ Khảo thí cấp. Mọi lần cấp và sử dụng đều được Backend ghi audit.</p>
+            <label htmlFor="emergency-exit-challenge">Challenge xác thực</label>
+            <input
+              id="emergency-exit-challenge"
+              value={emergencyExitChallenge}
+              onChange={(event) => setEmergencyExitChallenge(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={64}
+              disabled={emergencyExitPending}
+              required
+            />
+            <div className="section-modal-actions">
+              <button className="btn btn-secondary" type="button" disabled={emergencyExitPending} onClick={() => {
+                setEmergencyExitChallenge('')
+                setShowEmergencyExit(false)
+              }}>
+                Hủy
+              </button>
+              <button className="btn btn-danger" type="submit" disabled={emergencyExitPending || !emergencyExitChallenge.trim()}>
+                {emergencyExitPending ? 'Đang xác thực…' : 'Xác thực và thoát'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </div>
   )
 }
 
 export default App
+const MIC_TEST_DURATION_SECONDS = 10

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
-import { classifyByodConflict, describeByodConflict } from '../services/api'
+import { classifyByodConflict, describeByodConflict, isKioskUpgradeRequiredError } from '../services/api'
 import type { ApiClient } from '../services/api'
-import type { ByodConflictCode, KioskHeartbeatResponse } from '../types/mf04.types'
+import type { ByodConflictCode, KioskHeartbeatResponse } from '../types/official-exam.types'
 
 interface UseKioskHeartbeatOptions {
   apiClient: ApiClient
@@ -12,6 +12,7 @@ interface UseKioskHeartbeatOptions {
   onServerSync: (response: KioskHeartbeatResponse) => void
   onTerminate: (response: KioskHeartbeatResponse) => void
   onByodConflict: (code: ByodConflictCode, message: string) => void
+  onUpgradeRequired: (message: string) => void
 }
 
 export function useKioskHeartbeat({
@@ -23,9 +24,10 @@ export function useKioskHeartbeat({
   onServerSync,
   onTerminate,
   onByodConflict,
+  onUpgradeRequired,
 }: UseKioskHeartbeatOptions): void {
-  const callbacksRef = useRef({ getAudioLevelDb, onServerSync, onTerminate, onByodConflict })
-  callbacksRef.current = { getAudioLevelDb, onServerSync, onTerminate, onByodConflict }
+  const callbacksRef = useRef({ getAudioLevelDb, onServerSync, onTerminate, onByodConflict, onUpgradeRequired })
+  callbacksRef.current = { getAudioLevelDb, onServerSync, onTerminate, onByodConflict, onUpgradeRequired }
 
   useEffect(() => {
     if (!enabled || !ticketId) return
@@ -59,6 +61,10 @@ export function useKioskHeartbeat({
         }
       } catch (error) {
         if (cancelled) return
+        if (isKioskUpgradeRequiredError(error)) {
+          callbacksRef.current.onUpgradeRequired(error instanceof Error ? error.message : 'Phiên bản Kiosk không còn được hỗ trợ.')
+          return
+        }
         const conflict = classifyByodConflict(error)
         if (conflict) {
           callbacksRef.current.onByodConflict(conflict, describeByodConflict(conflict))

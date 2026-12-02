@@ -38,6 +38,7 @@ export function configureWindowSecurity(
   electronDirectory: string,
   emitSecurityEvent: (event: KioskSecurityEvent) => void,
   platform: NodeJS.Platform = process.platform,
+  shouldEnforceWindow: () => boolean = () => true,
 ): void {
   const isMac = platform === 'darwin'
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -87,6 +88,7 @@ export function configureWindowSecurity(
   })
 
   window.on('leave-full-screen', () => {
+    if (!shouldEnforceWindow()) return
     emitSecurityEvent({
       eventType: 'FULLSCREEN_EXIT',
       details: 'Cửa sổ thoát khỏi chế độ toàn màn hình.',

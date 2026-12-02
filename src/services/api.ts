@@ -1,29 +1,37 @@
 import type {
   AntiCheatLogRequest,
-  AudioSealResponse,
-  AudioUploadAuthorization,
-  ByodConflictCode,
-  ChangePasswordResponse,
-  ExamAnswer,
   ExamAntiCheatLogResponse,
-  ExamTicketResponse,
-  KioskHeartbeatRequest,
-  KioskHeartbeatResponse,
+} from '../types/anti-cheat.types'
+import type { ProblemDetails } from '../types/api.types'
+import type {
+  ChangePasswordResponse,
   LoginResponse,
-  OfficialExamNextFollowUpResponse,
-  OfficialExamTicketStateResponse,
-  ProblemDetails,
   RefreshTokenResponse,
   SessionRevocationReason,
   SessionRevokedEvent,
-  SpeechTranscriptionResult,
+} from '../types/auth.types'
+import type {
+  AudioSealResponse,
+  AudioUploadAuthorization,
+  ByodConflictCode,
+  CompleteTicketSectionRequest,
+  CompleteTicketSectionResponse,
+  ExamAnswer,
+  ExamTicketResponse,
+  KioskHeartbeatRequest,
+  KioskHeartbeatResponse,
+  KioskExamSection,
+  KioskSectionState,
+  OfficialExamNextFollowUpResponse,
+  OfficialExamTicketStateResponse,
   StudentWorkstationTicket,
   SubmissionStatus,
   SubmitQuestionAnswerRequest,
   SubmitQuestionAnswerResponse,
   SubmitResponse,
   WorkstationFollowUpItem,
-} from '../types/mf04.types'
+} from '../types/official-exam.types'
+import type { SpeechTranscriptionResult } from '../types/speech.types'
 
 export const KIOSK_DEVICE_ID_REGEX = /^[A-Za-z0-9._:-]{16,128}$/
 export const KIOSK_VERSION_REGEX = /^[A-Za-z0-9._+-]{2,64}$/
@@ -67,6 +75,18 @@ export function isTicketLockedError(error: unknown): boolean {
   if (!(error instanceof ApiProblemError) || error.status !== 409) return false
   const combined = `${error.problem.type ?? ''} ${error.problem.detail ?? ''} ${error.problem.errorCode ?? ''} ${error.message}`.toUpperCase()
   return combined.includes('TICKET_LOCKED') || combined.includes('TICKET-LOCKED')
+}
+
+export function isSectionLockedError(error: unknown): boolean {
+  if (!(error instanceof ApiProblemError) || error.status !== 409) return false
+  const combined = `${error.problem.type ?? ''} ${error.problem.detail ?? ''} ${error.problem.errorCode ?? ''} ${error.message}`.toUpperCase()
+  return combined.includes('SECTION_LOCKED') || combined.includes('SECTION-LOCKED')
+}
+
+export function isKioskUpgradeRequiredError(error: unknown): boolean {
+  if (!(error instanceof ApiProblemError) || error.status !== 426) return false
+  const combined = `${error.problem.errorCode ?? ''} ${error.problem.detail ?? ''} ${error.message}`.toUpperCase()
+  return combined.includes('KIOSK_UPGRADE_REQUIRED') || combined.includes('UPGRADE_REQUIRED')
 }
 
 export function isTicketNotInProgressError(error: unknown): boolean {
@@ -390,6 +410,28 @@ export class ApiClient {
       },
     )
     return normalizeHeartbeatResponse(unwrap<unknown>(payload))
+  }
+
+  async consumeEmergencyExitChallenge(
+    ticketId: string,
+    challenge: string,
+  ): Promise<{ ticketId: string; exitAuthorized: boolean; consumedAtUtc: string }> {
+    return unwrap(await this.request(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/emergency-exit/consume`,
+      { method: 'POST', body: { challenge: challenge.trim() } },
+    ))
+  }
+
+  async completeSection(
+    ticketId: string,
+    sectionId: string,
+    request: CompleteTicketSectionRequest,
+  ): Promise<CompleteTicketSectionResponse> {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/sections/${encodeURIComponent(sectionId)}/complete`,
+      { method: 'POST', body: request },
+    )
+    return normalizeCompleteTicketSectionResponse(unwrap<unknown>(payload))
   }
 
   async logAntiCheat(request: AntiCheatLogRequest): Promise<ExamAntiCheatLogResponse> {
@@ -735,6 +777,55 @@ function requiredNumber(record: JsonRecord, key: string, message: string): numbe
   return value
 }
 
+function optionalNumber(record: JsonRecord, key: string): number | undefined {
+  const value = record[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function normalizeSectionState(payload: unknown): KioskSectionState {
+  const record = unwrapRecord(payload, 'Trạng thái Phần thi không hợp lệ.')
+  const status = requiredString(record, 'status', 'Trạng thái Phần thi thiếu status.')
+  if (!['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED', 'TIMED_OUT'].includes(status)) {
+    throw new Error('Trạng thái Phần thi không được hỗ trợ.')
+  }
+  const completionReason = nullableString(record, 'completionReason')
+  return {
+    sectionStateId: requiredString(record, 'sectionStateId', 'Trạng thái Phần thi thiếu mã.'),
+    sectionId: requiredString(record, 'sectionId', 'Trạng thái Phần thi thiếu sectionId.'),
+    sectionOrderIndex: requiredNumber(record, 'sectionOrderIndex', 'Trạng thái Phần thi thiếu thứ tự.'),
+    status: status as KioskSectionState['status'],
+    allocatedSeconds: optionalNumber(record, 'allocatedSeconds') ?? 0,
+    carryOverSeconds: optionalNumber(record, 'carryOverSeconds') ?? 0,
+    startedAt: nullableString(record, 'startedAt'),
+    deadlineUtc: nullableString(record, 'deadlineUtc'),
+    completedAt: nullableString(record, 'completedAt'),
+    completionReason: completionReason as KioskSectionState['completionReason'],
+    unusedSecondsCarriedOut: optionalNumber(record, 'unusedSecondsCarriedOut') ?? 0,
+    remainingSeconds: optionalNumber(record, 'remainingSeconds') ?? 0,
+  }
+}
+
+function normalizeSectionStates(payload: unknown): KioskSectionState[] {
+  return Array.isArray(payload) ? payload.map(normalizeSectionState) : []
+}
+
+function normalizeExamSections(payload: unknown): KioskExamSection[] {
+  if (!Array.isArray(payload)) return []
+  return payload.map((item) => {
+    const record = unwrapRecord(item, 'Cấu trúc Phần thi không hợp lệ.')
+    return {
+      sectionId: requiredString(record, 'sectionId', 'Phần thi thiếu sectionId.'),
+      orderIndex: requiredNumber(record, 'orderIndex', 'Phần thi thiếu thứ tự.'),
+      title: requiredString(record, 'title', 'Phần thi thiếu tiêu đề.'),
+      description: nullableString(record, 'description'),
+      durationMinutes: requiredNumber(record, 'durationMinutes', 'Phần thi thiếu thời lượng.'),
+      questionIds: Array.isArray(record.questionIds)
+        ? record.questionIds.filter((value): value is string => typeof value === 'string')
+        : [],
+    }
+  })
+}
+
 function normalizeAudioUploadAuthorization(payload: unknown): AudioUploadAuthorization {
   const record = unwrapRecord(payload, 'Quyền tải audio không hợp lệ.')
   const requiredHeaders = isRecord(record.requiredHeaders) ? record.requiredHeaders : {}
@@ -827,6 +918,16 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
           difficulty: requiredString(question, 'difficulty', 'Câu hỏi thiếu độ khó.'),
           imageUrl: nullableString(question, 'imageUrl'),
           imageDescription: nullableString(question, 'imageDescription'),
+          structureSlotId: nullableString(question, 'structureSlotId'),
+          sectionId: nullableString(question, 'sectionId'),
+          sectionOrderIndex: optionalNumber(question, 'sectionOrderIndex'),
+          slotOrderInSection: optionalNumber(question, 'slotOrderInSection'),
+          questionTypeName: nullableString(question, 'questionTypeName'),
+          maxPoints: optionalNumber(question, 'maxPoints'),
+          inputMode: nullableString(question, 'inputMode'),
+          transcriptBufferSeconds: optionalNumber(question, 'transcriptBufferSeconds') ?? null,
+          hasFollowUp: typeof question.hasFollowUp === 'boolean' ? question.hasFollowUp : undefined,
+          maxFollowUpQuestions: optionalNumber(question, 'maxFollowUpQuestions'),
         }
       })
     : []
@@ -846,7 +947,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     examSetId: nullableString(record, 'examSetId'),
     examSetCode: nullableString(record, 'examSetCode'),
     examInputMode: nullableString(record, 'examInputMode'),
-    transcriptBufferSeconds: requiredNumber(record, 'transcriptBufferSeconds', 'Vé thi thiếu buffer transcript.'),
+    transcriptBufferSeconds: optionalNumber(record, 'transcriptBufferSeconds') ?? 0,
     hasFollowUp: record.hasFollowUp === true,
     maxFollowUpQuestions: typeof record.maxFollowUpQuestions === 'number' ? record.maxFollowUpQuestions : 0,
     serverTimeUtc: requiredAnyString(
@@ -866,6 +967,13 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     remainingStrikes: typeof record.remainingStrikes === 'number' ? record.remainingStrikes : 4,
     examAttemptType: nullableString(record, 'examAttemptType'),
     followUps: normalizeFollowUps(record.followUps),
+    sessionSetId: nullableString(record, 'sessionSetId'),
+    examStartedAt: nullableString(record, 'examStartedAt'),
+    examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
+    remainingExamSeconds: optionalNumber(record, 'remainingExamSeconds') ?? null,
+    activeSectionId: nullableString(record, 'activeSectionId'),
+    sections: normalizeExamSections(record.sections),
+    sectionStates: normalizeSectionStates(record.sectionStates),
   }
 }
 
@@ -885,6 +993,12 @@ function normalizeTicketResponse(payload: unknown): ExamTicketResponse {
     deviceId: nullableString(record, 'deviceId'),
     deviceLockedAt: nullableString(record, 'deviceLockedAt'),
     deviceUnlockCount: typeof record.deviceUnlockCount === 'number' ? record.deviceUnlockCount : 0,
+    sessionSetId: nullableString(record, 'sessionSetId'),
+    examStartedAt: nullableString(record, 'examStartedAt'),
+    examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
+    activeSectionId: nullableString(record, 'activeSectionId'),
+    sectionStates: normalizeSectionStates(record.sectionStates),
+    autoSubmittedOnTimeout: record.autoSubmittedOnTimeout === true,
   }
 }
 
@@ -921,6 +1035,12 @@ function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse
     deviceLockedAt: nullableString(record, 'deviceLockedAt'),
     deviceUnlockCount: typeof record.deviceUnlockCount === 'number' ? record.deviceUnlockCount : 0,
     followUps,
+    examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
+    remainingExamSeconds: optionalNumber(record, 'remainingExamSeconds') ?? null,
+    activeSectionId: nullableString(record, 'activeSectionId'),
+    activeSectionDeadlineUtc: nullableString(record, 'activeSectionDeadlineUtc'),
+    activeSectionRemainingSeconds: optionalNumber(record, 'activeSectionRemainingSeconds') ?? null,
+    sectionStates: normalizeSectionStates(record.sectionStates),
   }
 }
 
@@ -937,5 +1057,29 @@ function normalizeHeartbeatResponse(payload: unknown): KioskHeartbeatResponse {
     deviceUnlockRequired: record.deviceUnlockRequired === true,
     shouldTerminateExam: record.shouldTerminateExam === true,
     notice: nullableString(record, 'notice'),
+    examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
+    remainingExamSeconds: optionalNumber(record, 'remainingExamSeconds') ?? null,
+    activeSectionId: nullableString(record, 'activeSectionId'),
+    activeSectionDeadlineUtc: nullableString(record, 'activeSectionDeadlineUtc'),
+    activeSectionRemainingSeconds: optionalNumber(record, 'activeSectionRemainingSeconds') ?? null,
+    sectionStates: normalizeSectionStates(record.sectionStates),
+  }
+}
+
+function normalizeCompleteTicketSectionResponse(payload: unknown): CompleteTicketSectionResponse {
+  const record = unwrapRecord(payload, 'Phản hồi hoàn thành Phần thi không hợp lệ.')
+  return {
+    ticketId: requiredString(record, 'ticketId', 'Phản hồi hoàn thành Phần thiếu ticketId.'),
+    completedSection: normalizeSectionState(record.completedSection),
+    nextSection: record.nextSection == null ? null : normalizeSectionState(record.nextSection),
+    unusedSecondsCarriedOver: optionalNumber(record, 'unusedSecondsCarriedOver') ?? 0,
+    activeSectionId: nullableString(record, 'activeSectionId'),
+    allSectionsFinished: record.allSectionsFinished === true,
+    serverUtcNow: requiredAnyString(
+      record,
+      ['serverUtcNow', 'serverNowUtc', 'serverTimeUtc'],
+      'Phản hồi hoàn thành Phần thiếu thời gian máy chủ.',
+    ),
+    sectionStates: normalizeSectionStates(record.sectionStates),
   }
 }

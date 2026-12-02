@@ -1,0 +1,334 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import {
+  ApiClient,
+  ApiProblemError,
+  isSectionLockedError,
+} from '../node_modules/.tmp/test-dist/services/api.js'
+import { resolveQuestionPolicy } from '../node_modules/.tmp/test-dist/utils/question-policy.js'
+import {
+  canRequestFollowUpForActiveSection,
+  firstQuestionIndexForSection,
+  getActiveSectionState,
+  getExamRemainingSeconds,
+  getSectionRemainingSeconds,
+  mergeSectionRuntime,
+  requiresSectionAdvanceConfirmation,
+} from '../node_modules/.tmp/test-dist/utils/section-runtime.js'
+import { ExamScreen } from '../node_modules/.tmp/test-dist/screens/ExamScreen.js'
+
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+const legacyTicket = {
+  id: 'ticket-v3',
+  shiftId: 'shift-v3',
+  shiftName: 'Ca 1',
+  roomLab: 'LAB 301',
+  startTime: '2026-12-01T08:00:00Z',
+  endTime: '2026-12-01T09:00:00Z',
+  shiftStatus: 'in_progress',
+  sessionTitle: 'SWD392 Final',
+  studentId: 'student-1',
+  seatNumber: 1,
+  status: 'IN_PROGRESS',
+  examSetId: 'set-1',
+  examSetCode: 'SWD392-SET01',
+  examInputMode: 'VoiceOnly',
+  transcriptBufferSeconds: null,
+  hasFollowUp: false,
+  maxFollowUpQuestions: 0,
+  serverNowUtc: '2026-12-01T08:10:00Z',
+  questions: [],
+}
+
+function readSource(relativePath) {
+  return readFileSync(new URL(`../${relativePath}`, import.meta.url), 'utf8')
+}
+
+test('MF-04 v3 parses additive section payload while preserving legacy nullable ticket policy', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const path = String(url)
+    if (path.endsWith('/auth/kiosk/password-login')) {
+      return jsonResponse({
+        accessToken: 'access', refreshToken: 'refresh', expiresIn: 900, mustChangePassword: false,
+        user: { id: 'student-1', email: 'student@fpt.edu.vn', fullName: 'Student', role: 'student' },
+      })
+    }
+    if (path.endsWith('/official-exams/tickets/current')) {
+      return jsonResponse({
+        ...legacyTicket,
+        activeSectionId: 'section-1',
+        examDeadlineUtc: '2026-12-01T09:00:00Z',
+        sections: [{
+          sectionId: 'section-1', orderIndex: 1, title: 'Phần 1', description: null,
+          durationMinutes: 20, questionIds: ['question-1'],
+        }],
+        sectionStates: [{
+          sectionStateId: 'state-1', sectionId: 'section-1', sectionOrderIndex: 1,
+          status: 'IN_PROGRESS', allocatedSeconds: 1200, carryOverSeconds: 0,
+          startedAt: '2026-12-01T08:10:00Z', deadlineUtc: '2026-12-01T08:30:00Z',
+          completedAt: null, completionReason: null, unusedSecondsCarriedOut: 0,
+          remainingSeconds: 1200,
+        }],
+        questions: [{
+          questionId: 'question-1', orderIndex: 1, title: 'Q1', content: 'Explain',
+          bloomLevel: 'Understand', difficulty: 'medium', imageUrl: null, imageDescription: null,
+          structureSlotId: 'slot-1', sectionId: 'section-1', sectionOrderIndex: 1,
+          slotOrderInSection: 1, questionTypeName: 'Đọc hiểu code', maxPoints: 2.5,
+          inputMode: 'VoiceWithTranscriptEdit', transcriptBufferSeconds: 60,
+          hasFollowUp: true, maxFollowUpQuestions: 2,
+        }],
+      })
+    }
+    throw new Error(`Unexpected URL ${path}`)
+  }
+  try {
+    const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+    await client.login('student', 'password')
+    const ticket = await client.getCurrentTicket()
+    assert.equal(ticket.transcriptBufferSeconds, 0)
+    assert.equal(ticket.sections?.[0].title, 'Phần 1')
+    assert.equal(ticket.sectionStates?.[0].status, 'IN_PROGRESS')
+    assert.equal(ticket.questions[0].maxPoints, 2.5)
+    assert.deepEqual(resolveQuestionPolicy(ticket.questions[0], ticket), {
+      inputMode: 'VoiceWithTranscriptEdit',
+      allowsTranscriptEdit: true,
+      transcriptBufferSeconds: 60,
+      hasFollowUp: true,
+      maxFollowUpQuestions: 2,
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('MF-04 v3 completeSection uses the additive route and SECTION_LOCKED stays distinct', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, init = {}) => {
+    const path = String(url)
+    calls.push({ path, init })
+    if (path.endsWith('/auth/kiosk/password-login')) {
+      return jsonResponse({
+        accessToken: 'access', refreshToken: 'refresh', expiresIn: 900, mustChangePassword: false,
+        user: { id: 'student-1', email: 'student@fpt.edu.vn', fullName: 'Student', role: 'student' },
+      })
+    }
+    if (path.endsWith('/sections/section-1/complete')) {
+      const completed = {
+        sectionStateId: 'state-1', sectionId: 'section-1', sectionOrderIndex: 1,
+        status: 'COMPLETED', allocatedSeconds: 1200, carryOverSeconds: 0,
+        startedAt: '2026-12-01T08:00:00Z', deadlineUtc: '2026-12-01T08:20:00Z',
+        completedAt: '2026-12-01T08:15:00Z', completionReason: 'MANUAL_NEXT',
+        unusedSecondsCarriedOut: 300, remainingSeconds: 0,
+      }
+      return jsonResponse({
+        ticketId: 'ticket-v3', completedSection: completed, nextSection: null,
+        unusedSecondsCarriedOver: 300, activeSectionId: null, allSectionsFinished: true,
+        serverUtcNow: '2026-12-01T08:15:00Z', sectionStates: [completed],
+      })
+    }
+    throw new Error(`Unexpected URL ${path}`)
+  }
+  try {
+    const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+    await client.login('student', 'password')
+    const result = await client.completeSection('ticket-v3', 'section-1', {
+      reason: 'MANUAL_NEXT', confirmUnanswered: false,
+    })
+    assert.equal(result.unusedSecondsCarriedOver, 300)
+    const call = calls.find((item) => item.path.endsWith('/sections/section-1/complete'))
+    assert.equal(call.init.method, 'POST')
+    assert.deepEqual(JSON.parse(call.init.body), { reason: 'MANUAL_NEXT', confirmUnanswered: false })
+
+    const sectionError = new ApiProblemError({
+      type: 'https://oralexam.fpt.edu.vn/errors/section-locked', detail: 'SECTION_LOCKED',
+    }, 409)
+    assert.equal(isSectionLockedError(sectionError), true)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('MF-04 v3 section runtime uses server deadlines, selects active section, and preserves legacy fallback', () => {
+  const ticket = {
+    ...legacyTicket,
+    endTime: '2026-12-01T09:00:00Z',
+    examDeadlineUtc: '2026-12-01T08:50:00Z',
+    activeSectionId: 'section-2',
+    questions: [
+      { questionId: 'q1', sectionId: 'section-1' },
+      { questionId: 'q2', sectionId: 'section-2' },
+    ],
+    sections: [{ sectionId: 'section-1' }, { sectionId: 'section-2' }],
+    sectionStates: [
+      { sectionId: 'section-1', status: 'COMPLETED', deadlineUtc: '2026-12-01T08:20:00Z' },
+      { sectionId: 'section-2', status: 'IN_PROGRESS', deadlineUtc: '2026-12-01T08:30:00Z' },
+    ],
+  }
+  const now = Date.parse('2026-12-01T08:29:45Z')
+  assert.equal(getActiveSectionState(ticket).sectionId, 'section-2')
+  assert.equal(getSectionRemainingSeconds(ticket, now), 15)
+  assert.equal(getExamRemainingSeconds(ticket, now), 1215)
+  assert.equal(firstQuestionIndexForSection(ticket, 'section-2'), 1)
+
+  const merged = mergeSectionRuntime(ticket, {
+    activeSectionId: 'section-3',
+    sectionStates: [{ sectionId: 'section-3', status: 'IN_PROGRESS', deadlineUtc: '2026-12-01T08:40:00Z' }],
+  })
+  assert.equal(merged.activeSectionId, 'section-3')
+  assert.equal(merged.sectionStates[0].sectionId, 'section-3')
+  assert.equal(mergeSectionRuntime(merged, { activeSectionId: null }).activeSectionId, null)
+
+  const legacyNow = Date.parse('2026-12-01T08:59:45Z')
+  assert.equal(getSectionRemainingSeconds(legacyTicket, legacyNow), 15)
+})
+
+test('MF-04 v3 exam UI renders locked section steps, two timers, metadata, and manual section action', () => {
+  const ticket = {
+    ...legacyTicket,
+    activeSectionId: 'section-2',
+    examDeadlineUtc: '2026-12-01T09:00:00Z',
+    sections: [
+      { sectionId: 'section-1', orderIndex: 1, title: 'Kiến thức nền', durationMinutes: 20, questionIds: ['q1'] },
+      { sectionId: 'section-2', orderIndex: 2, title: 'Vận dụng', durationMinutes: 25, questionIds: ['q2'] },
+      { sectionId: 'section-3', orderIndex: 3, title: 'Mở rộng', durationMinutes: 15, questionIds: ['q3'] },
+    ],
+    sectionStates: [
+      { sectionId: 'section-1', sectionOrderIndex: 1, status: 'COMPLETED', carryOverSeconds: 0 },
+      { sectionId: 'section-2', sectionOrderIndex: 2, status: 'IN_PROGRESS', carryOverSeconds: 75 },
+      { sectionId: 'section-3', sectionOrderIndex: 3, status: 'NOT_STARTED', carryOverSeconds: 0 },
+    ],
+    questions: [
+      { questionId: 'q1', sectionId: 'section-1' },
+      {
+        questionId: 'q2', orderIndex: 2, title: 'Thiết kế hệ thống', content: 'Trình bày phương án.',
+        bloomLevel: 'Apply', difficulty: 'medium', sectionId: 'section-2',
+        questionTypeName: 'Tình huống', maxPoints: 2.5, inputMode: 'VoiceOnly',
+      },
+      { questionId: 'q3', sectionId: 'section-3' },
+    ],
+  }
+  const html = renderToStaticMarkup(React.createElement(ExamScreen, {
+    ticket,
+    question: ticket.questions[1],
+    questionIndex: 1,
+    completedMainCount: 1,
+    completedMainIds: ['q1'],
+    activeFollowUp: null,
+    generatingFollowUp: false,
+    initialTranscript: '',
+    transcript: '',
+    recording: false,
+    recordingElapsedSeconds: 0,
+    transcribing: false,
+    busy: false,
+    blurCount: 0,
+    remainingSeconds: 1800,
+    examRemainingSeconds: 1800,
+    sectionRemainingSeconds: 600,
+    transcriptReviewPending: false,
+    transcriptBufferRemaining: 0,
+    onToggleRecording() {},
+    onTranscript() {},
+    onRestoreOriginalTranscript() {},
+    async onComplete() {},
+    async onSubmit() {},
+    async onAdvanceSection() {},
+  }))
+
+  assert.match(html, /Tổng đề · 30:00/)
+  assert.match(html, /Phần 2 · 10:00 \(\+01:15 dư\)/)
+  assert.match(html, /Kiến thức nền/)
+  assert.match(html, /Đã hoàn thành/)
+  assert.match(html, /Vận dụng/)
+  assert.match(html, /Đang làm/)
+  assert.match(html, /Mở rộng/)
+  assert.match(html, /Chưa mở/)
+  assert.match(html, /Tình huống/)
+  assert.match(html, /Trọng số 2,5 điểm/)
+  assert.match(html, /Hoàn thành và sang phần tiếp/)
+  assert.doesNotMatch(html, /0\/2,5 điểm/)
+})
+
+test('MF-04 v3 unanswered manual transition requires explicit modal confirmation before API call', () => {
+  assert.equal(requiresSectionAdvanceConfirmation(0), false)
+  assert.equal(requiresSectionAdvanceConfirmation(1), true)
+  assert.equal(requiresSectionAdvanceConfirmation(4), true)
+
+  const source = readSource('src/screens/ExamScreen.tsx')
+  assert.match(source, /requiresSectionAdvanceConfirmation\(unansweredInSection\)/)
+  assert.match(source, /setShowAdvanceConfirm\(true\)[\s\S]*return[\s\S]*onAdvanceSection\(false\)/)
+  assert.match(source, /Vẫn còn \{unansweredInSection\} câu chưa trả lời/)
+  assert.match(source, /onAdvanceSection\?\.\(true\)/)
+})
+
+test('MF-04 v3 section timeout starts sealing inside the backend five-second grace and prevents duplicate transitions', () => {
+  const source = readSource('src/App.tsx')
+  const timeoutEffectStart = source.indexOf("sectionTimeoutTriggeredRef.current !== activeSection.sectionId")
+  const timeoutEffectEnd = source.indexOf('async function uploadAndSubmitTurn', timeoutEffectStart)
+  const timeoutEffect = source.slice(timeoutEffectStart, timeoutEffectEnd)
+  assert.ok(timeoutEffectStart >= 0)
+  assert.match(timeoutEffect, /sectionTransitionInFlightRef\.current/)
+  assert.match(timeoutEffect, /completeActiveSectionRef\.current\('SECTION_TIMEOUT', true\)/)
+  assert.match(timeoutEffect, /}, 250\)/)
+  assert.ok(250 < 5_000, 'timeout polling must start the seal operation inside the 5-second backend grace')
+
+  const transitionStart = source.indexOf('async function completeActiveSection(')
+  const transitionEnd = source.indexOf('async function submitExam(', transitionStart)
+  const transitionSource = source.slice(transitionStart, transitionEnd)
+  assert.ok(transitionSource.indexOf('await completeQuestion(true)') < transitionSource.indexOf('apiClient.completeSection('))
+  assert.match(transitionSource, /reason,[\s\S]*confirmUnanswered/)
+})
+
+test('MF-04 v3 follow-up cutoff skips generation below 15 seconds and allows the exact boundary', () => {
+  const ticket = {
+    ...legacyTicket,
+    activeSectionId: 'section-1',
+    sections: [{ sectionId: 'section-1' }],
+    sectionStates: [{
+      sectionId: 'section-1', status: 'IN_PROGRESS', deadlineUtc: '2026-12-01T08:30:00Z',
+    }],
+  }
+  assert.equal(canRequestFollowUpForActiveSection(ticket, Date.parse('2026-12-01T08:29:45Z')), true)
+  assert.equal(canRequestFollowUpForActiveSection(ticket, Date.parse('2026-12-01T08:29:46Z')), false)
+  assert.equal(canRequestFollowUpForActiveSection(legacyTicket, Date.parse('2026-12-01T08:59:59Z')), true)
+  assert.match(readSource('src/App.tsx'), /canRequestFollowUpForActiveSection\(ticket, serverNow\(\)\)/)
+})
+
+test('MF-04 v3 recovery keeps SECTION_LOCKED local to its draft and honors backend fast-forward or auto-submit', () => {
+  const turnSyncSource = readSource('src/services/turn-sync.ts')
+  assert.match(
+    turnSyncSource,
+    /if \(isSectionLockedError\(turnError\)\) \{[\s\S]*deleteTurnDraft\(metadata\.draftKey\)[\s\S]*onSectionLocked[\s\S]*continue/,
+  )
+
+  const fastForwarded = mergeSectionRuntime({
+    ...legacyTicket,
+    activeSectionId: 'section-1',
+    sections: [{ sectionId: 'section-1' }, { sectionId: 'section-2' }],
+    sectionStates: [{ sectionId: 'section-1', status: 'IN_PROGRESS' }],
+  }, {
+    activeSectionId: 'section-2',
+    sectionStates: [
+      { sectionId: 'section-1', status: 'TIMED_OUT' },
+      { sectionId: 'section-2', status: 'IN_PROGRESS' },
+    ],
+  })
+  assert.equal(fastForwarded.activeSectionId, 'section-2')
+  assert.equal(fastForwarded.sectionStates[0].status, 'TIMED_OUT')
+  assert.equal(getActiveSectionState(fastForwarded).sectionId, 'section-2')
+
+  const appSource = readSource('src/App.tsx')
+  assert.match(appSource, /if \(checkedIn\.autoSubmittedOnTimeout\) \{[\s\S]*transitionToSubmitted\(updatedTicket\.id\)/)
+  assert.match(appSource, /mergeSectionRuntime\(currentTicket, state\)/)
+})

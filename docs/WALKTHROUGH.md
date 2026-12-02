@@ -23,7 +23,7 @@ flowchart LR
 | Electron Shell | `electron/main.ts`, `electron/preload.ts`, `electron/config.ts`, `electron/device.ts`, `electron/security.ts`, `electron/windows-agent.ts` |
 | Native Windows Agent | `native/Oes.WindowsAgent/Oes.WindowsAgent.csproj`, `Program.cs`, `Models/AgentProbeResult.cs`, `Services/EnvironmentProbeService.cs` |
 | Renderer Core | `src/main.tsx`, `src/App.tsx`, `src/vite-env.d.ts`, `src/styles/app.css` |
-| Domain & Services | `src/types/mf04.types.ts`, `src/services/api.ts`, `src/services/offline-draft.ts` |
+| Domain & Services | `src/types/{auth,official-exam,anti-cheat,speech,offline-draft,kiosk,api}.types.ts`, `src/services/api.ts`, `src/services/offline-draft.ts` |
 | Utils & Hooks | `src/utils/formatters.ts`, `src/utils/crypto.ts`, `src/hooks/useKioskRuntime.ts` |
 | Screens | `src/screens/{Welcome,SignIn,WaitingTicket,PreCheck,Lobby,Exam,Submitted,Blocked}Screen.tsx` |
 | Build & Scripts | `vite.config.ts`, `vite.electron.config.ts`, `tsconfig.json`, `tsconfig.app.json`, `tsconfig.node.json`, `scripts/verify-kiosk.mjs`, `scripts/build-windows-agent.ps1` |

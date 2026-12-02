@@ -1,13 +1,15 @@
 import { useEffect, useRef } from 'react'
-import type { AntiCheatSeverity } from '../types/mf04.types'
+import type { AntiCheatSeverity } from '../types/anti-cheat.types'
 
 interface UseAntiCheatMonitorOptions {
   active: boolean
+  reportSecurityEvents?: boolean
   altTabTestMode: boolean
   platform?: string
   onWindowBlur: (eventType: string) => Promise<void>
   onSecurityEvent: (eventType: string, details: string, severity?: AntiCheatSeverity) => Promise<void>
   onAgentDisconnect?: (message: string) => void
+  onSecuritySnapshot?: (snapshot: KioskSecuritySnapshot | null) => void
   agentPollIntervalMs?: number
 }
 
@@ -15,15 +17,17 @@ const SECURITY_EVENT_DEBOUNCE_MS = 800
 
 export function useAntiCheatMonitor({
   active,
+  reportSecurityEvents = true,
   altTabTestMode,
   platform = 'renderer',
   onWindowBlur,
   onSecurityEvent,
   onAgentDisconnect,
-  agentPollIntervalMs = 60_000,
+  onSecuritySnapshot,
+  agentPollIntervalMs = 10_000,
 }: UseAntiCheatMonitorOptions): void {
-  const callbacksRef = useRef({ onWindowBlur, onSecurityEvent, onAgentDisconnect })
-  callbacksRef.current = { onWindowBlur, onSecurityEvent, onAgentDisconnect }
+  const callbacksRef = useRef({ onWindowBlur, onSecurityEvent, onAgentDisconnect, onSecuritySnapshot })
+  callbacksRef.current = { onWindowBlur, onSecurityEvent, onAgentDisconnect, onSecuritySnapshot }
   const reportedSignaturesRef = useRef<Set<string>>(new Set())
   const lastSecurityEventAtByTypeRef = useRef<Map<string, number>>(new Map())
 
@@ -48,7 +52,9 @@ export function useAntiCheatMonitor({
       const lastAt = lastSecurityEventAtByTypeRef.current.get(debounceKey) ?? 0
       if (now - lastAt < SECURITY_EVENT_DEBOUNCE_MS) return
       lastSecurityEventAtByTypeRef.current.set(debounceKey, now)
-      void callbacksRef.current.onSecurityEvent(eventType, details, severity)
+      if (reportSecurityEvents) {
+        void callbacksRef.current.onSecurityEvent(eventType, details, severity)
+      }
     }
 
     const onVisibilityChange = () => {
@@ -168,6 +174,7 @@ export function useAntiCheatMonitor({
       try {
         const snapshot = await window.kioskApi?.getSecuritySnapshot().catch(() => null)
         if (cancelled) return
+        callbacksRef.current.onSecuritySnapshot?.(snapshot ?? null)
 
         const activeSignatures = new Set<string>()
         const reportOnce = (
@@ -178,8 +185,11 @@ export function useAntiCheatMonitor({
         ): boolean => {
           activeSignatures.add(signature)
           if (reportedSignaturesRef.current.has(signature)) return false
-          void callbacksRef.current.onSecurityEvent(eventType, details, severity)
-          return true
+          if (reportSecurityEvents) {
+            void callbacksRef.current.onSecurityEvent(eventType, details, severity)
+            return true
+          }
+          return false
         }
 
         if (!snapshot) {
@@ -262,5 +272,5 @@ export function useAntiCheatMonitor({
       unsubscribeMain?.()
       window.clearInterval(pollTimer)
     }
-  }, [active, agentPollIntervalMs, altTabTestMode, platform])
+  }, [active, agentPollIntervalMs, altTabTestMode, platform, reportSecurityEvents])
 }

@@ -7,6 +7,7 @@ import {
   KIOSK_VERSION_REGEX,
   classifyByodConflict,
   describeByodConflict,
+  isKioskUpgradeRequiredError,
   isTicketLockedError,
   isTicketNotInProgressError,
   isValidKioskDeviceId,
@@ -20,6 +21,50 @@ function jsonResponse(body, status = 200) {
     headers: { 'content-type': 'application/json' },
   })
 }
+
+test('ApiClient emergency exit is device/session bound and recognizes forced-upgrade responses', async () => {
+  const originalFetch = globalThis.fetch
+  let recordedCall
+
+  globalThis.fetch = async (url, init = {}) => {
+    recordedCall = { url: String(url), init }
+    return jsonResponse({
+      ticketId: 'ticket-1',
+      exitAuthorized: true,
+      consumedAtUtc: '2026-12-02T03:30:00Z',
+    })
+  }
+
+  try {
+    const client = new ApiClient({
+      baseUrl: 'http://127.0.0.1:5000/api/v1',
+      deviceId: 'oes-win-1234567890abcdef',
+      kioskVersion: 'desktop-kiosk-0.1.1',
+    })
+    client.setSession({ accessToken: 'access-1', refreshToken: 'refresh-1' })
+    client.setKioskSessionToken('session-1')
+
+    const response = await client.consumeEmergencyExitChallenge('ticket-1', '  one-time-code  ')
+
+    assert.equal(response.exitAuthorized, true)
+    assert.equal(recordedCall.url, 'http://127.0.0.1:5000/api/v1/official-exams/tickets/ticket-1/emergency-exit/consume')
+    assert.equal(recordedCall.init.method, 'POST')
+    assert.equal(recordedCall.init.headers.Authorization, 'Bearer access-1')
+    assert.equal(recordedCall.init.headers['X-Device-Id'], 'oes-win-1234567890abcdef')
+    assert.equal(recordedCall.init.headers['X-Kiosk-Version'], 'desktop-kiosk-0.1.1')
+    assert.equal(recordedCall.init.headers['X-Kiosk-Session-Token'], 'session-1')
+    assert.deepEqual(JSON.parse(recordedCall.init.body), { challenge: 'one-time-code' })
+
+    assert.equal(isKioskUpgradeRequiredError(new ApiProblemError({
+      status: 426,
+      errorCode: 'KIOSK_UPGRADE_REQUIRED',
+      detail: 'Upgrade required',
+    }, 426)), true)
+    assert.equal(isKioskUpgradeRequiredError(new ApiProblemError({ status: 409, detail: 'Conflict' }, 409)), false)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
 
 test('ApiClient uses /auth/kiosk/* endpoints, attaches BYOD headers on auth/exam calls, and sends finalizePerTurn: true', async () => {
   const recordedCalls = []

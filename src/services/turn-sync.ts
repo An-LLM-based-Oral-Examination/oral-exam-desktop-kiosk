@@ -2,6 +2,7 @@ import {
   ApiClient,
   ApiProblemError,
   classifyByodConflict,
+  isSectionLockedError,
   isTicketLockedError,
 } from './api'
 import {
@@ -13,16 +14,21 @@ import {
   saveTurnDraft,
 } from './offline-draft'
 import type {
+  ExamAntiCheatLogResponse,
+} from '../types/anti-cheat.types'
+import type {
   AudioUploadAuthorization,
   ByodConflictCode,
-  ExamAntiCheatLogResponse,
   StudentWorkstationTicket,
   SubmitQuestionAnswerResponse,
+} from '../types/official-exam.types'
+import type {
   TurnDraft,
   TurnDraftMetadata,
   TurnDraftStage,
-} from '../types/mf04.types'
+} from '../types/offline-draft.types'
 import { retryOnce, sha256HexAndBase64 } from '../utils/crypto'
+import { resolveQuestionPolicy } from '../utils/question-policy'
 
 export interface ExecuteTurnUploadAndSubmitParams {
   apiClient: Pick<
@@ -69,6 +75,7 @@ export interface FlushPendingTurnDraftsParams {
   onDraftsCountChange?: (count: number) => void
   onByodConflict?: (code: ByodConflictCode, error: unknown) => void
   onTicketLocked?: (error: unknown) => void
+  onSectionLocked?: (sectionId: string | null, error: unknown) => void | Promise<void>
 }
 
 export interface FlushPendingAntiCheatLogsParams {
@@ -173,6 +180,7 @@ export async function executeTurnUploadAndSubmit({
   resume,
 }: ExecuteTurnUploadAndSubmitParams): Promise<SubmitQuestionAnswerResponse> {
   const draftKey = buildTurnDraftKey(ticket.id, questionId, followUpIndex)
+  const question = ticket.questions.find((candidate) => candidate.questionId === questionId)
   const createdAt = resume?.createdAt ?? new Date(nowMs).toISOString()
   const effectiveTimestampsWhisper = timestampsWhisper ?? resume?.timestampsWhisper ?? null
 
@@ -197,6 +205,8 @@ export async function executeTurnUploadAndSubmit({
         shiftId: ticket.shiftId,
         studentId: ticket.studentId,
         questionId,
+        sectionId: question?.sectionId ?? null,
+        structureSlotId: question?.structureSlotId ?? null,
         followUpIndex,
         parentSubmissionId,
         followUpPrompt,
@@ -298,6 +308,7 @@ export async function flushPendingTurnDraftsQueue({
   onDraftsCountChange,
   onByodConflict,
   onTicketLocked,
+  onSectionLocked,
 }: FlushPendingTurnDraftsParams): Promise<void> {
   const drafts: TurnDraft[] = await loadTicketTurnDrafts(ticket.id)
   onDraftsCountChange?.(drafts.length)
@@ -337,6 +348,13 @@ export async function flushPendingTurnDraftsQueue({
         },
       })
     } catch (turnError) {
+      if (isSectionLockedError(turnError)) {
+        await deleteTurnDraft(metadata.draftKey)
+        await onSectionLocked?.(metadata.sectionId ?? null, turnError)
+        const remainingAfterLockedSection = await loadTicketTurnDrafts(ticket.id)
+        onDraftsCountChange?.(remainingAfterLockedSection.length)
+        continue
+      }
       if (isTicketLockedError(turnError)) {
         onTicketLocked?.(turnError)
       }
@@ -349,9 +367,11 @@ export async function flushPendingTurnDraftsQueue({
         candidate.metadata.followUpIndex === metadata.followUpIndex + 1,
     )
 
+    const question = ticket.questions.find((candidate) => candidate.questionId === metadata.questionId)
+    const questionPolicy = question ? resolveQuestionPolicy(question, ticket) : null
     if (
       requestFollowUp &&
-      ticket.hasFollowUp &&
+      questionPolicy?.hasFollowUp === true &&
       answerResult.canRequestFollowUp &&
       !hasSubsequentFollowUpDraft
     ) {

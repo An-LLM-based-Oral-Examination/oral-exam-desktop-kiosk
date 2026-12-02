@@ -203,7 +203,8 @@ test('M4: saveTurnDraft happens before STT and VoiceOnly skips STT in App.tsx', 
   assert.ok(stopIdx > 0)
   assert.ok(saveDraftIdx > stopIdx, 'saveTurnDraft must run after stopQuestionRecording')
   assert.ok(transcribeIdx > saveDraftIdx, 'saveTurnDraft must run BEFORE apiClient.transcribe')
-  assert.match(appSource, /const isVoiceOnly = ticket\.examInputMode === 'VoiceOnly'/)
+  assert.match(appSource, /const questionPolicy = resolveQuestionPolicy\(question, ticket\)/)
+  assert.match(appSource, /const isVoiceOnly = questionPolicy\.inputMode === 'VoiceOnly'/)
   assert.match(appSource, /if\s*\(!isVoiceOnly\)\s*\{[\s\S]*apiClient\.transcribe/)
 })
 
@@ -424,10 +425,89 @@ test('M4: executeTurnUploadAndSubmit sends pre-auth sha256Base64, resumes stages
   }
 })
 
+test('MF-04 v3: SECTION_LOCKED drops the expired draft and continues flushing valid sections', async () => {
+  const originalIndexedDb = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  try {
+    const ticket = makeTicket({
+      questions: [
+        { questionId: 'q-expired', orderIndex: 1, title: 'Q1', content: 'Expired', sectionId: 'section-1' },
+        { questionId: 'q-valid', orderIndex: 2, title: 'Q2', content: 'Valid', sectionId: 'section-2' },
+      ],
+    })
+    const audio = new Blob(['audio'], { type: 'audio/webm' })
+    const digest = await sha256HexAndBase64(audio)
+    const saveUploadedDraft = (questionId, sectionId) => saveTurnDraft({
+      metadata: {
+        draftKey: buildTurnDraftKey(ticket.id, questionId, 0),
+        ticketId: ticket.id,
+        shiftId: ticket.shiftId,
+        studentId: ticket.studentId,
+        questionId,
+        sectionId,
+        structureSlotId: `slot-${questionId}`,
+        followUpIndex: 0,
+        parentSubmissionId: null,
+        followUpPrompt: null,
+        initialVoiceTranscript: 'answer',
+        transcriptWhisper: 'answer',
+        timestampsWhisper: null,
+        timeSpentSeconds: 5,
+        isManuallyEdited: false,
+        objectKey: `official/${questionId}.webm`,
+        sha256: digest.hex,
+        sha256Base64: digest.base64,
+        uploadAuthorization: null,
+        stage: 'AUDIO_UPLOADED',
+        createdAt: '2026-12-01T08:00:00Z',
+        updatedAt: '2026-12-01T08:00:00Z',
+      },
+      audio,
+    })
+    await saveUploadedDraft('q-expired', 'section-1')
+    await saveUploadedDraft('q-valid', 'section-2')
+
+    const submitted = []
+    const lockedSections = []
+    const mockApi = {
+      async createQuestionAudioUploadAuthorization() { throw new Error('not expected') },
+      async uploadAudio() { throw new Error('not expected') },
+      async submitQuestionAnswer(_ticketId, questionId, request) {
+        if (questionId === 'q-expired') {
+          throw new ApiProblemError({ detail: 'SECTION_LOCKED' }, 409)
+        }
+        submitted.push(questionId)
+        return {
+          submissionId: 'sub-valid', ticketId: ticket.id, questionId,
+          followUpIndex: 0, audioObjectKey: request.audioObjectKey,
+          audioHashSha256: request.audioHashSha256, status: 'RECORDED',
+          canRequestFollowUp: false,
+        }
+      },
+      async requestNextFollowUp() { throw new Error('not expected') },
+    }
+
+    await flushPendingTurnDraftsQueue({
+      apiClient: mockApi,
+      ticket,
+      requestFollowUp: false,
+      onSectionLocked: (sectionId) => lockedSections.push(sectionId),
+    })
+
+    assert.deepEqual(lockedSections, ['section-1'])
+    assert.deepEqual(submitted, ['q-valid'])
+    assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 0)
+  } finally {
+    globalThis.indexedDB = originalIndexedDb
+  }
+})
+
 test('M4: submitExam uses single completeQuestion flow, resets autoSubmitTriggeredRef on error, and heartbeat auto-submits at time-up', () => {
   const appSource = read('src/App.tsx')
-
-  const completeCallsInSubmit = appSource.match(/await completeQuestion\(true\)/g) ?? []
+  const submitStart = appSource.indexOf('async function submitExam(')
+  const submitEnd = appSource.indexOf('async function handleReturnToSignInFromBlocked', submitStart)
+  const submitSource = appSource.slice(submitStart, submitEnd)
+  const completeCallsInSubmit = submitSource.match(/await completeQuestion\(true\)/g) ?? []
   assert.equal(completeCallsInSubmit.length, 1, 'submitExam must invoke completeQuestion(true) only once')
 
   assert.match(appSource, /if\s*\(allowIncomplete\)\s*\{\s*autoSubmitTriggeredRef\.current\s*=\s*false/)
@@ -622,7 +702,7 @@ test('M4: PreCheckScreen is fail-closed on Windows when windowsAgent is null, an
   const missingAgentHtml = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: true,
-      micTestSeconds: 30,
+      micTestSeconds: 10,
       micLevel: 72,
       displayCount: 1,
       isKioskMode: true,
@@ -641,14 +721,14 @@ test('M4: PreCheckScreen is fail-closed on Windows when windowsAgent is null, an
       onCheckIn: async () => {},
     }),
   )
-  assert.match(missingAgentHtml, /Oes\.WindowsAgent/)
-  assert.match(missingAgentHtml, /Mất kết nối Oes\.WindowsAgent/)
+  assert.match(missingAgentHtml, /Môi trường thi chưa đạt yêu cầu/)
+  assert.match(missingAgentHtml, /Giám thị đã nhận cảnh báo/)
   assert.match(missingAgentHtml, /disabled=""[^>]*>Điểm danh và vào phòng chờ/)
 
   const cleanAgentHtml = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: true,
-      micTestSeconds: 30,
+      micTestSeconds: 10,
       micLevel: 72,
       displayCount: 1,
       isKioskMode: true,
@@ -676,8 +756,39 @@ test('M4: PreCheckScreen is fail-closed on Windows when windowsAgent is null, an
       onCheckIn: async () => {},
     }),
   )
-  assert.match(cleanAgentHtml, /Môi trường Windows sạch/)
+  assert.match(cleanAgentHtml, /Môi trường thi sẵn sàng/)
+  assert.match(cleanAgentHtml, /tự động kiểm tra mỗi 10 giây/)
   assert.doesNotMatch(cleanAgentHtml, /disabled=""[^>]*>Điểm danh và vào phòng chờ/)
+})
+
+test('M4: PreCheckScreen exposes the selected microphone used by pre-check and exam recording', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(PreCheckScreen, {
+      microphoneReady: false,
+      audioDevices: [
+        { deviceId: 'mic-built-in', label: 'Microphone tích hợp' },
+        { deviceId: 'mic-usb', label: 'Tai nghe USB' },
+      ],
+      selectedAudioDeviceId: 'mic-usb',
+      micTestSeconds: 0,
+      micLevel: 0,
+      displayCount: 1,
+      isKioskMode: false,
+      altTabTestMode: false,
+      platform: 'win32',
+      securitySnapshot: null,
+      scanningEnvironment: false,
+      busy: false,
+      onTest: async () => {},
+      onSelectAudioDevice: () => {},
+      onRescanEnvironment: async () => {},
+      onCheckIn: async () => {},
+    }),
+  )
+
+  assert.match(html, /id="audio-device"/)
+  assert.match(html, /aria-selected="true"[^>]*>Tai nghe USB/)
+  assert.match(html, /Microphone đã chọn sẽ được dùng cho bước kiểm tra và mọi lượt ghi âm/)
 })
 
 test('M4: ExamScreen resolves relative imageUrl against apiOrigin and CSP img-src allows local API', () => {
@@ -1698,7 +1809,7 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
 
     // 2) Pre-check: run 30s mic test (fast-forwarded via rAF) and check in
     await act(async () => {
-      clickEl(findButton(container, 'Bắt đầu kiểm tra'))
+      clickEl(findButton(container, 'Kiểm tra micro (10s)'))
       await new Promise((r) => setTimeout(r, 20))
     })
     await act(async () => {
@@ -1716,6 +1827,7 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
     await act(async () => {
       clickEl(findButton(container, 'Ghi âm'))
     })
+    await new Promise((resolve) => setTimeout(resolve, 1_550))
     await act(async () => {
       clickEl(findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Dừng ghi âm')[0])
       await sttStarted
@@ -1971,7 +2083,7 @@ test('M4: PreCheckScreen relaxes windowsAgent requirement only in non-strict mod
       onReturnToSignIn: () => {},
     }),
   )
-  assert.match(testingMicHtml, /disabled=""[^>]*>Đang đo \(12\/30s\)…/)
+  assert.match(testingMicHtml, /disabled=""[^>]*>Đang đo \(12\/10s\)…/)
   assert.doesNotMatch(testingMicHtml, /disabled=""[^>]*>Quay về đăng nhập/)
 
   // LobbyScreen with isExamPublished: false must wait even if questions exist and shiftStatus is in_progress
@@ -2696,7 +2808,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
       await new Promise((r) => setTimeout(r, 20))
     })
     await act(async () => {
-      clickEl(findButton(container, 'Bắt đầu kiểm tra'))
+      clickEl(findButton(container, 'Kiểm tra micro (10s)'))
       await new Promise((r) => setTimeout(r, 20))
     })
     await act(async () => {
@@ -2725,7 +2837,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     // Reconnect mic: clicking "Ghi âm" again re-acquires fresh MediaStream and records without crashing
     await act(async () => {
       clickEl(findButton(container, 'Ghi âm'))
-      await new Promise((r) => setTimeout(r, 15))
+      await new Promise((r) => setTimeout(r, 1_550))
     })
     assert.equal(getUserMediaCount, countBeforeDisconnect + 1)
 
@@ -2768,6 +2880,10 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     submitReturnsLocked409 = true
     await act(async () => {
       clickEl(findButton(container, 'Nộp bài và khóa kiosk'))
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    await act(async () => {
+      clickEl(findButton(container, 'Xác nhận nộp bài'))
       await new Promise((r) => setTimeout(r, 20))
     })
     assert.match(container.textContent, /Phiên thi đã tạm dừng/)
@@ -3348,7 +3464,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
         await new Promise((r) => setTimeout(r, 20))
       })
       await act(async () => {
-        clickEl(findButton(container, 'Bắt đầu kiểm tra'))
+        clickEl(findButton(container, 'Kiểm tra micro (10s)'))
         await new Promise((r) => setTimeout(r, 20))
       })
       await act(async () => {
@@ -3363,7 +3479,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
       if (scenario === 'answer-409-submitted') {
         await act(async () => {
           clickEl(findButton(container, 'Ghi âm'))
-          await new Promise((r) => setTimeout(r, 10))
+          await new Promise((r) => setTimeout(r, 1_550))
         })
         await act(async () => {
           clickEl(findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Dừng ghi âm')[0])
@@ -3377,7 +3493,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
       } else if (scenario === 'submit-409-submitted') {
         await act(async () => {
           clickEl(findButton(container, 'Ghi âm'))
-          await new Promise((r) => setTimeout(r, 10))
+          await new Promise((r) => setTimeout(r, 1_550))
         })
         await act(async () => {
           clickEl(findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Dừng ghi âm')[0])
@@ -3388,6 +3504,10 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
         })
         await act(async () => {
           clickEl(findButton(container, 'Nộp bài và khóa kiosk'))
+          await new Promise((r) => setTimeout(r, 10))
+        })
+        await act(async () => {
+          clickEl(findButton(container, 'Xác nhận nộp bài'))
           for (let i = 0; i < 40; i += 1) {
             await new Promise((r) => setTimeout(r, 25))
             if (container.textContent.includes('Bài làm đã được lưu an toàn')) break
@@ -4280,7 +4400,7 @@ test('M4 Anti-Cheat Audit Runtime: App shows amber warnings for contextmenu/blur
         await new Promise((r) => setTimeout(r, 30))
       })
       await act(async () => {
-        clickEl(findButton(container, 'Bắt đầu kiểm tra'))
+        clickEl(findButton(container, 'Kiểm tra micro (10s)'))
         await new Promise((r) => setTimeout(r, 25))
       })
       if (mode === 'precheck-cancel-mic') {
@@ -4365,7 +4485,7 @@ test('M4 Anti-Cheat Audit Runtime: App shows amber warnings for contextmenu/blur
         (n) => n.tagName === 'DIV' && n.className.includes('banner-warning'),
       )
       assert.equal(warnBannersAfterRightClick.length, 1)
-      assert.match(warnBannersAfterRightClick[0].textContent, /Cảnh báo quy chế phòng thi/)
+      assert.match(warnBannersAfterRightClick[0].textContent, /Giám thị đã nhận được cảnh báo/)
       assert.match(container.textContent, /Mất tiêu điểm: 0\/3/)
 
       // 2. Blur #1, #2, #3 render accurate amber warnings with remaining strikes
