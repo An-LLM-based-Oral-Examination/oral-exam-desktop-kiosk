@@ -26,11 +26,13 @@ test('DK-09 sign-in hides API/device diagnostics, keeps version, and enters full
     deviceId: 'device-1234567890-abcdef', apiHealth: 'online',
     onUsername() {}, onPassword() {}, onNewPassword() {},
     async onLogin() {}, async onChangePassword() {}, onCancelChangePassword() {},
+    async onTestSpeaker() {},
   }))
   assert.doesNotMatch(html, /API sẵn sàng/)
   assert.doesNotMatch(html, /Thiết bị device-…abcdef/)
   assert.doesNotMatch(html, /API mất kết nối/)
   assert.match(html, /Phiên bản 0.1.1/)
+  assert.match(html, /Kiểm tra âm thanh \(5s\)/)
 
   const mainSource = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8')
   const preloadSource = readFileSync(new URL('../electron/preload.ts', import.meta.url), 'utf8')
@@ -46,6 +48,12 @@ test('DK-09 sign-in hides API/device diagnostics, keeps version, and enters full
   assert.match(preloadSource, /enterSignInMode:.*enter-sign-in-mode/)
   assert.match(appSource, /await window\.kioskApi\?\.enterAuthenticatedMode\?\.\(\)/)
   assert.match(appSource, /screen === 'sign-in'[\s\S]*enterSignInMode/)
+  assert.ok(
+    appSource.indexOf('await continueAfterAuthentication()') <
+      appSource.indexOf('await window.kioskApi?.enterAuthenticatedMode?.()'),
+    'window must enter fullscreen only after the ticket is loaded successfully',
+  )
+  assert.match(appSource, /catch \(loginError\)[\s\S]*enterSignInMode/)
 
   const examSource = readFileSync(new URL('../src/screens/ExamScreen.tsx', import.meta.url), 'utf8')
   assert.match(examSource, /Nộp bài và khóa phiên thi\?/)

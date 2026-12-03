@@ -26,6 +26,7 @@ import {
 
 const electronDirectory = __dirname
 const MAX_R2_UPLOAD_BYTES = 26 * 1024 * 1024
+const MAX_R2_DOWNLOAD_BYTES = 26 * 1024 * 1024
 const ALLOWED_UPLOAD_HEADER_NAMES = new Set(['content-type', 'if-none-match'])
 let mainWindow: BrowserWindow | null = null
 let authenticatedWindowMode = false
@@ -59,6 +60,10 @@ type R2UploadPayload = {
   uploadUrl?: unknown
   headers?: unknown
   data?: unknown
+}
+
+type R2DownloadPayload = {
+  downloadUrl?: unknown
 }
 
 function hasHeaderIgnoreCase(
@@ -341,6 +346,57 @@ function configureIpc(): void {
             ? uploadError.message
             : 'R2 upload request failed in main process.',
       }
+    }
+  })
+
+  ipcMain.handle('download-media-from-r2', async (event, payload: R2DownloadPayload) => {
+    const reject = (status: number, statusText: string, errorMessage: string) => ({
+      ok: false, status, statusText, contentType: '', data: new ArrayBuffer(0), errorMessage,
+    })
+    if (!isTrustedSender(event.sender)) return reject(403, 'Forbidden', 'Untrusted renderer sender.')
+    if (typeof payload?.downloadUrl !== 'string' || !payload.downloadUrl.trim()) {
+      return reject(400, 'Bad Request', 'Missing presigned R2 download URL.')
+    }
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(payload.downloadUrl)
+    } catch {
+      return reject(400, 'Bad Request', 'Invalid presigned R2 download URL.')
+    }
+    if (parsedUrl.username || parsedUrl.password) {
+      return reject(400, 'Bad Request', 'Presigned R2 download URL must not contain embedded credentials.')
+    }
+    const allowedProtocol = app.isPackaged
+      ? parsedUrl.protocol === 'https:'
+      : parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:'
+    if (!allowedProtocol) return reject(400, 'Bad Request', 'Unsupported protocol for R2 download URL.')
+    if (app.isPackaged && parsedUrl.port !== '' && parsedUrl.port !== '443') {
+      return reject(403, 'Forbidden', 'Packaged Kiosk only allows HTTPS port 443 for R2 download URL.')
+    }
+    if (!isAllowedR2UploadHostname(parsedUrl.hostname, app.isPackaged)) {
+      return reject(403, 'Forbidden', 'Disallowed hostname for R2 download URL.')
+    }
+    try {
+      const response = await net.fetch(parsedUrl.toString(), {
+        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(60_000),
+      })
+      if (!response.ok) return reject(response.status, response.statusText, 'R2 media download was rejected.')
+      const declaredLength = Number(response.headers.get('content-length') ?? '0')
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_R2_DOWNLOAD_BYTES) {
+        return reject(413, 'Payload Too Large', 'R2 media exceeds 26 MiB limit.')
+      }
+      const data = await response.arrayBuffer()
+      if (data.byteLength === 0) return reject(422, 'Unprocessable Content', 'R2 media is empty.')
+      if (data.byteLength > MAX_R2_DOWNLOAD_BYTES) {
+        return reject(413, 'Payload Too Large', 'R2 media exceeds 26 MiB limit.')
+      }
+      return {
+        ok: true, status: response.status, statusText: response.statusText,
+        contentType: response.headers.get('content-type') ?? 'application/octet-stream', data,
+      }
+    } catch (downloadError) {
+      localLogger?.error('r2-download-network-error', { error: downloadError })
+      return reject(0, 'Network Error', downloadError instanceof Error ? downloadError.message : 'R2 media download failed.')
     }
   })
 }

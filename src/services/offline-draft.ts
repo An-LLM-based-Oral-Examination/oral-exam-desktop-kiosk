@@ -3,14 +3,18 @@ import type {
   TurnDraft,
   TurnDraftMetadata,
   TurnDraftStage,
+  LocalWritingDraft,
+  LocalMediaCacheEntry,
 } from '../types/offline-draft.types'
 import type { AntiCheatLogRequest } from '../types/anti-cheat.types'
 
 const databaseName = 'oral-exam-desktop-kiosk'
-const databaseVersion = 3
+const databaseVersion = 4
 const turnDraftStoreName = 'encrypted-turn-drafts'
 const legacyDraftStoreName = 'encrypted-drafts'
 const antiCheatQueueStoreName = 'pending-anti-cheat-logs'
+const writingDraftStoreName = 'encrypted-writing-drafts'
+const mediaCacheStoreName = 'encrypted-media-cache'
 const keyStoreName = 'encryption-keys'
 const keyId = 'kiosk-journal-key'
 let pendingEncryptionKeyPromise: Promise<CryptoKey> | null = null
@@ -29,8 +33,39 @@ interface TurnDraftPayload {
   metadata: TurnDraftMetadata
 }
 
-export function buildTurnDraftKey(ticketId: string, questionId: string, followUpIndex: number): string {
-  return `${ticketId}:${questionId}:${followUpIndex}`
+interface EncryptedPayloadRecord {
+  id: string
+  ticketId: string
+  iv: ArrayBuffer
+  ciphertext: ArrayBuffer
+  updatedAt: number
+}
+
+interface EncryptedMediaRecord {
+  id: string
+  ticketId: string
+  metadataIv: ArrayBuffer
+  metadataCiphertext: ArrayBuffer
+  dataIv: ArrayBuffer
+  dataCiphertext: ArrayBuffer
+  updatedAt: number
+}
+
+export function buildTurnDraftKey(
+  ticketId: string,
+  questionId: string,
+  followUpIndex: number,
+  questionItemId: string | null = null,
+): string {
+  return `${ticketId}:${questionId}:${questionItemId ?? 'root'}:${followUpIndex}`
+}
+
+export function buildWritingDraftKey(ticketId: string, questionId: string, questionItemId: string | null = null): string {
+  return `${ticketId}:${questionId}:${questionItemId ?? 'root'}`
+}
+
+export function buildMediaCacheKey(ticketId: string, objectKey: string): string {
+  return `${ticketId}:${objectKey}`
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -54,6 +89,14 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!database.objectStoreNames.contains(antiCheatQueueStoreName)) {
         const antiCheatStore = database.createObjectStore(antiCheatQueueStoreName, { keyPath: 'clientEventId' })
         antiCheatStore.createIndex('byTicketId', 'ticketId', { unique: false })
+      }
+      if (!database.objectStoreNames.contains(writingDraftStoreName)) {
+        const writingStore = database.createObjectStore(writingDraftStoreName, { keyPath: 'id' })
+        writingStore.createIndex('byTicketId', 'ticketId', { unique: false })
+      }
+      if (!database.objectStoreNames.contains(mediaCacheStoreName)) {
+        const mediaStore = database.createObjectStore(mediaCacheStoreName, { keyPath: 'id' })
+        mediaStore.createIndex('byTicketId', 'ticketId', { unique: false })
       }
       if (!database.objectStoreNames.contains(keyStoreName)) {
         database.createObjectStore(keyStoreName, { keyPath: 'id' })
@@ -173,6 +216,115 @@ export async function deleteTurnDraft(draftKey: string): Promise<void> {
   }
 }
 
+export async function saveWritingDraft(draft: LocalWritingDraft): Promise<void> {
+  if (!crypto?.subtle || typeof indexedDB === 'undefined') throw new Error('Môi trường không hỗ trợ nhật ký mã hóa cục bộ.')
+  const database = await openDatabase()
+  try {
+    const key = await getEncryptionKey(database)
+    const encrypted = await encryptBytes(key, new TextEncoder().encode(JSON.stringify(draft)))
+    const record: EncryptedPayloadRecord = {
+      id: buildWritingDraftKey(draft.ticketId, draft.questionId, draft.questionItemId),
+      ticketId: draft.ticketId,
+      iv: encrypted.iv,
+      ciphertext: encrypted.ciphertext,
+      updatedAt: Date.now(),
+    }
+    await idbPut(database, writingDraftStoreName, record)
+  } finally {
+    database.close()
+  }
+}
+
+export async function loadWritingDraft(
+  ticketId: string,
+  questionId: string,
+  questionItemId: string | null = null,
+): Promise<LocalWritingDraft | null> {
+  if (!crypto?.subtle || typeof indexedDB === 'undefined') return null
+  const database = await openDatabase()
+  try {
+    const record = await idbGet<EncryptedPayloadRecord>(
+      database,
+      writingDraftStoreName,
+      buildWritingDraftKey(ticketId, questionId, questionItemId),
+    )
+    if (!record) return null
+    const key = await getEncryptionKey(database)
+    const bytes = await decryptBytes(key, record.iv, record.ciphertext)
+    const draft = JSON.parse(new TextDecoder().decode(bytes)) as LocalWritingDraft
+    return draft.ticketId === ticketId && draft.questionId === questionId ? draft : null
+  } catch {
+    return null
+  } finally {
+    database.close()
+  }
+}
+
+export async function deleteWritingDraft(
+  ticketId: string,
+  questionId: string,
+  questionItemId: string | null = null,
+): Promise<void> {
+  if (typeof indexedDB === 'undefined') return
+  const database = await openDatabase()
+  try {
+    await idbDelete(database, writingDraftStoreName, buildWritingDraftKey(ticketId, questionId, questionItemId))
+  } finally {
+    database.close()
+  }
+}
+
+export async function saveMediaCacheEntry(entry: LocalMediaCacheEntry): Promise<void> {
+  if (!crypto?.subtle || typeof indexedDB === 'undefined') throw new Error('Môi trường không hỗ trợ bộ nhớ media mã hóa.')
+  const database = await openDatabase()
+  try {
+    const key = await getEncryptionKey(database)
+    const { data, ...metadata } = entry
+    const encryptedMetadata = await encryptBytes(key, new TextEncoder().encode(JSON.stringify(metadata)))
+    const encryptedData = await encryptBytes(key, data)
+    const record: EncryptedMediaRecord = {
+      id: buildMediaCacheKey(entry.ticketId, entry.objectKey),
+      ticketId: entry.ticketId,
+      metadataIv: encryptedMetadata.iv,
+      metadataCiphertext: encryptedMetadata.ciphertext,
+      dataIv: encryptedData.iv,
+      dataCiphertext: encryptedData.ciphertext,
+      updatedAt: Date.now(),
+    }
+    await idbPut(database, mediaCacheStoreName, record)
+  } finally {
+    database.close()
+  }
+}
+
+export async function loadMediaCacheEntry(ticketId: string, objectKey: string): Promise<LocalMediaCacheEntry | null> {
+  if (!crypto?.subtle || typeof indexedDB === 'undefined') return null
+  const database = await openDatabase()
+  try {
+    const record = await idbGet<EncryptedMediaRecord>(database, mediaCacheStoreName, buildMediaCacheKey(ticketId, objectKey))
+    if (!record) return null
+    const key = await getEncryptionKey(database)
+    const metadataBytes = await decryptBytes(key, record.metadataIv, record.metadataCiphertext)
+    const data = await decryptBytes(key, record.dataIv, record.dataCiphertext)
+    const metadata = JSON.parse(new TextDecoder().decode(metadataBytes)) as Omit<LocalMediaCacheEntry, 'data'>
+    return metadata.ticketId === ticketId && metadata.objectKey === objectKey ? { ...metadata, data } : null
+  } catch {
+    return null
+  } finally {
+    database.close()
+  }
+}
+
+export async function deleteMediaCacheEntry(ticketId: string, objectKey: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return
+  const database = await openDatabase()
+  try {
+    await idbDelete(database, mediaCacheStoreName, buildMediaCacheKey(ticketId, objectKey))
+  } finally {
+    database.close()
+  }
+}
+
 export async function clearTicketDrafts(ticketId: string): Promise<void> {
   if (typeof indexedDB === 'undefined') return
   const database = await openDatabase()
@@ -193,6 +345,11 @@ export async function clearTicketDrafts(ticketId: string): Promise<void> {
       for (const antiCheatRecord of antiCheatRecords) {
         await idbDelete(database, antiCheatQueueStoreName, antiCheatRecord.clientEventId)
       }
+    }
+    for (const storeName of [writingDraftStoreName, mediaCacheStoreName]) {
+      if (!database.objectStoreNames.contains(storeName)) continue
+      const records = await idbGetAllByTicket<{ id: string }>(database, storeName, ticketId)
+      for (const record of records) await idbDelete(database, storeName, record.id)
     }
   } finally {
     database.close()

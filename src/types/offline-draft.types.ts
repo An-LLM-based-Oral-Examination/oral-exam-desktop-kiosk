@@ -13,6 +13,7 @@ export interface TurnDraftMetadata {
   shiftId: string
   studentId: string
   questionId: string
+  questionItemId?: string | null
   sectionId?: string | null
   structureSlotId?: string | null
   followUpIndex: number
@@ -42,4 +43,26 @@ export interface PendingAntiCheatLogRecord {
 export interface TurnDraft {
   metadata: TurnDraftMetadata
   audio: Blob
+}
+
+export interface LocalWritingDraft {
+  ticketId: string
+  questionId: string
+  questionItemId: string | null
+  writtenAnswerText: string
+  draftVersion: number
+  timeSpentSeconds: number
+  contentHash: string
+  updatedAt: string
+}
+
+export interface LocalMediaCacheEntry {
+  ticketId: string
+  questionId: string
+  questionItemId: string | null
+  mediaKind: 'STIMULUS_AUDIO' | 'ITEM_TTS_AUDIO'
+  objectKey: string
+  contentType: string
+  data: ArrayBuffer
+  cachedAt: string
 }

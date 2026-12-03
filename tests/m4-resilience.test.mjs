@@ -11,11 +11,17 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { ApiClient, ApiProblemError } from '../node_modules/.tmp/test-dist/services/api.js'
 import {
   buildTurnDraftKey,
+  buildWritingDraftKey,
+  buildMediaCacheKey,
   clearTicketDrafts,
+  loadMediaCacheEntry,
+  loadWritingDraft,
   loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
   savePendingAntiCheatLog,
+  saveMediaCacheEntry,
   saveTurnDraft,
+  saveWritingDraft,
 } from '../node_modules/.tmp/test-dist/services/offline-draft.js'
 import {
   executeTurnUploadAndSubmit,
@@ -192,6 +198,122 @@ test('M4: sha256HexAndBase64 computes matching hex and Base64 digests', async ()
   const result = await sha256HexAndBase64(blob)
   assert.equal(result.hex, expectedHex)
   assert.equal(result.base64, expectedBase64)
+})
+
+test('MF-04 v4.1 IndexedDB v4 isolates item audio, writing drafts, and encrypted media cache', async () => {
+  const originalIndexedDb = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  const ticketId = 'ticket-v4'
+  const questionId = 'question-multi'
+  const now = '2026-12-02T08:00:00Z'
+
+  try {
+    const item1Key = buildTurnDraftKey(ticketId, questionId, 0, 'item-1')
+    const item2Key = buildTurnDraftKey(ticketId, questionId, 0, 'item-2')
+    assert.notEqual(item1Key, item2Key)
+    assert.equal(item1Key, `${ticketId}:${questionId}:item-1:0`)
+    assert.equal(buildWritingDraftKey(ticketId, questionId), `${ticketId}:${questionId}:root`)
+    assert.equal(buildMediaCacheKey(ticketId, 'media/audio.mp3'), `${ticketId}:media/audio.mp3`)
+
+    const makeMetadata = (draftKey, questionItemId) => ({
+      draftKey, ticketId, shiftId: 'shift-v4', studentId: 'student-v4', questionId,
+      questionItemId, sectionId: 'section-1', structureSlotId: 'slot-1', followUpIndex: 0,
+      parentSubmissionId: null, followUpPrompt: null, initialVoiceTranscript: 'raw',
+      transcriptWhisper: 'answer', timestampsWhisper: null, timeSpentSeconds: 10,
+      isManuallyEdited: false, objectKey: null, sha256: null, sha256Base64: null,
+      uploadAuthorization: null, stage: 'RECORDED', createdAt: now, updatedAt: now,
+    })
+    await saveTurnDraft({ metadata: makeMetadata(item1Key, 'item-1'), audio: new Blob(['audio-1']) })
+    await saveTurnDraft({ metadata: makeMetadata(item2Key, 'item-2'), audio: new Blob(['audio-2']) })
+    const turnDrafts = await loadTicketTurnDrafts(ticketId)
+    assert.equal(turnDrafts.length, 2)
+    assert.deepEqual(new Set(turnDrafts.map((draft) => draft.metadata.questionItemId)), new Set(['item-1', 'item-2']))
+
+    await saveWritingDraft({
+      ticketId, questionId, questionItemId: null, writtenAnswerText: 'Encrypted essay',
+      draftVersion: 3, timeSpentSeconds: 90, contentHash: 'hash-3', updatedAt: now,
+    })
+    const writingDraft = await loadWritingDraft(ticketId, questionId)
+    assert.equal(writingDraft?.writtenAnswerText, 'Encrypted essay')
+    assert.equal(writingDraft?.draftVersion, 3)
+
+    const mediaBytes = new TextEncoder().encode('private audio bytes').buffer
+    await saveMediaCacheEntry({
+      ticketId, questionId, questionItemId: null, mediaKind: 'STIMULUS_AUDIO',
+      objectKey: 'media/audio.mp3', contentType: 'audio/mpeg', data: mediaBytes, cachedAt: now,
+    })
+    const media = await loadMediaCacheEntry(ticketId, 'media/audio.mp3')
+    assert.equal(media?.contentType, 'audio/mpeg')
+    assert.equal(new TextDecoder().decode(media?.data), 'private audio bytes')
+
+    await clearTicketDrafts(ticketId)
+    assert.equal((await loadTicketTurnDrafts(ticketId)).length, 0)
+    assert.equal(await loadWritingDraft(ticketId, questionId), null)
+    assert.equal(await loadMediaCacheEntry(ticketId, 'media/audio.mp3'), null)
+
+    const source = read('src/services/offline-draft.ts')
+    assert.match(source, /const databaseVersion = 4/)
+    assert.match(source, /encrypted-writing-drafts/)
+    assert.match(source, /encrypted-media-cache/)
+    assert.match(source, /metadataCiphertext/)
+    assert.match(source, /dataCiphertext/)
+  } finally {
+    globalThis.indexedDB = originalIndexedDb
+  }
+})
+
+test('MF-04 v4.1 turn sync forwards questionItemId through authorization, journal, and answer', async () => {
+  const originalIndexedDb = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  const observed = { authorizationItemId: null, answerItemId: null }
+  try {
+    const ticket = makeTicket({ id: 'ticket-item', questions: [{ ...makeTicket().questions[0], questionId: 'q-multi' }] })
+    const legacyDraftKey = `${ticket.id}:q-multi:0`
+    await saveTurnDraft({
+      metadata: {
+        draftKey: legacyDraftKey, ticketId: ticket.id, shiftId: ticket.shiftId,
+        studentId: ticket.studentId, questionId: 'q-multi', followUpIndex: 0,
+        parentSubmissionId: null, followUpPrompt: null, initialVoiceTranscript: 'raw',
+        transcriptWhisper: 'final', timestampsWhisper: null, timeSpentSeconds: 5,
+        isManuallyEdited: false, objectKey: null, sha256: null, sha256Base64: null,
+        uploadAuthorization: null, stage: 'RECORDED', createdAt: '2026-12-02T08:00:00Z',
+        updatedAt: '2026-12-02T08:00:00Z',
+      },
+      audio: new Blob(['item audio']),
+    })
+    await executeTurnUploadAndSubmit({
+      apiClient: {
+        async createQuestionAudioUploadAuthorization(_ticketId, _questionId, _followUpIndex, _hash, questionItemId) {
+          observed.authorizationItemId = questionItemId
+          return {
+            objectKey: 'audio/item-2.webm', fileName: 'item-2.webm',
+            uploadUrl: 'https://bucket.r2.cloudflarestorage.com/item-2.webm',
+            expiresAt: '2099-01-01T00:00:00Z', requiredHeaders: {},
+          }
+        },
+        async uploadAudio() {},
+        async submitQuestionAnswer(_ticketId, _questionId, request) {
+          observed.answerItemId = request.questionItemId
+          return {
+            submissionId: 'submission-item-2', ticketId: 'ticket-item', questionId: 'q-multi',
+            questionItemId: request.questionItemId, followUpIndex: 0,
+            audioObjectKey: request.audioObjectKey, audioHashSha256: request.audioHashSha256,
+            status: 'PENDING', canRequestFollowUp: false,
+          }
+        },
+      },
+      ticket, questionId: 'q-multi', questionItemId: 'item-2', followUpIndex: 0,
+      parentSubmissionId: null, followUpPrompt: null, audio: new Blob(['item audio']),
+      rawVoiceTranscript: 'raw', finalTranscript: 'final', isManuallyEdited: false,
+      timeSpentSeconds: 5,
+      resume: { draftKey: legacyDraftKey, stage: 'RECORDED', createdAt: '2026-12-02T08:00:00Z' },
+    })
+    assert.equal(observed.authorizationItemId, 'item-2')
+    assert.equal(observed.answerItemId, 'item-2')
+    assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 0)
+  } finally {
+    globalThis.indexedDB = originalIndexedDb
+  }
 })
 
 test('M4: saveTurnDraft happens before STT and VoiceOnly skips STT in App.tsx', () => {
@@ -702,7 +824,7 @@ test('M4: PreCheckScreen is fail-closed on Windows when windowsAgent is null, an
   const missingAgentHtml = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: true,
-      micTestSeconds: 10,
+      micTestSeconds: 5,
       micLevel: 72,
       displayCount: 1,
       isKioskMode: true,
@@ -728,7 +850,7 @@ test('M4: PreCheckScreen is fail-closed on Windows when windowsAgent is null, an
   const cleanAgentHtml = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: true,
-      micTestSeconds: 10,
+      micTestSeconds: 5,
       micLevel: 72,
       displayCount: 1,
       isKioskMode: true,
@@ -1576,6 +1698,11 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
     }
   }
   globalThis.AudioContext = class FakeAudioContext {
+    currentTime = 0
+    destination = {}
+    resume() { return Promise.resolve() }
+    createOscillator() { return { frequency: { setValueAtTime() {} }, connect() {}, start() {}, stop() { queueMicrotask(() => this.onended?.()) }, onended: null } }
+    createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {} } }
     createAnalyser() {
       return {
         fftSize: 2048,
@@ -1807,9 +1934,9 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
       await submitForm(form)
     })
 
-    // 2) Pre-check: run 30s mic test (fast-forwarded via rAF) and check in
+    // 2) Pre-check: run the 5s mic test and check in
     await act(async () => {
-      clickEl(findButton(container, 'Kiểm tra micro (10s)'))
+      clickEl(findButton(container, 'Kiểm tra micro (5s)'))
       await new Promise((r) => setTimeout(r, 20))
     })
     await act(async () => {
@@ -1969,12 +2096,12 @@ test('M4: electron/security.ts blocks new shortcuts, emits TAB_SWITCH only on no
 
     // Only non-repeat keyDown emissions:
     // TAB_SWITCH: F5, Ctrl+F4, BrowserBack, BrowserForward, BrowserRefresh (5)
-    // DISALLOWED_PROCESS: Ctrl+P, Ctrl+S, Ctrl+U, F12, Ctrl+Shift+I (5)
-    assert.equal(emitted.length, 10)
+    // DISALLOWED_PROCESS: Ctrl+P, Ctrl+U, F12, Ctrl+Shift+I (4). Ctrl+S is blocked without a violation.
+    assert.equal(emitted.length, 9)
     assert.equal(emitted.filter((e) => e.eventType === 'TAB_SWITCH').length, 5)
-    assert.equal(emitted.filter((e) => e.eventType === 'DISALLOWED_PROCESS').length, 5)
+    assert.equal(emitted.filter((e) => e.eventType === 'DISALLOWED_PROCESS').length, 4)
 
-    // macOS (darwin) classification: Cmd+Shift+I / Cmd+Option+I / Cmd+P/S/U -> DISALLOWED_PROCESS;
+    // macOS (darwin) classification: Cmd+Shift+I / Cmd+Option+I / Cmd+P/U -> DISALLOWED_PROCESS;
     // Cmd+Tab / Cmd+Q / Cmd+Space -> TAB_SWITCH; Cmd+A / Cmd+Z (transcript editing) MUST NOT be blocked.
     const macWebContentsListeners = new Map()
     const macEmitted = []
@@ -2005,6 +2132,7 @@ test('M4: electron/security.ts blocks new shortcuts, emits TAB_SWITCH only on no
     assert.equal(sendMacKey({ key: 'i', meta: true, shift: true }), true)
     assert.equal(sendMacKey({ key: 'i', meta: true, alt: true }), true)
     assert.equal(sendMacKey({ key: 'p', meta: true }), true)
+    assert.equal(sendMacKey({ key: 's', meta: true }), true)
     assert.equal(sendMacKey({ key: 'Tab', code: 'Tab', meta: true }), true)
     assert.equal(sendMacKey({ key: 'q', meta: true }), true)
     assert.equal(macEmitted.filter((e) => e.eventType === 'DISALLOWED_PROCESS').length, 3)
@@ -2026,7 +2154,7 @@ test('M4: PreCheckScreen relaxes windowsAgent requirement only in non-strict mod
   const testModeHtml = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: true,
-      micTestSeconds: 30,
+      micTestSeconds: 5,
       micLevel: 72,
       displayCount: 1,
       isKioskMode: true,
@@ -2053,7 +2181,7 @@ test('M4: PreCheckScreen relaxes windowsAgent requirement only in non-strict mod
   const testingMicHtml = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: false,
-      micTestSeconds: 12,
+      micTestSeconds: 3,
       micLevel: 64,
       displayCount: 1,
       isKioskMode: true,
@@ -2083,7 +2211,7 @@ test('M4: PreCheckScreen relaxes windowsAgent requirement only in non-strict mod
       onReturnToSignIn: () => {},
     }),
   )
-  assert.match(testingMicHtml, /disabled=""[^>]*>Đang đo \(12\/10s\)…/)
+  assert.match(testingMicHtml, /disabled=""[^>]*>Đang đo \(3\/5s\)…/)
   assert.doesNotMatch(testingMicHtml, /disabled=""[^>]*>Quay về đăng nhập/)
 
   // LobbyScreen with isExamPublished: false must wait even if questions exist and shiftStatus is in_progress
@@ -2584,6 +2712,11 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     }
   }
   globalThis.AudioContext = class FakeAudioContext {
+    currentTime = 0
+    destination = {}
+    resume() { return Promise.resolve() }
+    createOscillator() { return { frequency: { setValueAtTime() {} }, connect() {}, start() {}, stop() { queueMicrotask(() => this.onended?.()) }, onended: null } }
+    createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {} } }
     createAnalyser() { return { fftSize: 2048, getByteTimeDomainData: (arr) => arr.fill(160) } }
     createMediaStreamSource() { return { connect() {} } }
     close() { return Promise.resolve() }
@@ -2808,7 +2941,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
       await new Promise((r) => setTimeout(r, 20))
     })
     await act(async () => {
-      clickEl(findButton(container, 'Kiểm tra micro (10s)'))
+      clickEl(findButton(container, 'Kiểm tra micro (5s)'))
       await new Promise((r) => setTimeout(r, 20))
     })
     await act(async () => {
@@ -3250,6 +3383,11 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
       }
     }
     globalThis.AudioContext = class FakeAudioContext {
+      currentTime = 0
+      destination = {}
+      resume() { return Promise.resolve() }
+      createOscillator() { return { frequency: { setValueAtTime() {} }, connect() {}, start() {}, stop() { queueMicrotask(() => this.onended?.()) }, onended: null } }
+      createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {} } }
       createAnalyser() { return { fftSize: 2048, getByteTimeDomainData: (arr) => arr.fill(160) } }
       createMediaStreamSource() { return { connect() {} } }
       close() { return Promise.resolve() }
@@ -3464,7 +3602,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
         await new Promise((r) => setTimeout(r, 20))
       })
       await act(async () => {
-        clickEl(findButton(container, 'Kiểm tra micro (10s)'))
+        clickEl(findButton(container, 'Kiểm tra micro (5s)'))
         await new Promise((r) => setTimeout(r, 20))
       })
       await act(async () => {
@@ -4193,6 +4331,11 @@ test('M4 Anti-Cheat Audit Runtime: App shows amber warnings for contextmenu/blur
       if (timer) { clearTimeout(timer); rafTimers.delete(id) }
     }
     globalThis.AudioContext = class FakeAudioContext {
+      currentTime = 0
+      destination = {}
+      resume() { return Promise.resolve() }
+      createOscillator() { return { frequency: { setValueAtTime() {} }, connect() {}, start() {}, stop() { queueMicrotask(() => this.onended?.()) }, onended: null } }
+      createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {} } }
       createAnalyser() { return { fftSize: 2048, getByteTimeDomainData: (arr) => arr.fill(160) } }
       createMediaStreamSource() { return { connect() {} } }
       close() { return Promise.resolve() }
@@ -4400,7 +4543,7 @@ test('M4 Anti-Cheat Audit Runtime: App shows amber warnings for contextmenu/blur
         await new Promise((r) => setTimeout(r, 30))
       })
       await act(async () => {
-        clickEl(findButton(container, 'Kiểm tra micro (10s)'))
+        clickEl(findButton(container, 'Kiểm tra micro (5s)'))
         await new Promise((r) => setTimeout(r, 25))
       })
       if (mode === 'precheck-cancel-mic') {

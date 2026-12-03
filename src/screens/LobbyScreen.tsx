@@ -6,6 +6,7 @@ interface LobbyScreenProps {
   offlineDraftAvailable: boolean
   hasCompleteDraft: boolean
   refreshingTicket?: boolean
+  mediaCacheState?: 'idle' | 'caching' | 'ready' | 'error'
   onStart: () => Promise<void>
   onResumeSubmit: () => Promise<void>
   onRefreshTicket?: () => Promise<void>
@@ -28,6 +29,7 @@ export function LobbyScreen({
   offlineDraftAvailable,
   hasCompleteDraft,
   refreshingTicket = false,
+  mediaCacheState = 'ready',
   onStart,
   onResumeSubmit,
   onRefreshTicket,
@@ -114,7 +116,7 @@ export function LobbyScreen({
           <button
             className="btn btn-primary"
             type="button"
-            disabled={isWaitingForExamPublish}
+            disabled={isWaitingForExamPublish || mediaCacheState === 'caching' || mediaCacheState === 'error'}
             onClick={hasCompleteDraft ? onResumeSubmit : onStart}
           >
             {isShiftTerminated

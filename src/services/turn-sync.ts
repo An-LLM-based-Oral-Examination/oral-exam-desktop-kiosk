@@ -37,6 +37,7 @@ export interface ExecuteTurnUploadAndSubmitParams {
   >
   ticket: StudentWorkstationTicket
   questionId: string
+  questionItemId?: string | null
   followUpIndex: number
   parentSubmissionId: string | null
   followUpPrompt: string | null
@@ -50,6 +51,7 @@ export interface ExecuteTurnUploadAndSubmitParams {
   resume?: Partial<
     Pick<
       TurnDraftMetadata,
+      | 'draftKey'
       | 'stage'
       | 'objectKey'
       | 'sha256'
@@ -106,6 +108,7 @@ async function uploadWithIdempotent412Handling(
   apiClient: Pick<ApiClient, 'createQuestionAudioUploadAuthorization' | 'uploadAudio'>,
   ticketId: string,
   questionId: string,
+  questionItemId: string | null,
   followUpIndex: number,
   sha256Base64: string,
   authorization: AudioUploadAuthorization,
@@ -142,6 +145,7 @@ async function uploadWithIdempotent412Handling(
           questionId,
           followUpIndex,
           sha256Base64,
+          questionItemId,
         ),
       )
       await onAuthorizationRefreshed(freshAuthorization)
@@ -167,6 +171,7 @@ export async function executeTurnUploadAndSubmit({
   apiClient,
   ticket,
   questionId,
+  questionItemId = null,
   followUpIndex,
   parentSubmissionId,
   followUpPrompt,
@@ -179,7 +184,7 @@ export async function executeTurnUploadAndSubmit({
   nowMs = Date.now(),
   resume,
 }: ExecuteTurnUploadAndSubmitParams): Promise<SubmitQuestionAnswerResponse> {
-  const draftKey = buildTurnDraftKey(ticket.id, questionId, followUpIndex)
+  const draftKey = resume?.draftKey ?? buildTurnDraftKey(ticket.id, questionId, followUpIndex, questionItemId)
   const question = ticket.questions.find((candidate) => candidate.questionId === questionId)
   const createdAt = resume?.createdAt ?? new Date(nowMs).toISOString()
   const effectiveTimestampsWhisper = timestampsWhisper ?? resume?.timestampsWhisper ?? null
@@ -205,6 +210,7 @@ export async function executeTurnUploadAndSubmit({
         shiftId: ticket.shiftId,
         studentId: ticket.studentId,
         questionId,
+        questionItemId,
         sectionId: question?.sectionId ?? null,
         structureSlotId: question?.structureSlotId ?? null,
         followUpIndex,
@@ -243,6 +249,7 @@ export async function executeTurnUploadAndSubmit({
             questionId,
             followUpIndex,
             sha256Base64,
+            questionItemId,
           ),
         )
         stage = 'UPLOAD_AUTHORIZED'
@@ -254,6 +261,7 @@ export async function executeTurnUploadAndSubmit({
         apiClient,
         ticket.id,
         questionId,
+        questionItemId,
         followUpIndex,
         sha256Base64,
         uploadAuthorization,
@@ -277,6 +285,7 @@ export async function executeTurnUploadAndSubmit({
       apiClient.submitQuestionAnswer(ticket.id, questionId, {
         followUpIndex,
         parentSubmissionId,
+        questionItemId,
         audioObjectKey: objectKey!,
         audioHashSha256: sha256!,
         initialVoiceTranscript: rawVoiceTranscript,
@@ -327,6 +336,7 @@ export async function flushPendingTurnDraftsQueue({
         apiClient,
         ticket,
         questionId: metadata.questionId,
+        questionItemId: metadata.questionItemId ?? null,
         followUpIndex: metadata.followUpIndex,
         parentSubmissionId: metadata.parentSubmissionId,
         followUpPrompt: metadata.followUpPrompt,
@@ -338,6 +348,7 @@ export async function flushPendingTurnDraftsQueue({
         timeSpentSeconds: metadata.timeSpentSeconds,
         nowMs,
         resume: {
+          draftKey: metadata.draftKey,
           stage: metadata.stage,
           objectKey: metadata.objectKey,
           sha256: metadata.sha256,
@@ -364,6 +375,7 @@ export async function flushPendingTurnDraftsQueue({
     const hasSubsequentFollowUpDraft = drafts.some(
       (candidate) =>
         candidate.metadata.questionId === metadata.questionId &&
+        (candidate.metadata.questionItemId ?? null) === (metadata.questionItemId ?? null) &&
         candidate.metadata.followUpIndex === metadata.followUpIndex + 1,
     )
 

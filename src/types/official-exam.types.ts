@@ -23,9 +23,40 @@ export interface WorkstationExamQuestion {
   transcriptBufferSeconds?: number | null
   hasFollowUp?: boolean
   maxFollowUpQuestions?: number
+  archetypeCode?: QuestionArchetype
+  gradingMode?: SlotGradingMode
+  durationSeconds?: number | null
+  prepSeconds?: number | null
+  minSubItems?: number
+  maxSubItems?: number
+  contextSourceSlotId?: string | null
+  maxAudioPlays?: number | null
+  allowNotepad?: boolean
+  keepStimulusVisible?: boolean
+  audioObjectKey?: string | null
+  audioPresignedUrl?: string | null
+  audioPresignedExpiresAt?: string | null
+  authoringConfigJson?: string | null
+  items?: KioskQuestionItem[]
+  savedWritingDraft?: KioskWritingDraftState | null
 }
 
 export type ExamInputMode = 'VoiceOnly' | 'VoiceWithTranscriptEdit' | string
+
+export type QuestionArchetype =
+  | 'ORAL_STANDARD'
+  | 'STIMULUS_MULTI_ORAL'
+  | 'ORAL_CLOZE_READ_ALOUD'
+  | 'TEXT_WRITING'
+  | 'ORAL_REPRODUCTION'
+  | 'AI_ROLEPLAY'
+  | 'AUDIO_PROMPT_ORAL'
+
+export type SlotGradingMode =
+  | 'TRANSCRIPT_RUBRIC'
+  | 'AUDIO_NATIVE_RUBRIC'
+  | 'TEXT_RUBRIC'
+  | 'CROSS_BLOCK_CHECK'
 
 export type TicketSectionStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED' | 'TIMED_OUT'
 
@@ -41,7 +72,10 @@ export interface KioskExamSection {
   title: string
   description: string | null
   durationMinutes: number
+  hasStrictSlotTimers?: boolean
+  allowSlotCarryOver?: boolean
   questionIds: string[]
+  slotIds?: string[]
 }
 
 export interface KioskSectionState {
@@ -57,6 +91,64 @@ export interface KioskSectionState {
   completionReason: SectionCompletionReason | null
   unusedSecondsCarriedOut: number
   remainingSeconds: number
+}
+
+export type TicketSlotStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED' | 'TIMED_OUT'
+
+export type SlotCompletionReason =
+  | 'MANUAL_NEXT'
+  | 'SLOT_TIMEOUT'
+  | 'SECTION_TIMEOUT'
+  | 'EXAM_SUBMITTED'
+  | 'TICKET_LOCKED'
+
+export interface KioskSlotState {
+  slotStateId: string
+  sectionStateId: string
+  slotId: string
+  sectionId: string
+  slotOrderInSection: number
+  status: TicketSlotStatus
+  allocatedSeconds: number | null
+  carryOverSeconds: number
+  startedAt: string | null
+  deadlineUtc: string | null
+  completedAt: string | null
+  completionReason: SlotCompletionReason | null
+  unusedSecondsCarriedOut: number
+  remainingSeconds: number
+  audioPlayCount: number
+  maxAudioPlays: number | null
+  remainingAudioPlays: number | null
+  lastAudioPlayedAt: string | null
+}
+
+export interface KioskQuestionItem {
+  id: string
+  orderIndex: number
+  promptText: string
+  internalWeight: number
+  promptTtsAudioKey: string | null
+  promptTtsPresignedUrl: string | null
+  promptTtsPresignedExpiresAt: string | null
+}
+
+export interface KioskWritingDraftState {
+  submissionId: string
+  questionId: string
+  questionItemId: string | null
+  writtenAnswerText: string
+  draftVersion: number
+  savedAt: string
+}
+
+export interface KioskMediaPreCacheItem {
+  questionId: string
+  questionItemId: string | null
+  mediaKind: 'STIMULUS_AUDIO' | 'ITEM_TTS_AUDIO'
+  objectKey: string
+  downloadUrl: string
+  expiresAt: string
 }
 
 export interface StudentWorkstationTicket {
@@ -97,6 +189,11 @@ export interface StudentWorkstationTicket {
   activeSectionId?: string | null
   sections?: KioskExamSection[]
   sectionStates?: KioskSectionState[]
+  activeSlotId?: string | null
+  activeSlotDeadlineUtc?: string | null
+  activeSlotRemainingSeconds?: number | null
+  slotStates?: KioskSlotState[]
+  mediaPreCache?: KioskMediaPreCacheItem[]
 }
 
 export interface ExamTicketResponse {
@@ -118,6 +215,11 @@ export interface ExamTicketResponse {
   examDeadlineUtc?: string | null
   activeSectionId?: string | null
   sectionStates?: KioskSectionState[]
+  activeSlotId?: string | null
+  activeSlotDeadlineUtc?: string | null
+  activeSlotRemainingSeconds?: number | null
+  slotStates?: KioskSlotState[]
+  mediaPreCache?: KioskMediaPreCacheItem[]
   autoSubmittedOnTimeout?: boolean
 }
 
@@ -154,6 +256,11 @@ export interface OfficialExamTicketStateResponse {
   activeSectionDeadlineUtc?: string | null
   activeSectionRemainingSeconds?: number | null
   sectionStates?: KioskSectionState[]
+  activeSlotId?: string | null
+  activeSlotDeadlineUtc?: string | null
+  activeSlotRemainingSeconds?: number | null
+  slotStates?: KioskSlotState[]
+  mediaPreCache?: KioskMediaPreCacheItem[]
 }
 
 export interface KioskHeartbeatRequest {
@@ -181,6 +288,10 @@ export interface KioskHeartbeatResponse {
   activeSectionDeadlineUtc?: string | null
   activeSectionRemainingSeconds?: number | null
   sectionStates?: KioskSectionState[]
+  activeSlotId?: string | null
+  activeSlotDeadlineUtc?: string | null
+  activeSlotRemainingSeconds?: number | null
+  slotStates?: KioskSlotState[]
 }
 
 export interface CompleteTicketSectionRequest {
@@ -194,9 +305,65 @@ export interface CompleteTicketSectionResponse {
   nextSection: KioskSectionState | null
   unusedSecondsCarriedOver: number
   activeSectionId: string | null
+  activeSlotId: string | null
+  activeSlotDeadlineUtc: string | null
+  activeSlotRemainingSeconds: number | null
   allSectionsFinished: boolean
   serverUtcNow: string
   sectionStates: KioskSectionState[]
+  slotStates: KioskSlotState[]
+}
+
+export interface CompleteTicketSlotRequest {
+  reason: 'MANUAL_NEXT' | 'SLOT_TIMEOUT'
+  confirmUnanswered: boolean
+}
+
+export interface CompleteTicketSlotResponse {
+  ticketId: string
+  completedSlot: KioskSlotState
+  nextSlot: KioskSlotState | null
+  unusedSecondsCarriedOver: number
+  activeSlotId: string | null
+  activeSectionId: string | null
+  allSlotsInSectionFinished: boolean
+  serverUtcNow: string
+  sectionStates: KioskSectionState[]
+  slotStates: KioskSlotState[]
+}
+
+export interface ConsumeSlotAudioPlayResponse {
+  ticketId: string
+  slotId: string
+  audioPlayCount: number
+  maxAudioPlays: number
+  remainingAudioPlays: number
+  lastAudioPlayedAt: string
+}
+
+export interface SaveWritingDraftRequest {
+  questionItemId: string | null
+  writtenAnswerText: string
+  draftVersion: number
+  timeSpentSeconds: number
+  contentHash: string
+}
+
+export interface SaveWritingDraftResponse {
+  submissionId: string
+  ticketId: string
+  questionId: string
+  questionItemId: string | null
+  draftVersion: number
+  wordCount: number
+  savedAt: string
+  idempotentReplay: boolean
+}
+
+export interface RefreshMediaUrlsResponse {
+  ticketId: string
+  serverUtcNow: string
+  mediaPreCache: KioskMediaPreCacheItem[]
 }
 
 export interface AudioUploadAuthorization {
@@ -227,13 +394,16 @@ export interface ExamAnswer {
 export interface SubmitQuestionAnswerRequest {
   followUpIndex: number
   parentSubmissionId: string | null
-  audioObjectKey: string
-  audioHashSha256: string
+  questionItemId?: string | null
+  audioObjectKey: string | null
+  audioHashSha256: string | null
   initialVoiceTranscript: string | null
   transcriptWhisper: string
   timestampsWhisper: string | null
   timeSpentSeconds: number
   isManuallyEdited: boolean
+  writtenAnswerText?: string | null
+  draftVersion?: number | null
 }
 
 export interface SubmitQuestionAnswerResponse {
@@ -241,8 +411,9 @@ export interface SubmitQuestionAnswerResponse {
   ticketId: string
   questionId: string
   followUpIndex: number
-  audioObjectKey: string
-  audioHashSha256: string
+  questionItemId?: string | null
+  audioObjectKey: string | null
+  audioHashSha256: string | null
   status: string
   canRequestFollowUp: boolean
 }

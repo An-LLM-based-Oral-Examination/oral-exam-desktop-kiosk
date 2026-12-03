@@ -16,6 +16,7 @@ import {
   classifyByodConflict,
   describeByodConflict,
   isSectionLockedError,
+  isSlotLockedError,
   isKioskUpgradeRequiredError,
   isTicketLockedError,
   isTicketNotInProgressError,
@@ -26,16 +27,20 @@ import {
   clearTicketAntiCheatLogs,
   clearTicketDrafts,
   deleteTurnDraft,
+  deleteWritingDraft,
+  loadWritingDraft,
   loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
   savePendingAntiCheatLog,
   saveTurnDraft,
+  saveWritingDraft,
 } from './services/offline-draft'
 import {
   executeTurnUploadAndSubmit,
   flushPendingAntiCheatLogsQueue,
   flushPendingTurnDraftsQueue,
 } from './services/turn-sync'
+import { createCachedMediaObjectUrl, ensurePrivateMediaCached } from './services/media-cache'
 import type {
   ActiveFollowUpState,
   BlockReason,
@@ -206,6 +211,7 @@ function App() {
   const [ticket, setTicket] = useState<StudentWorkstationTicket | null>(null)
   const [completedMainIds, setCompletedMainIds] = useState<string[]>([])
   const [questionIndex, setQuestionIndex] = useState(0)
+  const [activeQuestionItemId, setActiveQuestionItemId] = useState<string | null>(null)
   const [activeFollowUp, setActiveFollowUp] = useState<ActiveFollowUpState | null>(null)
   const [generatingFollowUp, setGeneratingFollowUp] = useState(false)
   const [initialTranscript, setInitialTranscript] = useState('')
@@ -225,6 +231,8 @@ function App() {
   const [testingMic, setTestingMic] = useState(false)
   const [micTestSeconds, setMicTestSeconds] = useState(0)
   const [micLevel, setMicLevel] = useState(0)
+  const [speakerTestSeconds, setSpeakerTestSeconds] = useState(0)
+  const [testingSpeaker, setTestingSpeaker] = useState(false)
   const [securitySnapshot, setSecuritySnapshot] = useState<KioskSecuritySnapshot | null>(null)
   const [scanningEnvironment, setScanningEnvironment] = useState(false)
   const [blurCount, setBlurCount] = useState(0)
@@ -240,6 +248,7 @@ function App() {
   const [transcriptBufferRemaining, setTranscriptBufferRemaining] = useState(0)
   const [pendingTurnDraftsCount, setPendingTurnDraftsCount] = useState(0)
   const [refreshingLobbyTicket, setRefreshingLobbyTicket] = useState(false)
+  const [mediaCacheState, setMediaCacheState] = useState<'idle' | 'caching' | 'ready' | 'error'>('idle')
   const [isExitPending, setIsExitPending] = useState(false)
   const [isOnline, setIsOnline] = useState(() => navigator.onLine)
   const [apiHealth, setApiHealth] = useState<'checking' | 'online' | 'offline'>('checking')
@@ -247,12 +256,54 @@ function App() {
   const [emergencyExitChallenge, setEmergencyExitChallenge] = useState('')
   const [emergencyExitPending, setEmergencyExitPending] = useState(false)
 
+  useEffect(() => {
+    if (screen !== 'lobby' || !ticket || !(ticket.mediaPreCache?.length)) {
+      setMediaCacheState('ready')
+      return
+    }
+    let cancelled = false
+    setMediaCacheState('caching')
+    const run = async () => {
+      let media = ticket.mediaPreCache ?? []
+      try {
+        await ensurePrivateMediaCached(ticket.id, media)
+      } catch (cacheError) {
+        const status = Number((cacheError as { status?: unknown })?.status ?? 0)
+        if (status !== 401 && status !== 403) throw cacheError
+        const refreshed = await apiClient.refreshMediaUrls(ticket.id)
+        media = refreshed.mediaPreCache
+        if (!cancelled) setTicket((current) => current?.id === ticket.id ? { ...current, mediaPreCache: media } : current)
+        await ensurePrivateMediaCached(ticket.id, media)
+      }
+      if (!cancelled) setMediaCacheState('ready')
+    }
+    void run().catch((cacheError) => {
+      if (cancelled) return
+      setMediaCacheState('error')
+      setError(`Không thể tải trước dữ liệu âm thanh của đề thi: ${errorMessage(cacheError)}`)
+    })
+    return () => { cancelled = true }
+  }, [apiClient, screen, ticket?.id, ticket?.mediaPreCache])
+
+  const activeQuestionItemIds = ticket?.questions[questionIndex]?.items?.map((item) => item.id).join('|') ?? ''
+
+  useEffect(() => {
+    const question = ticket?.questions[questionIndex]
+    setActiveQuestionItemId((current) => {
+      if (!question?.items?.length) return null
+      return question.items.some((item) => item.id === current) ? current : question.items[0].id
+    })
+  }, [activeQuestionItemIds, questionIndex, ticket?.id, ticket?.questions])
+
   const streamRef = useRef<MediaStream | null>(null)
   const micTestRunIdRef = useRef(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const currentChunksRef = useRef<Blob[]>([])
   const analyserFrameRef = useRef<number | null>(null)
   const liveAudioContextRef = useRef<AudioContext | null>(null)
+  const speakerAudioContextRef = useRef<AudioContext | null>(null)
+  const speakerTestRunIdRef = useRef(0)
+  const speakerTimerRef = useRef<number | null>(null)
   const liveAudioLevelRef = useRef<number | null>(null)
   const liveAudioSamplesRef = useRef<Array<{ ts: number; db: number }>>([])
   const recordingStartedAtRef = useRef<number | null>(null)
@@ -449,9 +500,22 @@ function App() {
     [],
   )
 
+  const stopSpeakerTest = useCallback(() => {
+    if (speakerTimerRef.current !== null) {
+      window.clearInterval(speakerTimerRef.current)
+      speakerTimerRef.current = null
+    }
+    const context = speakerAudioContextRef.current
+    speakerAudioContextRef.current = null
+    if (context) void context.close().catch(() => undefined)
+    setTestingSpeaker(false)
+  }, [])
+
   const resetSessionState = useCallback(() => {
     micTestRunIdRef.current += 1
+    speakerTestRunIdRef.current += 1
     stopMicrophone()
+    stopSpeakerTest()
     apiClient.clearSession()
     ticketRef.current = null
     setTicket(null)
@@ -480,6 +544,7 @@ function App() {
     setMicrophoneReady(false)
     setMicTestSeconds(0)
     setMicLevel(0)
+    setSpeakerTestSeconds(0)
     lowMicStreakRef.current = 0
     micLowNoticeActiveRef.current = false
     blurCountRef.current = 0
@@ -490,7 +555,7 @@ function App() {
     setPassword('')
     setNewPassword('')
     updateSecurityWarning('', null)
-  }, [apiClient, stopMicrophone, updateSecurityWarning])
+  }, [apiClient, stopMicrophone, stopSpeakerTest, updateSecurityWarning])
 
   const handleSessionRevoked = useCallback(
     (event: SessionRevokedEvent) => {
@@ -784,7 +849,11 @@ function App() {
     apiClient,
     ticketId: ticket?.id ?? null,
     enabled: (screen === 'lobby' || screen === 'exam') && ticket?.status === 'IN_PROGRESS',
-    getAudioLevelDb: () => (recording ? liveAudioLevelRef.current : null),
+    getAudioLevelDb: () => {
+      const question = ticketRef.current?.questions[questionIndex]
+      if (question?.gradingMode === 'TEXT_RUBRIC' || question?.archetypeCode === 'TEXT_WRITING') return null
+      return recording ? liveAudioLevelRef.current : null
+    },
     onServerSync: (response: KioskHeartbeatResponse) => {
       const serverTime = Date.parse(response.serverUtcNow)
       if (Number.isFinite(serverTime)) {
@@ -797,8 +866,16 @@ function App() {
       }
       const hasCriticalBlurWarning =
         securityWarningSourceRef.current === 'blur' && blurCountRef.current >= 3
+      const activeQuestion = currentTicket?.questions[questionIndex]
+      const writingActive = activeQuestion?.gradingMode === 'TEXT_RUBRIC' || activeQuestion?.archetypeCode === 'TEXT_WRITING'
       if (response.notice && !response.shouldTerminateExam && !response.isLocked) {
         const { hasMicLow, nonMicNotice } = splitHeartbeatNotice(response.notice)
+        if (writingActive && hasMicLow && !nonMicNotice) {
+          lowMicStreakRef.current = 0
+          micLowNoticeActiveRef.current = false
+          if (securityWarningSourceRef.current === 'heartbeat-mic') updateSecurityWarning('', null)
+          return
+        }
         if (hasMicLow && !nonMicNotice) {
           lowMicStreakRef.current += 1
           if (
@@ -998,6 +1075,19 @@ function App() {
     return () => window.clearInterval(intervalId)
   }, [screen, ticket])
 
+  useEffect(() => {
+    if (screen !== 'exam' || !ticket?.activeSlotId) return
+    const slot = ticket.slotStates?.find((item) => item.slotId === ticket.activeSlotId || item.status === 'IN_PROGRESS')
+    if (!slot?.deadlineUtc) return
+    const intervalId = window.setInterval(() => {
+      if (Date.parse(slot.deadlineUtc as string) <= serverNow() && !sectionTransitionInFlightRef.current) {
+        window.clearInterval(intervalId)
+        void completeActiveSlot('SLOT_TIMEOUT', true)
+      }
+    }, 250)
+    return () => window.clearInterval(intervalId)
+  }, [screen, ticket?.activeSlotId, ticket?.slotStates])
+
   async function uploadAndSubmitTurn(
     currentTicket: StudentWorkstationTicket,
     questionId: string,
@@ -1010,15 +1100,17 @@ function App() {
     isManuallyEdited: boolean,
     timeSpentSeconds: number,
     timestampsWhisper: string | null = null,
+    questionItemId: string | null = null,
   ) {
     try {
       const existingDrafts = await loadTicketTurnDrafts(currentTicket.id)
-      const draftKey = buildTurnDraftKey(currentTicket.id, questionId, followUpIndex)
+      const draftKey = buildTurnDraftKey(currentTicket.id, questionId, followUpIndex, questionItemId)
       const existingDraft = existingDrafts.find((item) => item.metadata.draftKey === draftKey)
       const response = await executeTurnUploadAndSubmit({
         apiClient,
         ticket: currentTicket,
         questionId,
+        questionItemId,
         followUpIndex,
         parentSubmissionId,
         followUpPrompt,
@@ -1105,8 +1197,8 @@ function App() {
       }
       setPassword('')
       setNewPassword('')
-      await window.kioskApi?.enterAuthenticatedMode?.()
       await continueAfterAuthentication()
+      await window.kioskApi?.enterAuthenticatedMode?.()
     } catch (loginError) {
       if (sessionRevokedRef.current) return
       const conflict = classifyByodConflict(loginError)
@@ -1114,6 +1206,8 @@ function App() {
         handleByodConflict(conflict, describeByodConflict(conflict))
         return
       }
+      apiClient.clearSession()
+      await window.kioskApi?.enterSignInMode?.().catch(() => undefined)
       setError(errorMessage(loginError))
     } finally {
       setBusy(false)
@@ -1137,8 +1231,11 @@ function App() {
       setPassword('')
       setNewPassword('')
       await continueAfterAuthentication()
+      await window.kioskApi?.enterAuthenticatedMode?.()
     } catch (passwordError) {
       if (sessionRevokedRef.current) return
+      apiClient.clearSession()
+      await window.kioskApi?.enterSignInMode?.().catch(() => undefined)
       setError(errorMessage(passwordError))
     } finally {
       setBusy(false)
@@ -1447,6 +1544,60 @@ function App() {
       if (micTestRunIdRef.current === runId) {
         setTestingMic(false)
         setError(errorMessage(microphoneError))
+      }
+    }
+  }
+
+  async function startSpeakerTest(): Promise<void> {
+    const runId = ++speakerTestRunIdRef.current
+    stopSpeakerTest()
+    setSpeakerTestSeconds(0)
+    setError('')
+    setTestingSpeaker(true)
+
+    try {
+      const audioContext = new AudioContext()
+      speakerAudioContextRef.current = audioContext
+      await audioContext.resume()
+
+      const oscillator = audioContext.createOscillator()
+      const gain = audioContext.createGain()
+      oscillator.type = 'sine'
+      oscillator.frequency.setValueAtTime(440, audioContext.currentTime)
+      oscillator.frequency.setValueAtTime(660, audioContext.currentTime + 1.25)
+      oscillator.frequency.setValueAtTime(520, audioContext.currentTime + 2.5)
+      oscillator.frequency.setValueAtTime(740, audioContext.currentTime + 3.75)
+      gain.gain.setValueAtTime(0.08, audioContext.currentTime)
+      gain.gain.setValueAtTime(0.08, audioContext.currentTime + SPEAKER_TEST_DURATION_SECONDS - 0.15)
+      gain.gain.linearRampToValueAtTime(0, audioContext.currentTime + SPEAKER_TEST_DURATION_SECONDS)
+      oscillator.connect(gain)
+      gain.connect(audioContext.destination)
+
+      const startedAt = performance.now()
+      speakerTimerRef.current = window.setInterval(() => {
+        if (speakerTestRunIdRef.current !== runId || screenRef.current !== 'sign-in') {
+          stopSpeakerTest()
+          return
+        }
+        const elapsed = Math.min(
+          SPEAKER_TEST_DURATION_SECONDS,
+          Math.floor((performance.now() - startedAt) / 1000),
+        )
+        setSpeakerTestSeconds(elapsed)
+      }, 200)
+
+      oscillator.onended = () => {
+        if (speakerTestRunIdRef.current !== runId) return
+        stopSpeakerTest()
+        setSpeakerTestSeconds(SPEAKER_TEST_DURATION_SECONDS)
+        setNotice('Đã phát xong âm thanh thử 5 giây.')
+      }
+      oscillator.start()
+      oscillator.stop(audioContext.currentTime + SPEAKER_TEST_DURATION_SECONDS)
+    } catch (speakerError) {
+      if (speakerTestRunIdRef.current === runId) {
+        stopSpeakerTest()
+        setError(`Không thể phát âm thanh thử: ${errorMessage(speakerError)}`)
       }
     }
   }
@@ -1873,7 +2024,7 @@ function App() {
           }
 
           // Persist encrypted RECORDED draft BEFORE STT so network failures never lose recorded audio.
-          const draftKey = buildTurnDraftKey(ticket.id, question.questionId, currentFollowUpIndex)
+          const draftKey = buildTurnDraftKey(ticket.id, question.questionId, currentFollowUpIndex, activeQuestionItemId)
           const digestPair = await sha256HexAndBase64(audio)
           const nowIso = new Date(serverNow()).toISOString()
           try {
@@ -1884,6 +2035,7 @@ function App() {
                 shiftId: ticket.shiftId,
                 studentId: ticket.studentId,
                 questionId: question.questionId,
+                questionItemId: activeQuestionItemId,
                 sectionId: question.sectionId ?? null,
                 structureSlotId: question.structureSlotId ?? null,
                 followUpIndex: currentFollowUpIndex,
@@ -1937,6 +2089,7 @@ function App() {
                 shiftId: ticket.shiftId,
                 studentId: ticket.studentId,
                 questionId: question.questionId,
+                questionItemId: activeQuestionItemId,
                 sectionId: question.sectionId ?? null,
                 structureSlotId: question.structureSlotId ?? null,
                 followUpIndex: currentFollowUpIndex,
@@ -2017,6 +2170,7 @@ function App() {
           isManuallyEdited,
           elapsed,
           timestampsWhisper,
+          activeQuestionItemId,
         )
 
         pendingTranscriptAudioRef.current = null
@@ -2024,8 +2178,11 @@ function App() {
         setTranscriptReviewPending(false)
         setTranscriptBufferRemaining(0)
 
+        const itemIndex = question.items?.findIndex((item) => item.id === activeQuestionItemId) ?? -1
+        const nextItem = itemIndex >= 0 ? question.items?.[itemIndex + 1] : undefined
+        const questionFullyAnswered = !question.items?.length || !nextItem
         const updatedCompletedMainIds =
-          currentFollowUpIndex === 0 && !completedMainIdsRef.current.includes(question.questionId)
+          currentFollowUpIndex === 0 && questionFullyAnswered && !completedMainIdsRef.current.includes(question.questionId)
             ? [...completedMainIdsRef.current, question.questionId]
             : completedMainIdsRef.current
         if (updatedCompletedMainIds !== completedMainIdsRef.current) {
@@ -2040,6 +2197,12 @@ function App() {
             rawVoiceTranscript,
             finalTranscript,
           }
+        }
+
+        if (currentFollowUpIndex === 0 && nextItem) {
+          setActiveQuestionItemId(nextItem.id)
+          setNotice(`Đã lưu câu ${itemIndex + 1}. Tiếp tục câu ${itemIndex + 2}.`)
+          return { questionId: question.questionId, followUpIndex: currentFollowUpIndex, rawVoiceTranscript, finalTranscript }
         }
 
         // Check AI Follow-Up if enabled and allowed
@@ -2095,15 +2258,19 @@ function App() {
         }
 
         setActiveFollowUp(null)
+        setActiveQuestionItemId(null)
         const nextUnansweredIndex = ticket.questions.findIndex(
-          (q) => !updatedCompletedMainIds.includes(q.questionId),
+          (q) => !updatedCompletedMainIds.includes(q.questionId)
+            && (!ticket.activeSlotId || q.structureSlotId === ticket.activeSlotId),
         )
         if (nextUnansweredIndex < 0) {
           initialTranscriptRef.current = ''
           transcriptDraftRef.current = ''
           setInitialTranscript('')
           setTranscriptDraft('')
-          setNotice('Đã hoàn thành toàn bộ câu hỏi. Nhấn "Nộp bài và khóa kiosk" để kết thúc.')
+          setNotice(ticket.activeSlotId
+            ? 'Đã hoàn thành các câu hỏi trong Slot hiện tại. Nhấn "Hoàn thành Slot" để tiếp tục.'
+            : 'Đã hoàn thành toàn bộ câu hỏi. Nhấn "Nộp bài và khóa kiosk" để kết thúc.')
           return {
             questionId: question.questionId,
             followUpIndex: currentFollowUpIndex,
@@ -2170,6 +2337,132 @@ function App() {
         completeQuestionPromiseRef.current = null
       }
     }
+  }
+
+  async function playCachedExamMedia(objectKey: string): Promise<void> {
+    const currentTicket = ticketRef.current
+    const activeSlot = currentTicket?.slotStates?.find(
+      (slot) => slot.slotId === currentTicket.activeSlotId || slot.status === 'IN_PROGRESS',
+    )
+    if (!currentTicket || !activeSlot) throw new Error('Không xác định được Slot đang làm.')
+    const counter = await apiClient.consumeSlotAudioPlay(currentTicket.id, activeSlot.slotId)
+    setTicket({
+      ...currentTicket,
+      slotStates: currentTicket.slotStates?.map((slot) => slot.slotId === activeSlot.slotId
+        ? { ...slot, audioPlayCount: counter.audioPlayCount, remainingAudioPlays: counter.remainingAudioPlays,
+            maxAudioPlays: counter.maxAudioPlays, lastAudioPlayedAt: counter.lastAudioPlayedAt }
+        : slot),
+    })
+    const objectUrl = await createCachedMediaObjectUrl(currentTicket.id, objectKey)
+    try {
+      const audio = new Audio(objectUrl)
+      await new Promise<void>((resolve, reject) => {
+        audio.onended = () => resolve()
+        audio.onerror = () => reject(new Error('Không phát được dữ liệu âm thanh đã tải.'))
+        void audio.play().catch(reject)
+      })
+    } finally {
+      URL.revokeObjectURL(objectUrl)
+    }
+  }
+
+  async function saveWritingAnswer(writtenAnswerText: string, finalize: boolean): Promise<void> {
+    const currentTicket = ticketRef.current
+    const question = currentTicket?.questions[questionIndex]
+    if (!currentTicket || !question || question.gradingMode !== 'TEXT_RUBRIC') return
+    const text = writtenAnswerText.trimEnd()
+    const elapsed = questionStartedAt ? Math.max(1, Math.round((serverNow() - questionStartedAt) / 1000)) : 1
+    const digest = await sha256HexAndBase64(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+    const local = await loadWritingDraft(currentTicket.id, question.questionId, activeQuestionItemId)
+    const serverVersion = question.savedWritingDraft?.draftVersion ?? 0
+    const draftVersion = Math.max(local?.draftVersion ?? 0, serverVersion) + 1
+    await saveWritingDraft({
+      ticketId: currentTicket.id, questionId: question.questionId, questionItemId: activeQuestionItemId,
+      writtenAnswerText: text, draftVersion, timeSpentSeconds: elapsed,
+      contentHash: digest.hex, updatedAt: new Date(serverNow()).toISOString(),
+    })
+    if (!isOnline) {
+      setNotice('Đã lưu bản viết được mã hóa trên máy. Hệ thống sẽ đồng bộ khi có mạng.')
+      return
+    }
+    setBusy(true)
+    try {
+      const saved = await apiClient.saveWritingDraft(currentTicket.id, question.questionId, {
+        questionItemId: activeQuestionItemId, writtenAnswerText: text, draftVersion,
+        timeSpentSeconds: elapsed, contentHash: digest.hex,
+      })
+      if (!finalize) {
+        setNotice('Đã đồng bộ bản viết lên máy chủ.')
+        return
+      }
+      await apiClient.submitQuestionAnswer(currentTicket.id, question.questionId, {
+        followUpIndex: 0, parentSubmissionId: null, questionItemId: activeQuestionItemId,
+        audioObjectKey: null, audioHashSha256: null, initialVoiceTranscript: null,
+        transcriptWhisper: '', timestampsWhisper: null, timeSpentSeconds: elapsed,
+        isManuallyEdited: false, writtenAnswerText: text, draftVersion: saved.draftVersion,
+      })
+      await deleteWritingDraft(currentTicket.id, question.questionId, activeQuestionItemId)
+      const completed = completedMainIdsRef.current.includes(question.questionId)
+        ? completedMainIdsRef.current
+        : [...completedMainIdsRef.current, question.questionId]
+      completedMainIdsRef.current = completed
+      setCompletedMainIds(completed)
+      const next = currentTicket.questions.findIndex((candidate) => !completed.includes(candidate.questionId))
+      if (next >= 0) setQuestionIndex(next)
+      else setNotice('Đã hoàn thành toàn bộ câu hỏi. Bạn có thể nộp bài.')
+    } catch (writingError) {
+      setError(errorMessage(writingError))
+      throw writingError
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function completeActiveSlot(
+    reason: 'MANUAL_NEXT' | 'SLOT_TIMEOUT',
+    confirmUnanswered: boolean,
+  ): Promise<void> {
+    const currentTicket = ticketRef.current
+    const activeSlot = currentTicket?.slotStates?.find(
+      (slot) => slot.slotId === currentTicket.activeSlotId || slot.status === 'IN_PROGRESS',
+    )
+    if (!currentTicket || !activeSlot || sectionTransitionInFlightRef.current) return
+    sectionTransitionInFlightRef.current = true
+    setBusy(true)
+    let completeSectionAfterSlot = false
+    try {
+      const activeQuestion = currentTicket.questions[questionIndex]
+      if (activeQuestion?.gradingMode === 'TEXT_RUBRIC' || activeQuestion?.archetypeCode === 'TEXT_WRITING') {
+        const localDraft = await loadWritingDraft(currentTicket.id, activeQuestion.questionId, activeQuestionItemId)
+        if (localDraft?.writtenAnswerText.trim()) {
+          await saveWritingAnswer(localDraft.writtenAnswerText, true)
+        }
+      }
+      if (recordingRef.current || pendingTranscriptAudioRef.current) await completeQuestion(true)
+      const response = await apiClient.completeSlot(currentTicket.id, activeSlot.slotId, { reason, confirmUnanswered })
+      const updatedTicket = {
+        ...currentTicket, activeSlotId: response.activeSlotId, activeSectionId: response.activeSectionId,
+        slotStates: response.slotStates, sectionStates: response.sectionStates,
+      }
+      setTicket(updatedTicket)
+      setActiveQuestionItemId(null)
+      setActiveFollowUp(null)
+      if (response.activeSlotId) {
+        const firstQuestionInNextSlot = updatedTicket.questions.findIndex(
+          (candidate) => candidate.structureSlotId === response.activeSlotId
+            && !completedMainIdsRef.current.includes(candidate.questionId),
+        )
+        if (firstQuestionInNextSlot >= 0) setQuestionIndex(firstQuestionInNextSlot)
+      }
+      completeSectionAfterSlot = response.allSlotsInSectionFinished
+    } catch (slotError) {
+      if (isSlotLockedError(slotError) || isSectionLockedError(slotError)) await syncTicketStateFromServer(currentTicket)
+      else setError(errorMessage(slotError))
+    } finally {
+      sectionTransitionInFlightRef.current = false
+      setBusy(false)
+    }
+    if (completeSectionAfterSlot) await completeActiveSection('MANUAL_NEXT', true)
   }
 
   async function completeActiveSection(
@@ -2605,6 +2898,9 @@ function App() {
               onChangePassword={handleChangePassword}
               onCancelChangePassword={handleCancelChangePassword}
               onRetryRuntime={retryRuntimeInit}
+              testingSpeaker={testingSpeaker}
+              speakerTestSeconds={speakerTestSeconds}
+              onTestSpeaker={startSpeakerTest}
             />
           ) : null}
 
@@ -2651,6 +2947,7 @@ function App() {
                 pendingTurnDraftsCount === 0
               }
               refreshingTicket={refreshingLobbyTicket}
+              mediaCacheState={mediaCacheState}
               onStart={startExam}
               onResumeSubmit={() => submitExam(false)}
               onRefreshTicket={refreshLobbyTicket}
@@ -2678,11 +2975,21 @@ function App() {
               remainingSeconds={getExamRemainingSeconds(ticket, clockNow)}
               examRemainingSeconds={getExamRemainingSeconds(ticket, clockNow)}
               sectionRemainingSeconds={getSectionRemainingSeconds(ticket, clockNow)}
+              slotRemainingSeconds={(() => {
+                const slot = ticket.slotStates?.find((item) => item.slotId === ticket.activeSlotId || item.status === 'IN_PROGRESS')
+                if (!slot) return null
+                if (slot.deadlineUtc) return Math.max(0, Math.floor((Date.parse(slot.deadlineUtc) - clockNow) / 1000))
+                return slot.remainingSeconds
+              })()}
               isOnline={isOnline}
               pendingTurnDraftsCount={pendingTurnDraftsCount}
               transcriptReviewPending={transcriptReviewPending}
               transcriptBufferRemaining={transcriptBufferRemaining}
               onToggleRecording={handleToggleRecording}
+              activeQuestionItemId={activeQuestionItemId}
+              onSelectQuestionItem={setActiveQuestionItemId}
+              onSaveWriting={saveWritingAnswer}
+              onPlayMedia={playCachedExamMedia}
               onTranscript={handleTranscriptChange}
               onRestoreOriginalTranscript={handleRestoreOriginalTranscript}
               onComplete={async () => {
@@ -2692,6 +2999,7 @@ function App() {
               onAdvanceSection={(confirmUnanswered) =>
                 completeActiveSection('MANUAL_NEXT', confirmUnanswered)
               }
+              onAdvanceSlot={(confirmUnanswered) => completeActiveSlot('MANUAL_NEXT', confirmUnanswered)}
             />
           ) : null}
 
@@ -2747,4 +3055,5 @@ function App() {
 }
 
 export default App
-const MIC_TEST_DURATION_SECONDS = 10
+const MIC_TEST_DURATION_SECONDS = 5
+const SPEAKER_TEST_DURATION_SECONDS = 5

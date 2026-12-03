@@ -588,6 +588,18 @@ test('B5: SignInScreen gates login until runtime-info resolves and preserves aut
     }
   }
   globalThis.AudioContext = class FakeAudioContext {
+    currentTime = 0
+    destination = {}
+    resume() { return Promise.resolve() }
+    createOscillator() {
+      return {
+        frequency: { setValueAtTime() {} }, connect() {}, start() {},
+        stop() { queueMicrotask(() => this.onended?.()) }, onended: null,
+      }
+    }
+    createGain() {
+      return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {} }
+    }
     createAnalyser() {
       return { fftSize: 2048, getByteTimeDomainData: (arr) => arr.fill(160) }
     }
@@ -739,7 +751,7 @@ test('B5: SignInScreen gates login until runtime-info resolves and preserves aut
 
     // Run mic test & check-in: auth token MUST still be intact and checkIn MUST send the synced deviceId
     await act(async () => {
-      dom.clickEl(dom.findButton(container, 'Kiểm tra micro (10s)'))
+      dom.clickEl(dom.findButton(container, 'Kiểm tra micro (5s)'))
       await new Promise((r) => setTimeout(r, 20))
     })
     await act(async () => {

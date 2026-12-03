@@ -20,6 +20,9 @@ interface SignInScreenProps {
   onChangePassword: (event: FormEvent<HTMLFormElement>) => Promise<void>
   onCancelChangePassword: () => void
   onRetryRuntime?: () => void
+  testingSpeaker?: boolean
+  speakerTestSeconds?: number
+  onTestSpeaker?: () => Promise<void>
 }
 
 export function SignInScreen({
@@ -41,6 +44,9 @@ export function SignInScreen({
   onChangePassword,
   onCancelChangePassword,
   onRetryRuntime,
+  testingSpeaker = false,
+  speakerTestSeconds = 0,
+  onTestSpeaker,
 }: SignInScreenProps) {
   const [showPassword, setShowPassword] = useState(false)
   const [showNewPassword, setShowNewPassword] = useState(false)
@@ -194,6 +200,17 @@ export function SignInScreen({
           </button>
         ) : null}
       </form>
+
+      {!mustChangePassword ? (
+        <button
+          className="auth-sound-test"
+          type="button"
+          onClick={() => void onTestSpeaker?.()}
+          disabled={testingSpeaker || !onTestSpeaker}
+        >
+          {testingSpeaker ? `Đang phát âm thanh (${speakerTestSeconds}/5s)…` : 'Kiểm tra âm thanh (5s)'}
+        </button>
+      ) : null}
 
       <div className="auth-footer">
         <span>Ứng dụng thi vấn đáp chính thức</span>

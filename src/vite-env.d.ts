@@ -68,6 +68,15 @@ declare global {
     status: number
   }
 
+  interface KioskR2DownloadResponse {
+    ok: boolean
+    status: number
+    statusText: string
+    contentType: string
+    data: ArrayBuffer
+    errorMessage?: string
+  }
+
   interface KioskApi {
     getRuntimeInfo: () => Promise<KioskRuntimeInfo | null>
     getSecuritySnapshot: () => Promise<KioskSecuritySnapshot | null>
@@ -78,6 +87,7 @@ declare global {
     enterAuthenticatedMode?: () => Promise<boolean>
     enterSignInMode?: () => Promise<boolean>
     uploadAudioToR2: (request: KioskR2UploadRequest) => Promise<KioskR2UploadResponse>
+    downloadMediaFromR2: (downloadUrl: string) => Promise<KioskR2DownloadResponse>
   }
 
   interface Window {

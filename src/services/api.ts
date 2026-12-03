@@ -16,19 +16,28 @@ import type {
   ByodConflictCode,
   CompleteTicketSectionRequest,
   CompleteTicketSectionResponse,
+  CompleteTicketSlotRequest,
+  CompleteTicketSlotResponse,
+  ConsumeSlotAudioPlayResponse,
   ExamAnswer,
   ExamTicketResponse,
   KioskHeartbeatRequest,
   KioskHeartbeatResponse,
   KioskExamSection,
+  KioskMediaPreCacheItem,
   KioskSectionState,
+  KioskSlotState,
   OfficialExamNextFollowUpResponse,
   OfficialExamTicketStateResponse,
   StudentWorkstationTicket,
+  SaveWritingDraftRequest,
+  SaveWritingDraftResponse,
+  RefreshMediaUrlsResponse,
   SubmissionStatus,
   SubmitQuestionAnswerRequest,
   SubmitQuestionAnswerResponse,
   SubmitResponse,
+  WorkstationExamQuestion,
   WorkstationFollowUpItem,
 } from '../types/official-exam.types'
 import type { SpeechTranscriptionResult } from '../types/speech.types'
@@ -82,6 +91,18 @@ export function isSectionLockedError(error: unknown): boolean {
   const combined = `${error.problem.type ?? ''} ${error.problem.detail ?? ''} ${error.problem.errorCode ?? ''} ${error.message}`.toUpperCase()
   return combined.includes('SECTION_LOCKED') || combined.includes('SECTION-LOCKED')
 }
+
+function isConflictCode(error: unknown, code: string): boolean {
+  if (!(error instanceof ApiProblemError) || error.status !== 409) return false
+  const combined = `${error.problem.type ?? ''} ${error.problem.detail ?? ''} ${error.problem.errorCode ?? ''} ${error.message}`.toUpperCase()
+  return combined.includes(code) || combined.includes(code.replaceAll('_', '-'))
+}
+
+export function isSlotLockedError(error: unknown): boolean { return isConflictCode(error, 'SLOT_LOCKED') }
+export function isAudioPlayLimitExceededError(error: unknown): boolean { return isConflictCode(error, 'AUDIO_PLAY_LIMIT_EXCEEDED') }
+export function isStaleDraftVersionError(error: unknown): boolean { return isConflictCode(error, 'STALE_DRAFT_VERSION') }
+export function isUnansweredSectionError(error: unknown): boolean { return isConflictCode(error, 'UNANSWERED_QUESTIONS_IN_SECTION') }
+export function isUnansweredSlotError(error: unknown): boolean { return isConflictCode(error, 'UNANSWERED_QUESTIONS_IN_SLOT') }
 
 export function isKioskUpgradeRequiredError(error: unknown): boolean {
   if (!(error instanceof ApiProblemError) || error.status !== 426) return false
@@ -434,6 +455,38 @@ export class ApiClient {
     return normalizeCompleteTicketSectionResponse(unwrap<unknown>(payload))
   }
 
+  async completeSlot(ticketId: string, slotId: string, request: CompleteTicketSlotRequest): Promise<CompleteTicketSlotResponse> {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/slots/${encodeURIComponent(slotId)}/complete`,
+      { method: 'POST', body: request },
+    )
+    return normalizeCompleteTicketSlotResponse(unwrap<unknown>(payload))
+  }
+
+  async consumeSlotAudioPlay(ticketId: string, slotId: string, clientAttemptId?: string): Promise<ConsumeSlotAudioPlayResponse> {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/slots/${encodeURIComponent(slotId)}/consume-audio-play`,
+      { method: 'POST', body: clientAttemptId ? { clientAttemptId } : {} },
+    )
+    return normalizeConsumeSlotAudioPlayResponse(unwrap<unknown>(payload))
+  }
+
+  async saveWritingDraft(ticketId: string, questionId: string, request: SaveWritingDraftRequest): Promise<SaveWritingDraftResponse> {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/questions/${encodeURIComponent(questionId)}/writing-draft`,
+      { method: 'PUT', body: request },
+    )
+    return normalizeSaveWritingDraftResponse(unwrap<unknown>(payload))
+  }
+
+  async refreshMediaUrls(ticketId: string): Promise<RefreshMediaUrlsResponse> {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/media-urls`,
+      { method: 'POST', body: {} },
+    )
+    return normalizeRefreshMediaUrlsResponse(unwrap<unknown>(payload))
+  }
+
   async logAntiCheat(request: AntiCheatLogRequest): Promise<ExamAntiCheatLogResponse> {
     const payload = await this.request<unknown>('/official-exams/anti-cheat/log', {
       method: 'POST',
@@ -481,6 +534,7 @@ export class ApiClient {
     questionId: string,
     followUpIndex: number,
     expectedSha256Base64?: string | null,
+    questionItemId?: string | null,
   ): Promise<AudioUploadAuthorization> {
     const payload = await this.request<unknown>(
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/questions/${encodeURIComponent(questionId)}/audio-upload-authorizations`,
@@ -488,6 +542,7 @@ export class ApiClient {
         method: 'POST',
         body: {
           followUpIndex,
+          questionItemId: questionItemId ?? null,
           ...(expectedSha256Base64 ? { expectedSha256Base64 } : {}),
         },
       },
@@ -589,8 +644,9 @@ export class ApiClient {
       ticketId: requiredString(record, 'ticketId', 'Phản hồi thiếu mã vé.'),
       questionId: requiredAnyString(record, ['examQuestionId', 'questionId'], 'Phản hồi thiếu mã câu hỏi.'),
       followUpIndex: requiredNumber(record, 'followUpIndex', 'Phản hồi thiếu followUpIndex.'),
-      audioObjectKey: requiredString(record, 'audioObjectKey', 'Phản hồi thiếu audioObjectKey.'),
-      audioHashSha256: requiredString(record, 'audioHashSha256', 'Phản hồi thiếu audioHashSha256.'),
+      questionItemId: nullableString(record, 'questionItemId'),
+      audioObjectKey: nullableString(record, 'audioObjectKey'),
+      audioHashSha256: nullableString(record, 'audioHashSha256'),
       status: requiredString(record, 'status', 'Phản hồi thiếu trạng thái.'),
       canRequestFollowUp: record.canRequestFollowUp === true,
     }
@@ -809,6 +865,52 @@ function normalizeSectionStates(payload: unknown): KioskSectionState[] {
   return Array.isArray(payload) ? payload.map(normalizeSectionState) : []
 }
 
+function normalizeSlotState(payload: unknown): KioskSlotState {
+  const record = unwrapRecord(payload, 'Trạng thái Slot thi không hợp lệ.')
+  const status = requiredString(record, 'status', 'Trạng thái Slot thi thiếu status.')
+  if (!['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED', 'TIMED_OUT'].includes(status)) throw new Error('Trạng thái Slot thi không được hỗ trợ.')
+  return {
+    slotStateId: requiredString(record, 'slotStateId', 'Trạng thái Slot thi thiếu mã.'),
+    sectionStateId: requiredString(record, 'sectionStateId', 'Trạng thái Slot thi thiếu sectionStateId.'),
+    slotId: requiredString(record, 'slotId', 'Trạng thái Slot thi thiếu slotId.'),
+    sectionId: requiredString(record, 'sectionId', 'Trạng thái Slot thi thiếu sectionId.'),
+    slotOrderInSection: requiredNumber(record, 'slotOrderInSection', 'Trạng thái Slot thi thiếu thứ tự.'),
+    status: status as KioskSlotState['status'],
+    allocatedSeconds: optionalNumber(record, 'allocatedSeconds') ?? null,
+    carryOverSeconds: optionalNumber(record, 'carryOverSeconds') ?? 0,
+    startedAt: nullableString(record, 'startedAt'), deadlineUtc: nullableString(record, 'deadlineUtc'),
+    completedAt: nullableString(record, 'completedAt'),
+    completionReason: nullableString(record, 'completionReason') as KioskSlotState['completionReason'],
+    unusedSecondsCarriedOut: optionalNumber(record, 'unusedSecondsCarriedOut') ?? 0,
+    remainingSeconds: optionalNumber(record, 'remainingSeconds') ?? 0,
+    audioPlayCount: optionalNumber(record, 'audioPlayCount') ?? 0,
+    maxAudioPlays: optionalNumber(record, 'maxAudioPlays') ?? null,
+    remainingAudioPlays: optionalNumber(record, 'remainingAudioPlays') ?? null,
+    lastAudioPlayedAt: nullableString(record, 'lastAudioPlayedAt'),
+  }
+}
+
+function normalizeSlotStates(payload: unknown): KioskSlotState[] {
+  return Array.isArray(payload) ? payload.map(normalizeSlotState) : []
+}
+
+function normalizeMediaPreCacheItem(payload: unknown): KioskMediaPreCacheItem {
+  const record = unwrapRecord(payload, 'Media tải trước không hợp lệ.')
+  const mediaKind = requiredString(record, 'mediaKind', 'Media tải trước thiếu loại.')
+  if (mediaKind !== 'STIMULUS_AUDIO' && mediaKind !== 'ITEM_TTS_AUDIO') throw new Error('Loại media tải trước không được hỗ trợ.')
+  return {
+    questionId: requiredString(record, 'questionId', 'Media tải trước thiếu questionId.'),
+    questionItemId: nullableString(record, 'questionItemId'), mediaKind,
+    objectKey: requiredString(record, 'objectKey', 'Media tải trước thiếu objectKey.'),
+    downloadUrl: requiredString(record, 'downloadUrl', 'Media tải trước thiếu downloadUrl.'),
+    expiresAt: requiredString(record, 'expiresAt', 'Media tải trước thiếu expiresAt.'),
+  }
+}
+
+function normalizeMediaPreCache(payload: unknown): KioskMediaPreCacheItem[] {
+  return Array.isArray(payload) ? payload.map(normalizeMediaPreCacheItem) : []
+}
+
 function normalizeExamSections(payload: unknown): KioskExamSection[] {
   if (!Array.isArray(payload)) return []
   return payload.map((item) => {
@@ -819,9 +921,12 @@ function normalizeExamSections(payload: unknown): KioskExamSection[] {
       title: requiredString(record, 'title', 'Phần thi thiếu tiêu đề.'),
       description: nullableString(record, 'description'),
       durationMinutes: requiredNumber(record, 'durationMinutes', 'Phần thi thiếu thời lượng.'),
+      hasStrictSlotTimers: record.hasStrictSlotTimers === true,
+      allowSlotCarryOver: record.allowSlotCarryOver === true,
       questionIds: Array.isArray(record.questionIds)
         ? record.questionIds.filter((value): value is string => typeof value === 'string')
         : [],
+      slotIds: Array.isArray(record.slotIds) ? record.slotIds.filter((value): value is string => typeof value === 'string') : [],
     }
   })
 }
@@ -857,6 +962,35 @@ function normalizeFollowUps(rawFollowUps: unknown): WorkstationFollowUpItem[] {
       audioObjectKey: nullableString(item, 'audioObjectKey'),
       audioHashSha256: nullableString(item, 'audioHashSha256'),
     }))
+}
+
+function normalizeQuestionItems(payload: unknown) {
+  if (!Array.isArray(payload)) return []
+  return payload.map((item) => {
+    const record = unwrapRecord(item, 'Câu hỏi con không hợp lệ.')
+    return {
+      id: requiredString(record, 'id', 'Câu hỏi con thiếu id.'),
+      orderIndex: requiredNumber(record, 'orderIndex', 'Câu hỏi con thiếu thứ tự.'),
+      promptText: requiredString(record, 'promptText', 'Câu hỏi con thiếu nội dung.'),
+      internalWeight: requiredNumber(record, 'internalWeight', 'Câu hỏi con thiếu trọng số.'),
+      promptTtsAudioKey: nullableString(record, 'promptTtsAudioKey'),
+      promptTtsPresignedUrl: nullableString(record, 'promptTtsPresignedUrl'),
+      promptTtsPresignedExpiresAt: nullableString(record, 'promptTtsPresignedExpiresAt'),
+    }
+  })
+}
+
+function normalizeWritingDraftState(payload: unknown) {
+  if (payload == null) return null
+  const record = unwrapRecord(payload, 'Nháp bài viết không hợp lệ.')
+  return {
+    submissionId: requiredString(record, 'submissionId', 'Nháp bài viết thiếu submissionId.'),
+    questionId: requiredString(record, 'questionId', 'Nháp bài viết thiếu questionId.'),
+    questionItemId: nullableString(record, 'questionItemId'),
+    writtenAnswerText: typeof record.writtenAnswerText === 'string' ? record.writtenAnswerText : '',
+    draftVersion: requiredNumber(record, 'draftVersion', 'Nháp bài viết thiếu draftVersion.'),
+    savedAt: requiredString(record, 'savedAt', 'Nháp bài viết thiếu savedAt.'),
+  }
 }
 
 function normalizeAntiCheatLogResponse(
@@ -928,6 +1062,18 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
           transcriptBufferSeconds: optionalNumber(question, 'transcriptBufferSeconds') ?? null,
           hasFollowUp: typeof question.hasFollowUp === 'boolean' ? question.hasFollowUp : undefined,
           maxFollowUpQuestions: optionalNumber(question, 'maxFollowUpQuestions'),
+          archetypeCode: (nullableString(question, 'archetypeCode') ?? undefined) as WorkstationExamQuestion['archetypeCode'],
+          gradingMode: (nullableString(question, 'gradingMode') ?? undefined) as WorkstationExamQuestion['gradingMode'],
+          durationSeconds: optionalNumber(question, 'durationSeconds') ?? null,
+          prepSeconds: optionalNumber(question, 'prepSeconds') ?? null,
+          minSubItems: optionalNumber(question, 'minSubItems'), maxSubItems: optionalNumber(question, 'maxSubItems'),
+          contextSourceSlotId: nullableString(question, 'contextSourceSlotId'),
+          maxAudioPlays: optionalNumber(question, 'maxAudioPlays') ?? null,
+          allowNotepad: question.allowNotepad === true, keepStimulusVisible: question.keepStimulusVisible === true,
+          audioObjectKey: nullableString(question, 'audioObjectKey'), audioPresignedUrl: nullableString(question, 'audioPresignedUrl'),
+          audioPresignedExpiresAt: nullableString(question, 'audioPresignedExpiresAt'),
+          authoringConfigJson: nullableString(question, 'authoringConfigJson'),
+          items: normalizeQuestionItems(question.items), savedWritingDraft: normalizeWritingDraftState(question.savedWritingDraft),
         }
       })
     : []
@@ -974,6 +1120,11 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     activeSectionId: nullableString(record, 'activeSectionId'),
     sections: normalizeExamSections(record.sections),
     sectionStates: normalizeSectionStates(record.sectionStates),
+    activeSlotId: nullableString(record, 'activeSlotId'),
+    activeSlotDeadlineUtc: nullableString(record, 'activeSlotDeadlineUtc'),
+    activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
+    slotStates: normalizeSlotStates(record.slotStates),
+    mediaPreCache: normalizeMediaPreCache(record.mediaPreCache),
   }
 }
 
@@ -998,6 +1149,11 @@ function normalizeTicketResponse(payload: unknown): ExamTicketResponse {
     examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
     activeSectionId: nullableString(record, 'activeSectionId'),
     sectionStates: normalizeSectionStates(record.sectionStates),
+    activeSlotId: nullableString(record, 'activeSlotId'),
+    activeSlotDeadlineUtc: nullableString(record, 'activeSlotDeadlineUtc'),
+    activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
+    slotStates: normalizeSlotStates(record.slotStates),
+    mediaPreCache: normalizeMediaPreCache(record.mediaPreCache),
     autoSubmittedOnTimeout: record.autoSubmittedOnTimeout === true,
   }
 }
@@ -1041,6 +1197,11 @@ function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse
     activeSectionDeadlineUtc: nullableString(record, 'activeSectionDeadlineUtc'),
     activeSectionRemainingSeconds: optionalNumber(record, 'activeSectionRemainingSeconds') ?? null,
     sectionStates: normalizeSectionStates(record.sectionStates),
+    activeSlotId: nullableString(record, 'activeSlotId'),
+    activeSlotDeadlineUtc: nullableString(record, 'activeSlotDeadlineUtc'),
+    activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
+    slotStates: normalizeSlotStates(record.slotStates),
+    mediaPreCache: normalizeMediaPreCache(record.mediaPreCache),
   }
 }
 
@@ -1063,6 +1224,10 @@ function normalizeHeartbeatResponse(payload: unknown): KioskHeartbeatResponse {
     activeSectionDeadlineUtc: nullableString(record, 'activeSectionDeadlineUtc'),
     activeSectionRemainingSeconds: optionalNumber(record, 'activeSectionRemainingSeconds') ?? null,
     sectionStates: normalizeSectionStates(record.sectionStates),
+    activeSlotId: nullableString(record, 'activeSlotId'),
+    activeSlotDeadlineUtc: nullableString(record, 'activeSlotDeadlineUtc'),
+    activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
+    slotStates: normalizeSlotStates(record.slotStates),
   }
 }
 
@@ -1074,6 +1239,9 @@ function normalizeCompleteTicketSectionResponse(payload: unknown): CompleteTicke
     nextSection: record.nextSection == null ? null : normalizeSectionState(record.nextSection),
     unusedSecondsCarriedOver: optionalNumber(record, 'unusedSecondsCarriedOver') ?? 0,
     activeSectionId: nullableString(record, 'activeSectionId'),
+    activeSlotId: nullableString(record, 'activeSlotId'),
+    activeSlotDeadlineUtc: nullableString(record, 'activeSlotDeadlineUtc'),
+    activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
     allSectionsFinished: record.allSectionsFinished === true,
     serverUtcNow: requiredAnyString(
       record,
@@ -1081,5 +1249,54 @@ function normalizeCompleteTicketSectionResponse(payload: unknown): CompleteTicke
       'Phản hồi hoàn thành Phần thiếu thời gian máy chủ.',
     ),
     sectionStates: normalizeSectionStates(record.sectionStates),
+    slotStates: normalizeSlotStates(record.slotStates),
+  }
+}
+
+function normalizeCompleteTicketSlotResponse(payload: unknown): CompleteTicketSlotResponse {
+  const record = unwrapRecord(payload, 'Phản hồi hoàn thành Slot thi không hợp lệ.')
+  return {
+    ticketId: requiredString(record, 'ticketId', 'Phản hồi hoàn thành Slot thiếu ticketId.'),
+    completedSlot: normalizeSlotState(record.completedSlot),
+    nextSlot: record.nextSlot == null ? null : normalizeSlotState(record.nextSlot),
+    unusedSecondsCarriedOver: optionalNumber(record, 'unusedSecondsCarriedOver') ?? 0,
+    activeSlotId: nullableString(record, 'activeSlotId'), activeSectionId: nullableString(record, 'activeSectionId'),
+    allSlotsInSectionFinished: record.allSlotsInSectionFinished === true,
+    serverUtcNow: requiredAnyString(record, ['serverUtcNow', 'serverNowUtc', 'serverTimeUtc'], 'Phản hồi hoàn thành Slot thiếu thời gian máy chủ.'),
+    sectionStates: normalizeSectionStates(record.sectionStates), slotStates: normalizeSlotStates(record.slotStates),
+  }
+}
+
+function normalizeConsumeSlotAudioPlayResponse(payload: unknown): ConsumeSlotAudioPlayResponse {
+  const record = unwrapRecord(payload, 'Phản hồi lượt nghe audio không hợp lệ.')
+  return {
+    ticketId: requiredString(record, 'ticketId', 'Phản hồi lượt nghe thiếu ticketId.'),
+    slotId: requiredString(record, 'slotId', 'Phản hồi lượt nghe thiếu slotId.'),
+    audioPlayCount: requiredNumber(record, 'audioPlayCount', 'Phản hồi lượt nghe thiếu audioPlayCount.'),
+    maxAudioPlays: requiredNumber(record, 'maxAudioPlays', 'Phản hồi lượt nghe thiếu maxAudioPlays.'),
+    remainingAudioPlays: requiredNumber(record, 'remainingAudioPlays', 'Phản hồi lượt nghe thiếu remainingAudioPlays.'),
+    lastAudioPlayedAt: requiredString(record, 'lastAudioPlayedAt', 'Phản hồi lượt nghe thiếu thời điểm.'),
+  }
+}
+
+function normalizeSaveWritingDraftResponse(payload: unknown): SaveWritingDraftResponse {
+  const record = unwrapRecord(payload, 'Phản hồi lưu nháp bài viết không hợp lệ.')
+  return {
+    submissionId: requiredString(record, 'submissionId', 'Phản hồi lưu nháp thiếu submissionId.'),
+    ticketId: requiredString(record, 'ticketId', 'Phản hồi lưu nháp thiếu ticketId.'),
+    questionId: requiredString(record, 'questionId', 'Phản hồi lưu nháp thiếu questionId.'),
+    questionItemId: nullableString(record, 'questionItemId'),
+    draftVersion: requiredNumber(record, 'draftVersion', 'Phản hồi lưu nháp thiếu draftVersion.'),
+    wordCount: requiredNumber(record, 'wordCount', 'Phản hồi lưu nháp thiếu wordCount.'),
+    savedAt: requiredString(record, 'savedAt', 'Phản hồi lưu nháp thiếu savedAt.'), idempotentReplay: record.idempotentReplay === true,
+  }
+}
+
+function normalizeRefreshMediaUrlsResponse(payload: unknown): RefreshMediaUrlsResponse {
+  const record = unwrapRecord(payload, 'Phản hồi làm mới media không hợp lệ.')
+  return {
+    ticketId: requiredString(record, 'ticketId', 'Phản hồi media thiếu ticketId.'),
+    serverUtcNow: requiredAnyString(record, ['serverUtcNow', 'serverNowUtc', 'serverTimeUtc'], 'Phản hồi media thiếu thời gian máy chủ.'),
+    mediaPreCache: normalizeMediaPreCache(record.mediaPreCache),
   }
 }

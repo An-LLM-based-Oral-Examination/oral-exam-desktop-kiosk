@@ -4,7 +4,9 @@
 > **Phân hệ:** `oral-exam-desktop-kiosk` (Electron 45 + React 19 + Vite 8 + TypeScript + `.NET 8 Oes.WindowsAgent`)
 > **Ngày cập nhật:** 02/12/2026
 > **Nhánh tích hợp chuẩn:** `develop` (mọi thành viên tách nhánh `feat/...` hoặc `fix/...` từ `develop` mới nhất và mở PR để Team Leader review)
-> **Mức độ hoàn thiện hiện tại:** **~97% phần lõi nghiệp vụ; ~88–90% mức sẵn sàng Go-Live** — build & `80/80` unit/contract tests đang PASS; Stabilization Gate `DK-FIX-01..03` đã PASS, gồm E2E provider thật với 2 câu phụ. Còn hiệu chỉnh mic thực địa và đóng gói `.exe` trên máy Windows sạch trước Go-Live.
+> **Mức độ hoàn thiện hiện tại:** **~98% phần lõi nghiệp vụ; ~90–92% mức sẵn sàng Go-Live** — Stabilization Gate `DK-FIX-01..03`, E2E V4.1 có media R2 thật và E2E DK-11 đều PASS ngày 03/12/2026. Còn quality gate tổng sau thay đổi, hiệu chỉnh mic thực địa và nghiệm thu `.exe` trên máy Windows sạch trước Go-Live.
+
+> **Truy vết ngoại lệ Backend:** Mọi thay đổi Backend phục vụ DK-11/V4.1, điểm gọi từ Desktop và lý do nghiệp vụ được duy trì tại [`BACKEND_INTEGRATION_CHANGE_REPORT.md`](./BACKEND_INTEGRATION_CHANGE_REPORT.md). Contract member ban đầu cấm team Desktop sửa Backend; các thay đổi này chỉ được thực hiện sau khi chủ dự án cấp quyền riêng và vẫn cần Backend owner review trước khi merge.
 > **Quyết định kiến trúc đã chốt cho đợt Go-Live MF-04 v3:**
 > 1. **Nền tảng Production:** Chỉ hỗ trợ **Windows 10/11 x64** (không phát hành macOS cho luồng thi thật).
 > 2. **Đăng nhập Kiosk:** Giữ nguyên **2 ô `username + password` $\to$ `GET /api/v1/official-exams/tickets/current`** khớp 100% Backend v3. Cụm `ExamCode` + `SemesterType` (`BE-OE-01..05` / `DK-00`) **hoãn sang đợt v3.1** (không làm blocker).
@@ -30,8 +32,8 @@ Desktop Kiosk là repo độc lập, kết nối chung Backend `.NET 8` (`https:
 
 ```mermaid
 flowchart LR
-  SignIn["Đăng nhập SV 2 ô (/auth/kiosk/password-login)"] --> Ticket["Lấy vé thi (GET /tickets/current)"]
-  Ticket --> PreCheck["PreCheck: Chọn & Test mic 30s >= 60 dB + Quét Windows Agent"]
+  SignIn["Đăng nhập SV 2 ô + nghe thử tai nghe 5s tùy chọn"] --> Ticket["Lấy vé thi (GET /tickets/current)"]
+  Ticket --> PreCheck["PreCheck: Test mic 5s >= 60 dB + Quét Windows Agent"]
   PreCheck --> CheckIn["Điểm danh BYOD (khóa 1 máy + 1 phiên + mở Phần 1 / fast-forward)"]
   CheckIn --> Lobby["Phòng chờ (auto-poll 5s chờ mở ca/phát đề)"]
   Lobby --> Exam["Làm bài nhiều Phần (2 đồng hồ + Policy theo từng câu + Carry-Over)"]
@@ -61,7 +63,7 @@ flowchart LR
 - [x] Phân loại và xử lý đủ 3 lỗi xung đột BYOD `HTTP 409`: `DEVICE_MISMATCH`, `DEVICE_IN_USE_OTHER_TICKET`, `ACTIVE_SESSION_CONFLICT`.
 
 ### 2.2. Thiết Bị, Phòng Chờ, Làm Bài & Nền Tảng MF-04 v3 (Đã hoàn tất trên nhánh team)
-- [x] **PreCheckScreen & Chọn Microphone (`DK-08` — phần code + unit test đã xong):** Dropdown chọn mic (`enumerateDevices`) dùng chung cho test mic 30s (`≥ 60 dB`) và toàn bộ lượt ghi âm; đổi/ngắt thiết bị tự hủy trạng thái đạt và yêu cầu đo lại; tách `testingMic` + `micTestRunIdRef` cùng nút `Quay về đăng nhập` thoát sạch không rò rỉ `MediaStream`/`AudioContext`.
+- [x] **PreCheckScreen, Microphone & Tai nghe (`DK-08` — phần code + unit test đã xong):** Dropdown chọn mic (`enumerateDevices`) dùng chung cho test mic 5s (`≥ 60 dB`) và toàn bộ lượt ghi âm; nút phát âm thử tai nghe 5s nằm tại màn hình đăng nhập, không yêu cầu xác nhận và không chặn đăng nhập; đổi/ngắt thiết bị tự hủy trạng thái mic đạt; quay về đăng nhập hủy sạch `MediaStream`/`AudioContext`.
 - [x] **Nền tảng MF-04 v3 Contract-First (`DK-V3-01`, `DK-V3-03` xong; `DK-V3-02` đã xong helper + test):** Đã tách types rõ ràng (`official-exam.types.ts`, `offline-draft.types.ts`), parser additive nhận `sections[]`/`sectionStates[]`/slot + fallback legacy, thêm `completeSection` + phân loại lỗi `409 SECTION_LOCKED`, và viết helper `resolveQuestionPolicy` kèm unit test policy hỗn hợp.
 - [x] **WaitingTicketScreen & LobbyScreen:** Chờ cấp vé (`404`), check-in, auto-poll 5s, dừng polling khi ca `completed`/`cancelled`, khóa ngay khi vé `LOCKED`, chuyển màn nộp khi `SUBMITTED`.
 - [x] **Persist-First, Offline AES-GCM & Upload R2:** Lưu bản nháp âm thanh + metadata mã hóa `AES-256-GCM` vào IndexedDB trước khi gọi STT/upload; upload R2 qua Electron Main IPC (`*.r2.cloudflarestorage.com`, ≤ 26 MiB, `redirect: 'error'`, SHA-256 hex + Base64, idempotent `412`); `SubmittedScreen` 0% lộ điểm và chỉ mở nút thoát sau khi Backend xác nhận `SUBMITTED`.
@@ -78,9 +80,9 @@ flowchart LR
 | TypeScript (`tsc` app + node) | **PASS (0 lỗi)** | Kiểm tra trên `tsconfig.app.json` & `tsconfig.node.json` |
 | Build Electron + Renderer (`vite`) | **PASS** | Xuất `dist-electron/{main,preload}.cjs` & `dist/` |
 | Build Native `Oes.WindowsAgent` (.NET 8 Release) | **PASS (0 warning, 0 error)** | Đã test `--probe` & `--watch --parent-pid` |
-| Unit & Contract Tests (`npm run verify`) | **PASS (`80/80`, 0 fail, 0 skip)** | Chạy lại ngày 2026-12-02; TypeScript, Electron/Renderer, Windows Agent Release và toàn bộ test đều PASS |
+| Unit & Contract Tests (`npm run verify`) | **PASS (`91/91`, 0 fail, 0 skip)** | Chạy lại ngày 03/12/2026; TypeScript, Electron/Renderer, Windows Agent Release và toàn bộ test đều PASS |
 | Red-Team Security Audit | **PASS (Vòng 3 — 0 🔴, 0 🟡)** | Đã thẩm định đối kháng chéo BE + Web + Desktop |
-| E2E thật (Electron + BE v3 + PG16 + R2) | **PASS — STABILIZATION** | PASS health Main IPC → đăng nhập → mic 10s → không POST anti-cheat trước check-in → R2/SHA-256 → câu chính + câu phụ #1 + câu phụ #2 → `SUBMITTED`; provider Gemini thật, STT dùng fixture xác định riêng cho bài test follow-up. Không có HTTP/CORS error và dữ liệu PG/R2/IndexedDB đã reset sạch |
+| E2E thật (Electron + BE v3 + PG16 + R2) | **PASS — STABILIZATION** | PASS health Main IPC → âm thử tai nghe 5s tùy chọn tại đăng nhập → đăng nhập → mic 5s → không POST anti-cheat trước check-in → R2/SHA-256 → câu chính + câu phụ #1 + câu phụ #2 → `SUBMITTED`; provider Gemini thật, STT dùng fixture xác định riêng cho bài test follow-up. Không có HTTP/CORS error và dữ liệu PG/R2/IndexedDB đã reset sạch |
 | Cài thử `.exe` NSIS trên máy Windows sạch | **CHƯA CHẠY** | Cần nghiệm thu thực địa trên máy không cài Node/.NET SDK |
 
 ---
@@ -103,10 +105,10 @@ flowchart LR
 ### Giai đoạn 2 — Độ Tin Cậy Phòng Thi & Hardening Windows (Ngày 4–7)
 | Mã Task | Ưu tiên | Trạng thái | Hạng mục & Phạm vi | Tiêu chí hoàn thành (DoD) |
 | :--- | :---: | :---: | :--- | :--- |
-| **DK-08** | `P0` | **IN PROGRESS** | Hiệu chỉnh thực địa ngưỡng test mic 30s (`≥ 60 dB`) | Code chọn mic + unit test đã xong; còn test thực tế trên 3–5 laptop Windows + tai nghe để tinh chỉnh ngưỡng không rớt oan mà vẫn chặn mic tắt/im lặng |
+| **DK-08** | `P0` | **IN PROGRESS** | Hiệu chỉnh thực địa test mic 5s (`≥ 60 dB`) và âm thử tai nghe 5s | Code chọn mic và nút phát âm thử tùy chọn tại đăng nhập đã xong; còn test thực tế trên 3–5 laptop Windows + tai nghe để tinh chỉnh ngưỡng micro không rớt oan mà vẫn chặn mic tắt/im lặng |
 | **DK-09** | `P0` | **DONE** | Audio guard, badge mạng/offline & xác nhận nộp bài (`App.tsx`, `ExamScreen.tsx`, `SignInScreen.tsx`) | Audio guard và nộp bài đã PASS E2E; health đã chuyển sang IPC hẹp qua Electron Main, runtime trả `200/online` và không còn lỗi CORS |
 | **DK-10** | `P0` | **DONE** | Chống chụp màn hình OS, siết CSP production & mở rộng `Oes.WindowsAgent` (`electron/main.ts`, `index.html`, `native/Oes.WindowsAgent/**`) | Kiosk bật `setContentProtection(true)`; packaged CSP chỉ cho API production/R2; Agent bổ sung browser/chat/screenshot và quét Registry thiết bị audio ảo; Native Release build + test PASS |
-| **DK-11** | `P1` | **DONE — CHỜ E2E THẬT** | Cổng kiểm tra version tối thiểu, lối thoát khẩn cấp Cán bộ Khảo thí & log xoay vòng (`electron/main.ts`, `electron/local-logger.ts`, `App.tsx`, Backend Official Exams) | Backend từ chối Kiosk dưới version tối thiểu bằng `426 KIOSK_UPGRADE_REQUIRED`; challenge thoát khẩn cấp do `examination_officer` cấp, gắn ticket + device, chỉ lưu SHA-256, hết hạn và dùng đúng một lần; Desktop chỉ mở khóa sau khi Backend trả `exitAuthorized=true`. Local log JSONL xoay vòng và che dữ liệu nhạy cảm; Desktop `80/80` và Backend targeted `26/26` PASS |
+| **DK-11** | `P1` | **DONE — E2E PASS** | Cổng kiểm tra version tối thiểu, lối thoát khẩn cấp Cán bộ Khảo thí & log xoay vòng (`electron/main.ts`, `electron/local-logger.ts`, `App.tsx`, Backend Official Exams) | `npm run test:e2e:dk11` PASS trên Electron + API + PG16: `426 KIOSK_UPGRADE_REQUIRED`, Main fail-closed, sai mã, sai thiết bị, hết hạn, consume hợp lệ và replay đều được kiểm tra. Artifact: `tmp/e2e-dk11-2026-12-03T02-46-20.755Z` |
 
 ### Giai đoạn 2.5 — Stabilization Gate trước khi triển khai `v4.1` (bắt buộc, làm ngay)
 
@@ -127,6 +129,21 @@ flowchart LR
 3. Hoàn thiện **DK-FIX-03** trên hợp đồng v3 hiện tại, gồm cả success và graceful degradation.
 4. Chạy lại `npm run verify` và E2E thật; lưu report/screenshots đã che dữ liệu nhạy cảm.
 5. Chỉ sau đó mới bắt đầu Chặng 2 `v4.1`: Section carry-over = 0 → Slot contracts/timer → private media cache → audio play counter → `STIMULUS_MULTI_ORAL` → `TEXT_WRITING`.
+
+### Chặng 2 — MF-04 v4.1 đa ngành
+
+| Hạng mục | Trạng thái | Bằng chứng hiện tại |
+| :--- | :---: | :--- |
+| Contract Slot/Writing/Media và lỗi `409` mới | **DONE** | DTO/parser/API client additive, vẫn tương thích vé v3 |
+| IndexedDB V4 | **DONE** | Kho AES-256-GCM riêng cho Writing Draft và Media Cache; khóa audio gồm `questionItemId`; dọn toàn bộ theo ticket |
+| R2 private media IPC và Lobby pre-cache | **DONE — E2E PASS** | R2 private stimulus được tải, mã hóa cache và tiêu thụ lượt nghe thành công trong Electron thật |
+| Slot timer, chuyển Slot và audio play counter | **DONE — E2E PASS** | Oral không tự vượt Slot; complete Oral/Writing Slot và Section đi tới `SUBMITTED` thành công |
+| `STIMULUS_MULTI_ORAL` | **DONE — E2E PASS** | Hai câu con tuần tự dùng object key có `questionItemId`, không ghi đè audio của nhau |
+| `TEXT_WRITING` | **DONE — E2E PASS** | Ctrl+S đồng bộ server, finalize không audio, complete Slot cuối và auto-submit thành công |
+| Quality gate local | **PASS** | TypeScript, Electron/Renderer build, Windows Agent Release và **91/91 tests PASS** ngày 03/12/2026 |
+| Runner E2E V4.1 | **DONE — E2E PASS** | `npm run test:e2e:v41` PASS toàn tuyến ngày 03/12/2026; artifact `tmp/e2e-v41-2026-12-03T02-37-27.601Z`, không có HTTP/CORS error |
+
+V4.1 đã nghiệm thu runtime với tài khoản/vé development dùng một lần, audio capture fixture và object R2 private. Khi chạy lại phải bật `DATABASE_ENABLE_DEVELOPMENT_SEED=true` và dọn đúng prefix R2 của vé fixture; nếu không, object key xác định có thể va chạm audio cũ hoặc runtime Slot cũ làm sai kết quả.
 
 ### Giai đoạn 3 — Đóng Gói `.exe` Máy Sạch & E2E Thật Với Backend v3 (Ngày 7–10)
 | Mã Task | Ưu tiên | Hạng mục | Tiêu chí hoàn thành (DoD) |

@@ -21,6 +21,8 @@
     "build": "npm run build:electron && npm run build:renderer",
     "test": "node ./scripts/run-tests.mjs",
     "test:e2e:followup": "npm run build:electron && node ./scripts/e2e-followup.mjs",
+    "test:e2e:v41": "npm run build:electron && node ./scripts/e2e-v41.mjs",
+    "test:e2e:dk11": "npm run build:electron && node ./scripts/e2e-dk11.mjs",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "verify": "node ./scripts/verify-kiosk.mjs",
     "preview": "npm run build && electron . --serve-built",

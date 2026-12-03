@@ -56,6 +56,15 @@ type R2UploadResponse = {
   errorMessage?: string
 }
 
+type R2DownloadResponse = {
+  ok: boolean
+  status: number
+  statusText: string
+  contentType: string
+  data: ArrayBuffer
+  errorMessage?: string
+}
+
 type ApiHealthResponse = {
   online: boolean
   status: number
@@ -104,4 +113,6 @@ contextBridge.exposeInMainWorld('kioskApi', {
   enterSignInMode: (): Promise<boolean> => ipcRenderer.invoke('enter-sign-in-mode'),
   uploadAudioToR2: (request: R2UploadRequest): Promise<R2UploadResponse> =>
     ipcRenderer.invoke('upload-audio-to-r2', request) as Promise<R2UploadResponse>,
+  downloadMediaFromR2: (downloadUrl: string): Promise<R2DownloadResponse> =>
+    ipcRenderer.invoke('download-media-from-r2', { downloadUrl }) as Promise<R2DownloadResponse>,
 })

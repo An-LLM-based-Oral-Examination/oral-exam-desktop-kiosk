@@ -19,8 +19,7 @@ interface PreCheckScreenProps {
   onReturnToSignIn?: () => void
 }
 
-const MIC_TEST_DURATION_SECONDS = 10
-
+const MIC_TEST_DURATION_SECONDS = 5
 export function PreCheckScreen({
   microphoneReady,
   audioDevices = [],
@@ -81,7 +80,7 @@ export function PreCheckScreen({
             Kiểm tra thiết bị trước giờ thi
           </h2>
           <p className="screen-subtitle">
-            Chọn microphone và nói rõ ràng trong 10 giây để kiểm tra âm lượng.
+            Kiểm tra microphone và tai nghe trước khi điểm danh vào phòng thi.
           </p>
         </div>
         <span className={`badge ${microphoneReady ? 'badge-success' : 'badge-warning'}`}>
@@ -130,7 +129,7 @@ export function PreCheckScreen({
             <span className="mic-db-unit">dB (yêu cầu ≥ 60 dB)</span>
           </div>
           <button className="btn btn-secondary" type="button" onClick={onTest} disabled={busy || testingMic}>
-            {testingMic ? `Đang đo (${micTestSeconds}/10s)…` : microphoneReady ? 'Kiểm tra lại micro' : 'Kiểm tra micro (10s)'}
+            {testingMic ? `Đang đo (${micTestSeconds}/5s)…` : microphoneReady ? 'Kiểm tra lại micro' : 'Kiểm tra micro (5s)'}
           </button>
         </div>
 
@@ -148,12 +147,13 @@ export function PreCheckScreen({
         <div className="meter-block">
           <div className="meter-labels">
             <span>Tiến độ đo độ ổn định</span>
-            <span>{micTestSeconds} / 10 giây</span>
+            <span>{micTestSeconds} / 5 giây</span>
           </div>
-          <div className="meter-track" role="progressbar" aria-valuenow={micTestSeconds} aria-valuemin={0} aria-valuemax={10}>
+          <div className="meter-track" role="progressbar" aria-valuenow={micTestSeconds} aria-valuemin={0} aria-valuemax={5}>
             <div className="meter-fill is-timer" style={{ width: `${timerPercent}%` }} />
           </div>
         </div>
+
       </div>
 
       <div className="env-strip env-strip-compact" aria-label="Trạng thái môi trường thi">

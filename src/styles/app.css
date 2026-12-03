@@ -815,6 +815,28 @@ textarea:focus-visible {
   color: var(--muted);
 }
 
+.auth-sound-test {
+  display: block;
+  width: 100%;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.auth-sound-test:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.auth-sound-test:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
 .runtime-gate {
   display: grid;
   gap: 0.85rem;
@@ -2400,3 +2422,23 @@ textarea:focus-visible {
     width: 100%;
   }
 }
+.v41-stimulus-panel,
+.v41-writing-panel {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid #d7e0ee;
+  border-radius: 14px;
+  background: #f8fafc;
+}
+
+.v41-item-tabs { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0; }
+.v41-item-tabs button { border: 1px solid #c8d4e5; background: #fff; border-radius: 9px; padding: .55rem .8rem; cursor: pointer; }
+.v41-item-tabs button.is-active { color: #fff; background: #2563eb; border-color: #2563eb; }
+.v41-notepad,
+.v41-writing-panel textarea { width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid #c8d4e5; border-radius: 10px; padding: .85rem; font: inherit; background: #fff; }
+.v41-writing-header,
+.v41-writing-actions { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .8rem; }
+.v41-writing-header div { display: flex; align-items: baseline; gap: .75rem; }
+.v41-writing-header span,
+.v41-writing-actions span { color: #64748b; font-size: .9rem; }
+.v41-writing-actions { margin: .8rem 0 0; }

@@ -53,11 +53,12 @@ export function configureWindowSecurity(
     const normalizedCode = input.code.toLowerCase()
     const isTabKey = normalizedKey === 'tab' || normalizedCode === 'tab'
     const hasPrimaryMod = isMac ? input.meta : input.control
+    const isWritingSaveShortcut = hasPrimaryMod && normalizedKey === 's'
     const isDeveloperOrInspectShortcut =
       normalizedKey === 'f12' ||
       (hasPrimaryMod && input.shift && (['i', 'j', 'c'].includes(normalizedKey) || ['keyi', 'keyj', 'keyc'].includes(normalizedCode))) ||
       (isMac && input.meta && input.alt && (['i', 'j', 'c'].includes(normalizedKey) || ['keyi', 'keyj', 'keyc'].includes(normalizedCode))) ||
-      (hasPrimaryMod && ['p', 's', 'u'].includes(normalizedKey))
+      (hasPrimaryMod && ['p', 'u'].includes(normalizedKey))
     const isTaskSwitchShortcut =
       (isAltTabLockEnabled() && input.alt && isTabKey) ||
       (input.meta && isTabKey) ||
@@ -72,6 +73,11 @@ export function configureWindowSecurity(
       normalizedKey === 'browserrefresh' ||
       (hasPrimaryMod && ['r', 'l', 'n', 't', 'w', 'q', 'escape', 'f4'].includes(normalizedKey)) ||
       (input.alt && ['left', 'right', 'f4', 'escape', 'space'].includes(normalizedKey))
+
+    if (isWritingSaveShortcut) {
+      event.preventDefault()
+      return
+    }
 
     if (isDeveloperOrInspectShortcut || isTaskSwitchShortcut || isNavigationShortcut) {
       event.preventDefault()

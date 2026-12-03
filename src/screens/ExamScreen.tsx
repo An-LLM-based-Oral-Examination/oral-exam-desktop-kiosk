@@ -26,16 +26,22 @@ interface ExamScreenProps {
   remainingSeconds: number
   examRemainingSeconds?: number
   sectionRemainingSeconds?: number
+  slotRemainingSeconds?: number | null
   isOnline?: boolean
   pendingTurnDraftsCount?: number
   transcriptReviewPending: boolean
   transcriptBufferRemaining: number
+  activeQuestionItemId?: string | null
   onToggleRecording: () => void
   onTranscript: (value: string) => void
   onRestoreOriginalTranscript: () => void
   onComplete: () => Promise<void>
   onSubmit: (allowIncomplete?: boolean) => Promise<void>
   onAdvanceSection?: (confirmUnanswered: boolean) => Promise<void>
+  onSelectQuestionItem?: (questionItemId: string) => void
+  onSaveWriting?: (text: string, finalize: boolean) => Promise<void>
+  onPlayMedia?: (objectKey: string) => Promise<void>
+  onAdvanceSlot?: (confirmUnanswered: boolean) => Promise<void>
 }
 
 const DIFFICULTY_LABELS: Record<string, { label: string; toneClass: string }> = {
@@ -70,22 +76,34 @@ export function ExamScreen({
   remainingSeconds,
   examRemainingSeconds = remainingSeconds,
   sectionRemainingSeconds = remainingSeconds,
+  slotRemainingSeconds = null,
   isOnline = true,
   pendingTurnDraftsCount = 0,
   transcriptReviewPending,
   transcriptBufferRemaining,
+  activeQuestionItemId = null,
   onToggleRecording,
   onTranscript,
   onRestoreOriginalTranscript,
   onComplete,
   onSubmit,
   onAdvanceSection,
+  onSelectQuestionItem,
+  onSaveWriting,
+  onPlayMedia,
+  onAdvanceSlot,
 }: ExamScreenProps) {
   const totalQuestions = ticket.questions.length
   const progressPercent =
     totalQuestions > 0 ? Math.round((Math.min(completedMainCount, totalQuestions) / totalQuestions) * 100) : 0
   const allMainCompleted = completedMainCount >= totalQuestions && !activeFollowUp && !generatingFollowUp
   const questionPolicy = resolveQuestionPolicy(question, ticket)
+  const isWriting = question.gradingMode === 'TEXT_RUBRIC' || question.archetypeCode === 'TEXT_WRITING'
+  const isMultiOral = question.archetypeCode === 'STIMULUS_MULTI_ORAL' && Boolean(question.items?.length)
+  const [writingText, setWritingText] = useState(question.savedWritingDraft?.writtenAnswerText ?? '')
+  const [writingStatus, setWritingStatus] = useState<'local' | 'syncing' | 'synced'>('local')
+  const [notepad, setNotepad] = useState('')
+  const [playingMedia, setPlayingMedia] = useState(false)
   const allowsTranscriptEdit = questionPolicy.inputMode === 'VoiceWithTranscriptEdit'
   const inputModeLabel = allowsTranscriptEdit ? 'Ghi âm & rà soát transcript' : 'Chỉ ghi âm giọng nói'
   const examTimerUrgencyClass =
@@ -130,7 +148,37 @@ export function ExamScreen({
   const bufferProgressPercent = Math.max(0, Math.min(100, (transcriptBufferRemaining / safeBufferTotal) * 100))
 
   const canUseSpaceShortcut =
-    !allMainCompleted && !transcriptReviewPending && !generatingFollowUp && !busy && !transcribing
+    !isWriting && !allMainCompleted && !transcriptReviewPending && !generatingFollowUp && !busy && !transcribing
+
+  useEffect(() => {
+    setWritingText(question.savedWritingDraft?.writtenAnswerText ?? '')
+    setWritingStatus(question.savedWritingDraft ? 'synced' : 'local')
+    setNotepad('')
+  }, [question.questionId])
+
+  useEffect(() => {
+    if (!isWriting || !onSaveWriting) return
+    if (!writingText && !question.savedWritingDraft) return
+    const timer = window.setTimeout(() => {
+      setWritingStatus('syncing')
+      void onSaveWriting(writingText, false)
+        .then(() => setWritingStatus('synced'))
+        .catch(() => setWritingStatus('local'))
+    }, 2_000)
+    return () => window.clearTimeout(timer)
+  }, [isWriting, onSaveWriting, writingText])
+
+  useEffect(() => {
+    if (!isWriting) return
+    const save = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        void onSaveWriting?.(writingText, false)
+      }
+    }
+    window.addEventListener('keydown', save)
+    return () => window.removeEventListener('keydown', save)
+  }, [isWriting, onSaveWriting, writingText])
 
   useEffect(() => {
     if (!canUseSpaceShortcut) return
@@ -222,6 +270,11 @@ export function ExamScreen({
                   {(activeSectionState?.carryOverSeconds ?? 0) > 0
                     ? ` (+${formatDuration(activeSectionState?.carryOverSeconds ?? 0)} dư)`
                     : ''}
+                </span>
+              ) : null}
+              {slotRemainingSeconds !== null ? (
+                <span className={`practice-timer-pill ${slotRemainingSeconds <= 15 ? 'is-danger' : slotRemainingSeconds <= 60 ? 'is-warning' : ''}`} role="timer">
+                  Slot · {formatDuration(slotRemainingSeconds)}
                 </span>
               ) : null}
             </div>
@@ -372,6 +425,39 @@ export function ExamScreen({
               <>
                 <h2 className="practice-question-heading">{question.title}</h2>
                 <p className="practice-question-prompt">{question.content}</p>
+                {isMultiOral ? (
+                  <div className="v41-stimulus-panel">
+                    {question.audioObjectKey && onPlayMedia ? (
+                      <button
+                        className="btn btn-secondary" type="button" disabled={playingMedia || busy}
+                        onClick={() => {
+                          setPlayingMedia(true)
+                          void onPlayMedia(question.audioObjectKey as string).finally(() => setPlayingMedia(false))
+                        }}
+                      >
+                        {playingMedia ? 'Đang phát…' : 'Phát ngữ liệu âm thanh'}
+                      </button>
+                    ) : null}
+                    <div className="v41-item-tabs" role="tablist" aria-label="Các câu hỏi con">
+                      {question.items?.map((item) => (
+                        <button key={item.id} type="button" role="tab"
+                          aria-selected={item.id === activeQuestionItemId}
+                          className={item.id === activeQuestionItemId ? 'is-active' : ''}
+                          disabled={item.id !== activeQuestionItemId}
+                          onClick={() => onSelectQuestionItem?.(item.id)}>
+                          Câu {item.orderIndex}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="practice-question-prompt">
+                      {question.items?.find((item) => item.id === activeQuestionItemId)?.promptText}
+                    </p>
+                    {question.allowNotepad ? (
+                      <textarea className="v41-notepad" value={notepad} onChange={(event) => setNotepad(event.target.value)}
+                        rows={4} aria-label="Ghi chú nháp" placeholder="Ghi chú nháp chỉ lưu trong màn hình này…" />
+                    ) : null}
+                  </div>
+                ) : null}
                 {!question.imageUrl && question.imageDescription ? (
                   <p className="field-hint" style={{ marginTop: '0.6rem' }}>
                     Mô tả hình: {question.imageDescription}
@@ -384,7 +470,25 @@ export function ExamScreen({
 
         {/* ─── Answer Interaction Area ─── */}
         <div className="practice-answer-stage">
-          {generatingFollowUp ? (
+          {isWriting ? (
+            <div className="v41-writing-panel">
+              <div className="v41-writing-header">
+                <div><strong>Bài viết</strong><span>{writingText.trim() ? writingText.trim().split(/\s+/).length : 0} từ</span></div>
+                <span aria-live="polite">
+                  {writingStatus === 'syncing' ? 'Đang đồng bộ…' : writingStatus === 'synced' ? 'Đã đồng bộ máy chủ' : 'Đã lưu cục bộ'}
+                </span>
+              </div>
+              <textarea value={writingText} onChange={(event) => { setWritingText(event.target.value); setWritingStatus('local') }}
+                disabled={busy} rows={16} aria-label="Nội dung bài viết" placeholder="Nhập nội dung bài viết tại đây…" />
+              <div className="v41-writing-actions">
+                <span>Ctrl+S để lưu. Nội dung được mã hóa trên thiết bị.</span>
+                <button className="practice-primary-btn" type="button" disabled={busy || !writingText.trim()}
+                  onClick={() => void onSaveWriting?.(writingText, true)}>
+                  {busy ? 'Đang lưu…' : 'Hoàn thành bài viết →'}
+                </button>
+              </div>
+            </div>
+          ) : generatingFollowUp ? (
             <div className="practice-status-card" role="status" aria-live="polite">
               <span className="practice-status-spinner" aria-hidden="true" />
               <div>
@@ -586,6 +690,13 @@ export function ExamScreen({
                   ? 'Hoàn thành phần cuối →'
                   : 'Hoàn thành và sang phần tiếp →'}
             </button>
+          </div>
+        ) : null}
+        {ticket.activeSlotId && onAdvanceSlot ? (
+          <div className="section-completion-bar">
+            <div><strong>Slot hiện tại</strong><span>Hoàn thành Slot sẽ khóa câu trả lời trong Slot này.</span></div>
+            <button className="section-advance-btn" type="button" disabled={sectionTransitionBusy}
+              onClick={() => void onAdvanceSlot(false)}>Hoàn thành Slot →</button>
           </div>
         ) : null}
       </div>

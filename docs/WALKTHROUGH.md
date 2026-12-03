@@ -4,8 +4,9 @@
 
 ```mermaid
 flowchart LR
-  Login[Đăng nhập SV] --> Ticket[Lấy vé thi hiện tại]
-  Ticket --> Mic[Test micro 30s >= 60 dB]
+  Login[Đăng nhập SV] --> Speaker[Phát âm thử tai nghe 5s, tùy chọn]
+  Speaker --> Ticket[Lấy vé thi hiện tại]
+  Ticket --> Mic[Test micro 5s >= 60 dB]
   Mic --> CheckIn[Điểm danh & nhận đề]
   CheckIn --> Questions[Làm bài theo từng câu]
   Questions --> Record[Ghi âm WebM + STT]
