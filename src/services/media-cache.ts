@@ -6,7 +6,8 @@ export async function cachePrivateMedia(ticketId: string, item: KioskMediaPreCac
   if (!bridge) throw new Error('Electron media bridge is unavailable.')
   const response = await bridge(item.downloadUrl)
   if (!response.ok) {
-    const error = new Error(response.errorMessage || `Media download failed (${response.status}).`)
+    const detail = response.errorMessage || 'Media download failed.'
+    const error = new Error(`${detail} (HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''})`)
     Object.assign(error, { status: response.status })
     throw error
   }

@@ -43,4 +43,21 @@ test('DK-FIX-03: reusable follow-up E2E requires disposable mutation opt-in and 
   assert.match(source, /Đã nhận câu hỏi phụ/)
   assert.match(source, /Bài làm đã được lưu an toàn/)
   assert.match(source, /report\.httpErrors\.length > 0/)
+  assert.match(source, /await response\.text\(\)/)
+  assert.match(source, /errorCode/)
+  assert.match(source, /detail/)
+})
+
+test('DK-FIX-04: audio capture fails closed when WebM recording is unsupported', () => {
+  const appSource = read('src/App.tsx')
+  const preCheckSource = read('src/screens/PreCheckScreen.tsx')
+  const audioFormatSource = read('src/utils/audio-format.ts')
+
+  assert.match(audioFormatSource, /REQUIRED_RECORDING_MIME_TYPE = 'audio\/webm'/)
+  assert.match(audioFormatSource, /typeof mediaRecorder\.isTypeSupported === 'function'/)
+  assert.match(appSource, /if \(!supportsRequiredRecordingFormat\(\)\)/)
+  assert.match(appSource, /new MediaRecorder\(stream, \{ mimeType: REQUIRED_RECORDING_MIME_TYPE \}\)/)
+  assert.doesNotMatch(appSource, /new MediaRecorder\(stream\)/)
+  assert.match(preCheckSource, /!recordingFormatSupported/)
+  assert.match(preCheckSource, /không hỗ trợ ghi âm WebM bắt buộc/)
 })

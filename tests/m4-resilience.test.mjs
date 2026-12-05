@@ -824,6 +824,7 @@ test('M4: PreCheckScreen is fail-closed on Windows when windowsAgent is null, an
   const missingAgentHtml = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: true,
+      recordingFormatSupported: true,
       micTestSeconds: 5,
       micLevel: 72,
       displayCount: 1,
@@ -850,6 +851,7 @@ test('M4: PreCheckScreen is fail-closed on Windows when windowsAgent is null, an
   const cleanAgentHtml = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: true,
+      recordingFormatSupported: true,
       micTestSeconds: 5,
       micLevel: 72,
       displayCount: 1,
@@ -887,6 +889,7 @@ test('M4: PreCheckScreen exposes the selected microphone used by pre-check and e
   const html = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: false,
+      recordingFormatSupported: true,
       audioDevices: [
         { deviceId: 'mic-built-in', label: 'Microphone tích hợp' },
         { deviceId: 'mic-usb', label: 'Tai nghe USB' },
@@ -1719,6 +1722,7 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
     }
   }
   globalThis.MediaRecorder = class FakeMediaRecorder {
+    static isTypeSupported = (mimeType) => mimeType === 'audio/webm'
     constructor() {
       this.state = 'inactive'
       this.ondataavailable = null
@@ -2154,6 +2158,7 @@ test('M4: PreCheckScreen relaxes windowsAgent requirement only in non-strict mod
   const testModeHtml = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: true,
+      recordingFormatSupported: true,
       micTestSeconds: 5,
       micLevel: 72,
       displayCount: 1,
@@ -2181,6 +2186,7 @@ test('M4: PreCheckScreen relaxes windowsAgent requirement only in non-strict mod
   const testingMicHtml = renderToStaticMarkup(
     React.createElement(PreCheckScreen, {
       microphoneReady: false,
+      recordingFormatSupported: true,
       micTestSeconds: 3,
       micLevel: 64,
       displayCount: 1,
@@ -2722,6 +2728,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     close() { return Promise.resolve() }
   }
   globalThis.MediaRecorder = class FakeMediaRecorder {
+    static isTypeSupported = (mimeType) => mimeType === 'audio/webm'
     constructor(stream) {
       const liveTrack = stream?.getAudioTracks?.().find((t) => t.readyState === 'live')
       if (!liveTrack) throw new Error('Failed to construct MediaRecorder: dead stream')
@@ -3393,6 +3400,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
       close() { return Promise.resolve() }
     }
     globalThis.MediaRecorder = class FakeMediaRecorder {
+    static isTypeSupported = (mimeType) => mimeType === 'audio/webm'
       constructor() {
         this.state = 'inactive'
         this.ondataavailable = null
@@ -4341,6 +4349,7 @@ test('M4 Anti-Cheat Audit Runtime: App shows amber warnings for contextmenu/blur
       close() { return Promise.resolve() }
     }
     globalThis.MediaRecorder = class FakeMediaRecorder {
+    static isTypeSupported = (mimeType) => mimeType === 'audio/webm'
       constructor() { this.state = 'inactive'; this.ondataavailable = null; this.onstop = null }
       start() { this.state = 'recording' }
       stop() { this.state = 'inactive'; this.onstop?.() }

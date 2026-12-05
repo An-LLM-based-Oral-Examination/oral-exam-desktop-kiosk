@@ -2,9 +2,9 @@
 
 > **Dự án:** Hệ Thống Luyện Thi & Đánh Giá Vấn Đáp Bằng LLM (FA26SE166 — SEP490 FPTU TP.HCM)
 > **Phân hệ:** `oral-exam-desktop-kiosk` (Electron 45 + React 19 + Vite 8 + TypeScript + `.NET 8 Oes.WindowsAgent`)
-> **Ngày cập nhật:** 02/12/2026
+> **Ngày cập nhật:** 04/12/2026
 > **Nhánh tích hợp chuẩn:** `develop` (mọi thành viên tách nhánh `feat/...` hoặc `fix/...` từ `develop` mới nhất và mở PR để Team Leader review)
-> **Mức độ hoàn thiện hiện tại:** **~98% phần lõi nghiệp vụ; ~90–92% mức sẵn sàng Go-Live** — Stabilization Gate `DK-FIX-01..03`, E2E V4.1 có media R2 thật và E2E DK-11 đều PASS ngày 03/12/2026. Còn quality gate tổng sau thay đổi, hiệu chỉnh mic thực địa và nghiệm thu `.exe` trên máy Windows sạch trước Go-Live.
+> **Mức độ hoàn thiện hiện tại:** Phần lõi Desktop đã có đủ luồng v3/v4.1, quality gate local, E2E V4.1 và DK-11 trên Backend hiện hành. Trạng thái Go-Live còn **BLOCKED** ở bước đóng gói và nghiệm thu bộ cài trên máy Windows sạch.
 
 > **Truy vết ngoại lệ Backend:** Mọi thay đổi Backend phục vụ DK-11/V4.1, điểm gọi từ Desktop và lý do nghiệp vụ được duy trì tại [`BACKEND_INTEGRATION_CHANGE_REPORT.md`](./BACKEND_INTEGRATION_CHANGE_REPORT.md). Contract member ban đầu cấm team Desktop sửa Backend; các thay đổi này chỉ được thực hiện sau khi chủ dự án cấp quyền riêng và vẫn cần Backend owner review trước khi merge.
 > **Quyết định kiến trúc đã chốt cho đợt Go-Live MF-04 v3:**
@@ -138,12 +138,25 @@ flowchart LR
 | IndexedDB V4 | **DONE** | Kho AES-256-GCM riêng cho Writing Draft và Media Cache; khóa audio gồm `questionItemId`; dọn toàn bộ theo ticket |
 | R2 private media IPC và Lobby pre-cache | **DONE — E2E PASS** | R2 private stimulus được tải, mã hóa cache và tiêu thụ lượt nghe thành công trong Electron thật |
 | Slot timer, chuyển Slot và audio play counter | **DONE — E2E PASS** | Oral không tự vượt Slot; complete Oral/Writing Slot và Section đi tới `SUBMITTED` thành công |
-| `STIMULUS_MULTI_ORAL` | **DONE — E2E PASS** | Hai câu con tuần tự dùng object key có `questionItemId`, không ghi đè audio của nhau |
+| `STIMULUS_MULTI_ORAL` | **DONE — E2E PASS** | Ba câu con tuần tự dùng object key có `questionItemId`, không ghi đè audio của nhau |
 | `TEXT_WRITING` | **DONE — E2E PASS** | Ctrl+S đồng bộ server, finalize không audio, complete Slot cuối và auto-submit thành công |
 | Quality gate local | **PASS** | TypeScript, Electron/Renderer build, Windows Agent Release và **91/91 tests PASS** ngày 03/12/2026 |
-| Runner E2E V4.1 | **DONE — E2E PASS** | `npm run test:e2e:v41` PASS toàn tuyến ngày 03/12/2026; artifact `tmp/e2e-v41-2026-12-03T02-37-27.601Z`, không có HTTP/CORS error |
+| Runner E2E V4.1 | **DONE — E2E PASS** | `npm run test:e2e:v41` PASS toàn tuyến trên Backend hiện hành ngày 05/12/2026; artifact `tmp/e2e-v41-2026-12-05T00-59-12.206Z`, không có HTTP/CORS error |
 
 V4.1 đã nghiệm thu runtime với tài khoản/vé development dùng một lần, audio capture fixture và object R2 private. Khi chạy lại phải bật `DATABASE_ENABLE_DEVELOPMENT_SEED=true` và dọn đúng prefix R2 của vé fixture; nếu không, object key xác định có thể va chạm audio cũ hoặc runtime Slot cũ làm sai kết quả.
+
+### Đối soát lại với Backend `develop` ngày 04/12/2026
+
+| Cổng | Kết quả hiện tại | Việc cần hoàn tất |
+| :--- | :---: | :--- |
+| Desktop unit/contract/runtime | **PASS** | `npm test` PASS **95/95** sau khi thêm cổng WebM fail-closed và quan sát RFC 7807 trong runner E2E |
+| Ghi âm WebM | **DONE** | Pre-check, bắt đầu thi và tạo `MediaRecorder` đều chặn nếu Chromium không xác nhận `audio/webm`; không còn fallback rồi gắn nhãn sai MIME |
+| E2E V4.1 | **PASS** | Electron + API source + PostgreSQL 16 + R2 private đã PASS đủ 3 Oral items, media play counter, Writing draft/finalize, Slot/Section và submit |
+| E2E follow-up | **BLOCKED — R2 fixture lifecycle** | Submit answer nhận `409`; cần dùng prefix/object key dùng một lần hoặc dọn object R2 cũ trước mỗi lượt để tránh `AudioHashMismatch` |
+| DK-11 Emergency Exit | **PASS** | Backend local có persistence/migration và hai endpoint issue/consume; E2E đã PASS version 426, fail-closed, sai mã/device, expiry, success và replay |
+| Đóng gói | **CHƯA NGHIỆM THU** | Chỉ chạy sau khi ba E2E trên xanh; sau đó cài NSIS trên máy Windows sạch và kiểm tra Agent, mic, R2, SmartScreen/checksum |
+
+**Thứ tự tiếp theo:** chuẩn hóa cleanup R2 cho runner follow-up → Backend owner review migration/API → đóng gói NSIS và nghiệm thu trên máy Windows sạch.
 
 ### Giai đoạn 3 — Đóng Gói `.exe` Máy Sạch & E2E Thật Với Backend v3 (Ngày 7–10)
 | Mã Task | Ưu tiên | Hạng mục | Tiêu chí hoàn thành (DoD) |
