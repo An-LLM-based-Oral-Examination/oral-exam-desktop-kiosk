@@ -71,9 +71,11 @@ async function answerCurrentOralTurn(page) {
 async function waitForOralProgress(page) {
   const slotCompleted = page.getByText(/Đã hoàn thành các câu hỏi trong Slot hiện tại/)
   const followUp = page.getByText(/Đã nhận câu hỏi phụ/)
+  const nextItem = page.getByText(/Tiếp tục câu \d+/)
   await Promise.race([
     slotCompleted.waitFor({ timeout: 120_000 }),
     followUp.waitFor({ timeout: 120_000 }),
+    nextItem.waitFor({ timeout: 120_000 }),
   ])
   return slotCompleted.isVisible().catch(() => false)
 }
@@ -85,7 +87,13 @@ try {
   delete env.ELECTRON_RUN_AS_NODE
   app = await electron.launch({
     executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'),
-    args: ['.', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${fakeAudioPath.replaceAll('\\', '/')}`],
+    args: [
+      '.',
+      `--user-data-dir=${path.join(artifactDir, 'user-data')}`,
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
+      `--use-file-for-fake-audio-capture=${fakeAudioPath.replaceAll('\\', '/')}`,
+    ],
     cwd: root,
     env,
     timeout: 30_000,

@@ -55,6 +55,7 @@ import type {
 } from './types/official-exam.types'
 import type { SessionRevokedEvent } from './types/auth.types'
 import { describeAudioGuardFailure, evaluateAudioCapture, isPromptEcho } from './utils/audio-guard'
+import { REQUIRED_RECORDING_MIME_TYPE, supportsRequiredRecordingFormat } from './utils/audio-format'
 import { retryOnce, sha256HexAndBase64 } from './utils/crypto'
 import { errorMessage, isStudentRole, normalizeShiftStatus } from './utils/formatters'
 import { resolveQuestionPolicy } from './utils/question-policy'
@@ -1431,6 +1432,11 @@ function App() {
   }
 
   async function startMicrophoneTest(): Promise<void> {
+    if (!supportsRequiredRecordingFormat()) {
+      setMicrophoneReady(false)
+      setError('Thiết bị không hỗ trợ định dạng ghi âm WebM bắt buộc. Vui lòng liên hệ Giám thị để đổi máy thi.')
+      return
+    }
     const runId = ++micTestRunIdRef.current
     stopLiveLevelMonitor()
     setTestingMic(true)
@@ -1816,6 +1822,10 @@ function App() {
   }
 
   async function beginQuestionRecording(): Promise<void> {
+    if (!supportsRequiredRecordingFormat()) {
+      setError('Thiết bị không hỗ trợ định dạng ghi âm WebM bắt buộc. Không thể bắt đầu ghi âm.')
+      return
+    }
     let stream = streamRef.current
     if (!hasLiveAudioTrack(stream)) {
       try {
@@ -1828,11 +1838,7 @@ function App() {
     }
     try {
       attachTrackDisconnectWatcher(stream)
-      const recorderOptions =
-        typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported('audio/webm')
-          ? { mimeType: 'audio/webm' }
-          : undefined
-      const recorder = recorderOptions ? new MediaRecorder(stream, recorderOptions) : new MediaRecorder(stream)
+      const recorder = new MediaRecorder(stream, { mimeType: REQUIRED_RECORDING_MIME_TYPE })
       currentChunksRef.current = []
       recorder.ondataavailable = (event) => {
         if (event.data.size > 0) currentChunksRef.current.push(event.data)
@@ -1894,6 +1900,11 @@ function App() {
 
   async function startExam(): Promise<void> {
     if (!ticket || !microphoneReady) return
+    if (!supportsRequiredRecordingFormat()) {
+      setMicrophoneReady(false)
+      setError('Thiết bị không hỗ trợ định dạng ghi âm WebM bắt buộc. Vui lòng liên hệ Giám thị để đổi máy thi.')
+      return
+    }
     if (
       ticket.questions.length === 0 ||
       normalizeShiftStatus(ticket.shiftStatus) !== 'in_progress' ||
@@ -2916,6 +2927,7 @@ function App() {
           {screen === 'pre-check' ? (
             <PreCheckScreen
               microphoneReady={microphoneReady}
+              recordingFormatSupported={supportsRequiredRecordingFormat()}
               audioDevices={audioDevices}
               selectedAudioDeviceId={selectedAudioDeviceId}
               micTestSeconds={micTestSeconds}

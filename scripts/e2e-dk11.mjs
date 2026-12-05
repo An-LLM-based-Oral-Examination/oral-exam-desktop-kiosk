@@ -47,6 +47,15 @@ async function api(pathname, { method = 'GET', token, headers = {}, body } = {})
   return { response, payload }
 }
 
+function describeApiFailure(result) {
+  const payload = result.payload
+  const detail =
+    payload && typeof payload === 'object'
+      ? payload.detail ?? payload.title ?? payload.errorCode ?? JSON.stringify(payload)
+      : String(payload ?? '')
+  return `HTTP ${result.response.status}${detail ? `: ${detail}` : ''}`
+}
+
 const vite = spawn(process.execPath, [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), '--host', '127.0.0.1', '--port', '5174'], {
   cwd: root,
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -72,7 +81,13 @@ async function launchApp(kioskMode) {
   delete env.ELECTRON_RUN_AS_NODE
   return electron.launch({
     executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'),
-    args: ['.', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${fakeAudioPath.replaceAll('\\', '/')}`],
+    args: [
+      '.',
+      `--user-data-dir=${path.join(artifactDir, `user-data-${kioskMode ? 'locked' : 'runtime'}`)}`,
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
+      `--use-file-for-fake-audio-capture=${fakeAudioPath.replaceAll('\\', '/')}`,
+    ],
     cwd: root,
     env,
     timeout: 30_000,
@@ -156,7 +171,9 @@ try {
   })
 
   const first = await issue()
-  if (!first.response.ok || !first.payload?.challenge) throw new Error('Officer could not issue the first challenge.')
+  if (!first.response.ok || !first.payload?.challenge) {
+    throw new Error(`Officer could not issue the first challenge. ${describeApiFailure(first)}`)
+  }
   const wrongCode = await consume('00000000000000000000000000000000')
   if (wrongCode.response.status !== 403) throw new Error(`Wrong challenge expected 403, received ${wrongCode.response.status}.`)
   const wrongDevice = await consume(first.payload.challenge, 'oes-e2e-wrong-device-0001')
@@ -164,14 +181,18 @@ try {
   mark('Challenge sai mã và sai thiết bị bị từ chối', 'PASS')
 
   const expiring = await issue()
-  if (!expiring.response.ok || !expiring.payload?.challenge) throw new Error('Officer could not issue expiring challenge.')
+  if (!expiring.response.ok || !expiring.payload?.challenge) {
+    throw new Error(`Officer could not issue expiring challenge. ${describeApiFailure(expiring)}`)
+  }
   await page.waitForTimeout(expiryWaitSeconds * 1_000)
   const expired = await consume(expiring.payload.challenge)
   if (expired.response.status !== 403) throw new Error(`Expired challenge expected 403, received ${expired.response.status}.`)
   mark('Challenge hết hạn bị từ chối', 'PASS')
 
   const valid = await issue()
-  if (!valid.response.ok || !valid.payload?.challenge) throw new Error('Officer could not issue valid challenge.')
+  if (!valid.response.ok || !valid.payload?.challenge) {
+    throw new Error(`Officer could not issue valid challenge. ${describeApiFailure(valid)}`)
+  }
   await page.getByRole('button', { name: 'Thoát khẩn cấp' }).click()
   await page.locator('#emergency-exit-challenge').fill(valid.payload.challenge)
   const closed = app.waitForEvent('close', { timeout: 20_000 })

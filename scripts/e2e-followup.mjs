@@ -81,6 +81,7 @@ try {
     executablePath: path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'),
     args: [
       '.',
+      `--user-data-dir=${path.join(artifactDir, 'user-data')}`,
       '--use-fake-ui-for-media-stream',
       '--use-fake-device-for-media-stream',
       `--use-file-for-fake-audio-capture=${fakeAudioPath.replaceAll('\\', '/')}`,
@@ -115,11 +116,24 @@ try {
   })
   page.on('response', async (response) => {
     if (response.status() < 400) return
-    report.httpErrors.push({
+    const entry = {
       method: response.request().method(),
       url: response.url().replace(/\?.*$/, ''),
       status: response.status(),
-    })
+      errorCode: null,
+      detail: null,
+      body: '',
+    }
+    report.httpErrors.push(entry)
+    try {
+      const body = (await response.text()).slice(0, 2_000)
+      entry.body = body
+      const problem = JSON.parse(body)
+      entry.errorCode = typeof problem?.errorCode === 'string' ? problem.errorCode : null
+      entry.detail = typeof problem?.detail === 'string' ? problem.detail : null
+    } catch {
+      // The status, method and sanitized URL still identify failures with unreadable bodies.
+    }
   })
   page.on('request', (request) => {
     if (!checkedIn && request.url().includes('/official-exams/anti-cheat/log')) {

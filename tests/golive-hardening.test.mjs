@@ -499,6 +499,7 @@ test('B5: SignInScreen gates login until runtime-info resolves and preserves aut
     indexedDB: globalThis.indexedDB,
     fetch: globalThis.fetch,
     AudioContext: globalThis.AudioContext,
+    MediaRecorder: globalThis.MediaRecorder,
     requestAnimationFrame: globalThis.requestAnimationFrame,
     cancelAnimationFrame: globalThis.cancelAnimationFrame,
     IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
@@ -608,6 +609,11 @@ test('B5: SignInScreen gates login until runtime-info resolves and preserves aut
     }
     close() {
       return Promise.resolve()
+    }
+  }
+  globalThis.MediaRecorder = class FakeMediaRecorder {
+    static isTypeSupported(mimeType) {
+      return mimeType === 'audio/webm'
     }
   }
 
@@ -777,6 +783,7 @@ test('B5: SignInScreen gates login until runtime-info resolves and preserves aut
     globalThis.indexedDB = originals.indexedDB
     globalThis.fetch = originals.fetch
     globalThis.AudioContext = originals.AudioContext
+    globalThis.MediaRecorder = originals.MediaRecorder
     globalThis.requestAnimationFrame = originals.requestAnimationFrame
     globalThis.cancelAnimationFrame = originals.cancelAnimationFrame
     globalThis.IS_REACT_ACT_ENVIRONMENT = originals.IS_REACT_ACT_ENVIRONMENT
