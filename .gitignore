@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-electron/
 release/
+/tmp/
 native/**/bin/
 native/**/obj/
 native/dist/

@@ -1,5 +1,6 @@
 interface PreCheckScreenProps {
   microphoneReady: boolean
+  recordingFormatSupported: boolean
   audioDevices?: Array<{ deviceId: string; label: string }>
   selectedAudioDeviceId?: string
   micTestSeconds: number
@@ -22,6 +23,7 @@ interface PreCheckScreenProps {
 const MIC_TEST_DURATION_SECONDS = 5
 export function PreCheckScreen({
   microphoneReady,
+  recordingFormatSupported,
   audioDevices = [],
   selectedAudioDeviceId = '',
   micTestSeconds,
@@ -169,6 +171,12 @@ export function PreCheckScreen({
         </span>
       </div>
 
+      {!recordingFormatSupported ? (
+        <div className="env-alert" role="alert">
+          <strong>Thiết bị không hỗ trợ ghi âm WebM bắt buộc. Vui lòng liên hệ Giám thị để đổi máy thi.</strong>
+        </div>
+      ) : null}
+
       {envIssues.length > 0 ? (
         <div className="env-alert" role="alert">
           <div className="env-alert-head">
@@ -203,7 +211,14 @@ export function PreCheckScreen({
         <button
           className="btn btn-primary"
           type="button"
-          disabled={!microphoneReady || busy || testingMic || scanningEnvironment || blockedByEnvironment}
+          disabled={
+            !microphoneReady ||
+            !recordingFormatSupported ||
+            busy ||
+            testingMic ||
+            scanningEnvironment ||
+            blockedByEnvironment
+          }
           onClick={onCheckIn}
         >
           Điểm danh và vào phòng chờ →
