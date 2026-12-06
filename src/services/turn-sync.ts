@@ -3,6 +3,7 @@ import {
   ApiProblemError,
   classifyByodConflict,
   isSectionLockedError,
+  isSlotLockedError,
   isTicketLockedError,
 } from './api'
 import {
@@ -364,6 +365,13 @@ export async function flushPendingTurnDraftsQueue({
         await onSectionLocked?.(metadata.sectionId ?? null, turnError)
         const remainingAfterLockedSection = await loadTicketTurnDrafts(ticket.id)
         onDraftsCountChange?.(remainingAfterLockedSection.length)
+        continue
+      }
+      if (isSlotLockedError(turnError)) {
+        await deleteTurnDraft(metadata.draftKey)
+        await onSectionLocked?.(metadata.sectionId ?? null, turnError)
+        const remainingAfterLockedSlot = await loadTicketTurnDrafts(ticket.id)
+        onDraftsCountChange?.(remainingAfterLockedSlot.length)
         continue
       }
       if (isTicketLockedError(turnError)) {

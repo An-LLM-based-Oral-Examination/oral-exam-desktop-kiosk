@@ -10,6 +10,7 @@ interface LobbyScreenProps {
   onStart: () => Promise<void>
   onResumeSubmit: () => Promise<void>
   onRefreshTicket?: () => Promise<void>
+  onRetryMediaCache?: () => void
   onReturnToSignIn?: () => void
 }
 
@@ -33,6 +34,7 @@ export function LobbyScreen({
   onStart,
   onResumeSubmit,
   onRefreshTicket,
+  onRetryMediaCache,
   onReturnToSignIn,
 }: LobbyScreenProps) {
   const normalizedShiftStatus = normalizeShiftStatus(ticket.shiftStatus)
@@ -54,8 +56,8 @@ export function LobbyScreen({
             {ticket.shiftName} · {formatDateTime(ticket.startTime)} – {formatDateTime(ticket.endTime)}
           </p>
         </div>
-        <div className="seat-badge" aria-label={`${roomLabel}, số máy ${ticket.seatNumber}`}>
-          <span>Số máy</span>
+        <div className="seat-badge" aria-label={`Phòng thi ${roomLabel}, số ghế ${ticket.seatNumber}`}>
+          <span>Số ghế</span>
           <strong>{ticket.seatNumber}</strong>
           <span>{roomLabel}</span>
         </div>
@@ -64,8 +66,8 @@ export function LobbyScreen({
       <div className="ticket-body">
         <div className="meta-grid">
           <div className="meta-tile">
-            <span>Mã bộ đề</span>
-            <strong>{ticket.examSetCode ?? 'Đã phân bổ'}</strong>
+            <span>Mã đề</span>
+            <strong>{ticket.examCode?.trim() || 'Đang cấp phát'}</strong>
           </div>
           <div className="meta-tile">
             <span>Số lượng câu hỏi</span>
@@ -84,6 +86,11 @@ export function LobbyScreen({
             <strong>Ca thi không còn mở ({formatShiftStatusLabel(ticket.shiftStatus)}):</strong> Không thể bắt
             đầu làm bài cho ca thi này. Vui lòng báo Giám thị hoặc Cán bộ Khảo thí.
           </div>
+        ) : mediaCacheState === 'error' ? (
+          <div className="rules-note" role="alert">
+            <strong>Chưa tải được ngữ liệu âm thanh của đề thi:</strong> Vui lòng kiểm tra kết nối mạng và nhấn{' '}
+            <em>Thử tải lại âm thanh</em>. Nếu vẫn lỗi, hãy báo Giám thị hoặc Cán bộ Khảo thí.
+          </div>
         ) : isWaitingForExamPublish ? (
           <div className="rules-note" role="status">
             <strong>Đã điểm danh thành công:</strong> Ca thi đang ở trạng thái chờ mở hoặc chưa công bố bộ đề
@@ -98,9 +105,14 @@ export function LobbyScreen({
         )}
 
         <div className="action-bar">
-          {isShiftTerminated && onReturnToSignIn ? (
+          {(isShiftTerminated || mediaCacheState === 'error') && onReturnToSignIn ? (
             <button className="btn btn-secondary" type="button" onClick={onReturnToSignIn}>
               Quay về đăng nhập
+            </button>
+          ) : null}
+          {!isShiftTerminated && mediaCacheState === 'error' && onRetryMediaCache ? (
+            <button className="btn btn-secondary" type="button" onClick={onRetryMediaCache}>
+              Thử tải lại âm thanh
             </button>
           ) : null}
           {isWaitingForExamPublish && !isShiftTerminated && onRefreshTicket ? (
@@ -123,9 +135,11 @@ export function LobbyScreen({
               ? `Ca thi ${formatShiftStatusLabel(ticket.shiftStatus).toLowerCase()}`
               : isWaitingForExamPublish
                 ? 'Đang chờ mở ca & phát đề…'
-                : hasCompleteDraft
-                  ? 'Gửi lại bản nháp đã lưu →'
-                  : 'Bắt đầu làm bài →'}
+                : mediaCacheState === 'caching'
+                  ? 'Đang tải ngữ liệu âm thanh…'
+                  : hasCompleteDraft
+                    ? 'Gửi lại bản nháp đã lưu →'
+                    : 'Bắt đầu làm bài →'}
           </button>
         </div>
       </div>

@@ -40,7 +40,7 @@ desktop-kiosk/
 4. **Không lộ điểm tại Kiosk:** Không hiển thị điểm số, nhận xét AI hay nút phúc khảo tại Desktop Kiosk.
 5. **Trạng thái vé chữ HOA:** Chỉ dùng 7 trạng thái `SCHEDULED`, `IN_PROGRESS`, `SUBMITTED`, `AI_GRADED`, `AUDITED`, `PUBLISHED`, `LOCKED`.
 6. **Persist-First & Offline Journal mã hóa:** Audio và metadata cục bộ bắt buộc mã hóa `AES-256-GCM` trong IndexedDB; chỉ xóa journal sau khi Backend xác nhận bài đã nộp.
-7. **Windows-only & Fail-Closed ở production:** Bản thi thật chỉ hỗ trợ Windows 10/11 x64. Kiến trúc bảo mật đích vẫn là **TPM-backed identity + Backend one-time challenge + MachineGuid + Windows Agent VM signals + fail-closed**. Đợt MF-04 v3 tiếp tục dùng BYOD hiện có trong khi chờ Backend challenge; thiếu Agent hoặc không xác minh được môi trường thì phải chặn. TPM/challenge triển khai tăng dần qua feature flag nhưng không được xóa khỏi kiến trúc đích.
+7. **Windows-only & Fail-Closed ở production:** Bản thi thật chỉ hỗ trợ Windows 10/11 x64. Kiến trúc bảo mật đích vẫn là **TPM-backed identity + Backend one-time challenge (`#53 kiosk_emergency_exit_challenges` & `X-Kiosk-Version` `426 KIOSK_UPGRADE_REQUIRED`) + MachineGuid + Windows Agent VM signals + fail-closed**. Runtime `v4.1` đã hoàn tất qua PR #3 trên nền BYOD; thiếu Agent hoặc không xác minh được môi trường thì phải chặn. TPM/challenge triển khai tăng dần qua feature flag nhưng không được xóa khỏi kiến trúc đích.
 
 ---
 

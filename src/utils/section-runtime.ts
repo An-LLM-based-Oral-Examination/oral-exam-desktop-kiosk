@@ -1,12 +1,20 @@
 import type {
   KioskSectionState,
+  KioskSlotState,
   StudentWorkstationTicket,
+  WorkstationExamQuestion,
+  WorkstationFollowUpItem,
 } from '../types/official-exam.types'
 
 export interface SectionRuntimeSnapshot {
   activeSectionId?: string | null
   examDeadlineUtc?: string | null
   sectionStates?: KioskSectionState[]
+  activeSlotId?: string | null
+  activeSlotDeadlineUtc?: string | null
+  activeSlotRemainingSeconds?: number | null
+  slotStates?: KioskSlotState[]
+  submittedQuestionItemIds?: string[]
 }
 
 function validTimestamp(value: string | null | undefined): number | null {
@@ -77,8 +85,86 @@ export function mergeSectionRuntime(
       snapshot.examDeadlineUtc !== undefined
         ? snapshot.examDeadlineUtc
         : ticket.examDeadlineUtc ?? null,
-    sectionStates: snapshot.sectionStates ?? ticket.sectionStates,
+    sectionStates:
+      snapshot.sectionStates && snapshot.sectionStates.length > 0
+        ? snapshot.sectionStates
+        : ticket.sectionStates,
+    activeSlotId:
+      snapshot.activeSlotId !== undefined
+        ? snapshot.activeSlotId
+        : ticket.activeSlotId ?? null,
+    activeSlotDeadlineUtc:
+      snapshot.activeSlotDeadlineUtc !== undefined
+        ? snapshot.activeSlotDeadlineUtc
+        : ticket.activeSlotDeadlineUtc ?? null,
+    activeSlotRemainingSeconds:
+      snapshot.activeSlotRemainingSeconds !== undefined
+        ? snapshot.activeSlotRemainingSeconds
+        : ticket.activeSlotRemainingSeconds ?? null,
+    slotStates:
+      snapshot.slotStates && snapshot.slotStates.length > 0
+        ? snapshot.slotStates
+        : ticket.slotStates,
+    submittedQuestionItemIds:
+      snapshot.submittedQuestionItemIds && snapshot.submittedQuestionItemIds.length > 0
+        ? snapshot.submittedQuestionItemIds
+        : ticket.submittedQuestionItemIds,
   }
+}
+
+export function resolveCompletedMainQuestionIds(
+  questions: readonly WorkstationExamQuestion[],
+  followUps: readonly WorkstationFollowUpItem[],
+  submittedQuestionItemIds: readonly string[] = [],
+): string[] {
+  const submittedItems = new Set(submittedQuestionItemIds)
+  const mainFollowUpZeroIds = new Set(
+    followUps.filter((item) => item.followUpIndex === 0).map((item) => item.questionId),
+  )
+  const questionsById = new Map(questions.map((question) => [question.questionId, question]))
+  const completed: string[] = []
+  const seen = new Set<string>()
+
+  for (const question of questions) {
+    const items = question.items ?? []
+    const isDone =
+      items.length > 0
+        ? items.every((item) => submittedItems.has(item.id))
+        : mainFollowUpZeroIds.has(question.questionId)
+    if (isDone && !seen.has(question.questionId)) {
+      seen.add(question.questionId)
+      completed.push(question.questionId)
+    }
+  }
+
+  for (const questionId of mainFollowUpZeroIds) {
+    if (!seen.has(questionId) && !questionsById.has(questionId)) {
+      seen.add(questionId)
+      completed.push(questionId)
+    }
+  }
+
+  return completed
+}
+
+export function resolveFirstUnsubmittedQuestionItemId(
+  question: WorkstationExamQuestion | null | undefined,
+  submittedQuestionItemIds: readonly string[] = [],
+  currentItemId?: string | null,
+): string | null {
+  const items = question?.items ?? []
+  if (items.length === 0) return null
+  const ordered = [...items].sort((left, right) => left.orderIndex - right.orderIndex)
+  const submittedItems = new Set(submittedQuestionItemIds)
+  if (
+    currentItemId &&
+    ordered.some((item) => item.id === currentItemId) &&
+    !submittedItems.has(currentItemId)
+  ) {
+    return currentItemId
+  }
+  const firstUnsubmitted = ordered.find((item) => !submittedItems.has(item.id))
+  return firstUnsubmitted?.id ?? ordered[0].id
 }
 
 export function firstQuestionIndexForSection(

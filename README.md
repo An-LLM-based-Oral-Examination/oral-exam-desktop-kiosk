@@ -54,4 +54,4 @@ npm run verify           # Chạy đầy đủ typecheck, build, native build & 
 npm run package:win      # Đóng gói bộ cài đặt NSIS Windows
 ```
 
-Xem chi tiết kiến trúc tại [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md), [`docs/WALKTHROUGH.md`](./docs/WALKTHROUGH.md), và báo cáo hiện trạng cùng kế hoạch hoàn thiện cho team tại [`docs/DESKTOP_KIOSK_STATUS_AND_PLAN.md`](./docs/DESKTOP_KIOSK_STATUS_AND_PLAN.md).
+Xem chi tiết kiến trúc tại [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) và hướng dẫn thao tác nhanh tại [`docs/WALKTHROUGH.md`](./docs/WALKTHROUGH.md). Đặc tả hợp đồng API MF-04 `v4.1` (`Contract v2.0`) lưu tập trung tại repo chính `oral-exam-system` (`docs/03_api_and_contracts/MF04_API_CONTRACT_V4_1.md`).

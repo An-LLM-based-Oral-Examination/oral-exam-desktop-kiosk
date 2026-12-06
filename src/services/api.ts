@@ -177,6 +177,11 @@ function parseProblem(payload: unknown, status: number, fallback: string): Probl
   const detail = readString(payload, 'detail', 'Detail', 'error', 'Error', 'message', 'Message') ?? fallback
   const title = readString(payload, 'title', 'Title') ?? (status >= 500 ? 'Lỗi máy chủ' : 'Không thể xử lý yêu cầu')
   const payloadStatus = payload.status ?? payload.Status
+  const rawCurrentDraftVersion = payload.currentDraftVersion ?? payload.CurrentDraftVersion
+  const currentDraftVersion =
+    typeof rawCurrentDraftVersion === 'number' && Number.isFinite(rawCurrentDraftVersion)
+      ? rawCurrentDraftVersion
+      : undefined
   return {
     type: readString(payload, 'type', 'Type'),
     title,
@@ -184,6 +189,7 @@ function parseProblem(payload: unknown, status: number, fallback: string): Probl
     status: typeof payloadStatus === 'number' ? payloadStatus : status,
     instance: readString(payload, 'instance', 'Instance'),
     errorCode: readString(payload, 'errorCode', 'ErrorCode'),
+    currentDraftVersion,
     errors: isRecord(payload.errors) ? (payload.errors as Record<string, string[]>) : undefined,
   }
 }
@@ -1037,6 +1043,20 @@ function normalizeAntiCheatLogResponse(
   }
 }
 
+function normalizeSubmittedQuestionItemIds(payload: unknown): string[] {
+  if (!Array.isArray(payload)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of payload) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    result.push(trimmed)
+  }
+  return result
+}
+
 function normalizeTicket(payload: unknown): StudentWorkstationTicket {
   const record = unwrapRecord(payload, 'Vé thi tại máy trạm không hợp lệ.')
   const questionsValue = record.questions
@@ -1088,10 +1108,11 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     shiftStatus: requiredString(record, 'shiftStatus', 'Vé thi thiếu trạng thái ca.'),
     sessionTitle: requiredString(record, 'sessionTitle', 'Vé thi thiếu tên kỳ thi.'),
     studentId: requiredString(record, 'studentId', 'Vé thi thiếu mã sinh viên.'),
-    seatNumber: requiredNumber(record, 'seatNumber', 'Vé thi thiếu số máy.'),
+    seatNumber: requiredNumber(record, 'seatNumber', 'Vé thi thiếu số ghế.'),
     status: requiredString(record, 'status', 'Vé thi thiếu trạng thái.'),
     examSetId: nullableString(record, 'examSetId'),
     examSetCode: nullableString(record, 'examSetCode'),
+    examCode: nullableString(record, 'examCode'),
     examInputMode: nullableString(record, 'examInputMode'),
     transcriptBufferSeconds: optionalNumber(record, 'transcriptBufferSeconds') ?? 0,
     hasFollowUp: record.hasFollowUp === true,
@@ -1125,6 +1146,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
     slotStates: normalizeSlotStates(record.slotStates),
     mediaPreCache: normalizeMediaPreCache(record.mediaPreCache),
+    submittedQuestionItemIds: normalizeSubmittedQuestionItemIds(record.submittedQuestionItemIds),
   }
 }
 
@@ -1134,12 +1156,13 @@ function normalizeTicketResponse(payload: unknown): ExamTicketResponse {
     id: requiredString(record, 'id', 'Phản hồi điểm danh thiếu mã vé.'),
     shiftId: requiredString(record, 'shiftId', 'Phản hồi điểm danh thiếu ca.'),
     studentId: requiredString(record, 'studentId', 'Phản hồi điểm danh thiếu sinh viên.'),
-    seatNumber: requiredNumber(record, 'seatNumber', 'Phản hồi điểm danh thiếu số máy.'),
+    seatNumber: requiredNumber(record, 'seatNumber', 'Phản hồi điểm danh thiếu số ghế.'),
     ipAddress: nullableString(record, 'ipAddress'),
     status: requiredString(record, 'status', 'Phản hồi điểm danh thiếu trạng thái.'),
     checkedInAt: requiredString(record, 'checkedInAt', 'Phản hồi điểm danh thiếu thời điểm.'),
     examSetId: nullableString(record, 'examSetId'),
     examSetCode: nullableString(record, 'examSetCode'),
+    examCode: nullableString(record, 'examCode'),
     activeSessionToken: nullableString(record, 'activeSessionToken'),
     deviceId: nullableString(record, 'deviceId'),
     deviceLockedAt: nullableString(record, 'deviceLockedAt'),
@@ -1166,6 +1189,7 @@ function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse
     ticketId: requiredString(record, 'ticketId', 'Trạng thái vé thiếu ticketId.'),
     shiftId: requiredString(record, 'shiftId', 'Trạng thái vé thiếu shiftId.'),
     status: requiredString(record, 'status', 'Trạng thái vé thiếu status.'),
+    examCode: nullableString(record, 'examCode'),
     isExamPublished: record.isExamPublished === true,
     isKioskLocked: record.isKioskLocked === true,
     violationCount: typeof record.violationCount === 'number' ? record.violationCount : 0,
@@ -1202,6 +1226,7 @@ function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse
     activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
     slotStates: normalizeSlotStates(record.slotStates),
     mediaPreCache: normalizeMediaPreCache(record.mediaPreCache),
+    submittedQuestionItemIds: normalizeSubmittedQuestionItemIds(record.submittedQuestionItemIds),
   }
 }
 
@@ -1273,8 +1298,8 @@ function normalizeConsumeSlotAudioPlayResponse(payload: unknown): ConsumeSlotAud
     ticketId: requiredString(record, 'ticketId', 'Phản hồi lượt nghe thiếu ticketId.'),
     slotId: requiredString(record, 'slotId', 'Phản hồi lượt nghe thiếu slotId.'),
     audioPlayCount: requiredNumber(record, 'audioPlayCount', 'Phản hồi lượt nghe thiếu audioPlayCount.'),
-    maxAudioPlays: requiredNumber(record, 'maxAudioPlays', 'Phản hồi lượt nghe thiếu maxAudioPlays.'),
-    remainingAudioPlays: requiredNumber(record, 'remainingAudioPlays', 'Phản hồi lượt nghe thiếu remainingAudioPlays.'),
+    maxAudioPlays: optionalNumber(record, 'maxAudioPlays') ?? null,
+    remainingAudioPlays: optionalNumber(record, 'remainingAudioPlays') ?? null,
     lastAudioPlayedAt: requiredString(record, 'lastAudioPlayedAt', 'Phản hồi lượt nghe thiếu thời điểm.'),
   }
 }

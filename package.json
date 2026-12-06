@@ -7,7 +7,7 @@
   "main": "dist-electron/main.cjs",
   "type": "module",
   "engines": {
-    "node": ">=20.19.0",
+    "node": ">=22.0.0",
     "npm": ">=10.0.0"
   },
   "scripts": {
@@ -44,6 +44,12 @@
     "typescript": "~6.0.2",
     "vite": "^8.3.3",
     "wait-on": "^8.0.3"
+  },
+  "overrides": {
+    "electron-builder": {
+      "cross-spawn": "7.1.1",
+      "tar": "8.0.2"
+    }
   },
   "build": {
     "appId": "vn.fpt.oralexam.desktopkiosk",

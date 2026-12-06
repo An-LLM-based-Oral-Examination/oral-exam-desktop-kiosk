@@ -5,5 +5,6 @@ export interface ProblemDetails {
   detail?: string
   instance?: string
   errorCode?: string
+  currentDraftVersion?: number
   errors?: Record<string, string[]>
 }

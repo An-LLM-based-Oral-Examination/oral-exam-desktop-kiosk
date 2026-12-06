@@ -165,6 +165,7 @@ export interface StudentWorkstationTicket {
   status: string
   examSetId: string | null
   examSetCode: string | null
+  examCode?: string | null
   examInputMode: ExamInputMode | null
   transcriptBufferSeconds: number
   hasFollowUp: boolean
@@ -194,6 +195,7 @@ export interface StudentWorkstationTicket {
   activeSlotRemainingSeconds?: number | null
   slotStates?: KioskSlotState[]
   mediaPreCache?: KioskMediaPreCacheItem[]
+  submittedQuestionItemIds?: string[]
 }
 
 export interface ExamTicketResponse {
@@ -206,6 +208,7 @@ export interface ExamTicketResponse {
   checkedInAt: string
   examSetId: string | null
   examSetCode?: string | null
+  examCode?: string | null
   activeSessionToken?: string | null
   deviceId?: string | null
   deviceLockedAt?: string | null
@@ -239,6 +242,7 @@ export interface OfficialExamTicketStateResponse {
   ticketId: string
   shiftId: string
   status: string
+  examCode?: string | null
   isExamPublished: boolean
   isKioskLocked: boolean
   violationCount: number
@@ -261,6 +265,7 @@ export interface OfficialExamTicketStateResponse {
   activeSlotRemainingSeconds?: number | null
   slotStates?: KioskSlotState[]
   mediaPreCache?: KioskMediaPreCacheItem[]
+  submittedQuestionItemIds?: string[]
 }
 
 export interface KioskHeartbeatRequest {
@@ -336,8 +341,8 @@ export interface ConsumeSlotAudioPlayResponse {
   ticketId: string
   slotId: string
   audioPlayCount: number
-  maxAudioPlays: number
-  remainingAudioPlays: number
+  maxAudioPlays: number | null
+  remainingAudioPlays: number | null
   lastAudioPlayedAt: string
 }
 

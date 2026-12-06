@@ -14,7 +14,7 @@ export function SubmittedScreen({ isExitPending, onExit }: SubmittedScreenProps)
       </div>
       <h2 id="submitted-heading">Bài làm đã được lưu an toàn</h2>
       <p>
-        Hệ thống đã xác nhận trạng thái SUBMITTED và niêm phong tệp âm thanh. Kiosk không hiển thị điểm
+        Hệ thống đã tiếp nhận bài thi và niêm phong tệp âm thanh an toàn. Ứng dụng không hiển thị điểm
         số và không mở khiếu nại tại phòng thi.
       </p>
       <div className="state-actions">

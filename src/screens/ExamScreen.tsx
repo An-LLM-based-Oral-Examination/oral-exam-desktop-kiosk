@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { loadWritingDraft } from '../services/offline-draft'
 import type { ActiveFollowUpState } from '../types/kiosk.types'
 import type { StudentWorkstationTicket } from '../types/official-exam.types'
 import { formatDuration, formatRoomLab } from '../utils/formatters'
@@ -6,6 +7,9 @@ import { resolveQuestionImageUrl } from '../utils/question-image'
 import { resolveQuestionPolicy } from '../utils/question-policy'
 import { requiresSectionAdvanceConfirmation } from '../utils/section-runtime'
 import { evaluateTranscriptEdit } from '../utils/transcript-diff'
+
+export const WRITING_LOCAL_DEBOUNCE_MS = 3_000
+export const WRITING_SERVER_SYNC_INTERVAL_MS = 45_000
 
 interface ExamScreenProps {
   ticket: StudentWorkstationTicket
@@ -22,6 +26,7 @@ interface ExamScreenProps {
   recordingElapsedSeconds: number
   transcribing: boolean
   busy: boolean
+  finalizingWriting?: boolean
   blurCount: number
   remainingSeconds: number
   examRemainingSeconds?: number
@@ -39,7 +44,9 @@ interface ExamScreenProps {
   onSubmit: (allowIncomplete?: boolean) => Promise<void>
   onAdvanceSection?: (confirmUnanswered: boolean) => Promise<void>
   onSelectQuestionItem?: (questionItemId: string) => void
-  onSaveWriting?: (text: string, finalize: boolean) => Promise<void>
+  onSaveWritingLocal?: (text: string) => Promise<void>
+  onSaveWriting?: (text: string, finalize: boolean) => Promise<boolean | void>
+  onWritingTextChange?: (text: string) => void
   onPlayMedia?: (objectKey: string) => Promise<void>
   onAdvanceSlot?: (confirmUnanswered: boolean) => Promise<void>
 }
@@ -72,6 +79,7 @@ export function ExamScreen({
   recordingElapsedSeconds,
   transcribing,
   busy,
+  finalizingWriting = false,
   blurCount,
   remainingSeconds,
   examRemainingSeconds = remainingSeconds,
@@ -89,7 +97,9 @@ export function ExamScreen({
   onSubmit,
   onAdvanceSection,
   onSelectQuestionItem,
+  onSaveWritingLocal,
   onSaveWriting,
+  onWritingTextChange,
   onPlayMedia,
   onAdvanceSlot,
 }: ExamScreenProps) {
@@ -99,11 +109,42 @@ export function ExamScreen({
   const allMainCompleted = completedMainCount >= totalQuestions && !activeFollowUp && !generatingFollowUp
   const questionPolicy = resolveQuestionPolicy(question, ticket)
   const isWriting = question.gradingMode === 'TEXT_RUBRIC' || question.archetypeCode === 'TEXT_WRITING'
-  const isMultiOral = question.archetypeCode === 'STIMULUS_MULTI_ORAL' && Boolean(question.items?.length)
+  const hasAudioPrompt = Boolean(question.audioObjectKey && onPlayMedia)
+  const hasSubItems = Boolean(question.items?.length)
+  const hasNotepad = Boolean(question.allowNotepad)
+  const hasStimulusPanel =
+    question.archetypeCode === 'STIMULUS_MULTI_ORAL' ||
+    question.archetypeCode === 'AUDIO_PROMPT_ORAL' ||
+    hasSubItems ||
+    hasAudioPrompt ||
+    hasNotepad
+  const activeSubItem = hasSubItems
+    ? (question.items?.find((item) => item.id === activeQuestionItemId) ?? question.items?.[0] ?? null)
+    : null
   const [writingText, setWritingText] = useState(question.savedWritingDraft?.writtenAnswerText ?? '')
-  const [writingStatus, setWritingStatus] = useState<'local' | 'syncing' | 'synced'>('local')
+  const [writingStatus, setWritingStatus] = useState<'local' | 'syncing' | 'synced'>(
+    question.savedWritingDraft ? 'synced' : 'local',
+  )
+  const writingTextRef = useRef(writingText)
+  const lastLocalSavedTextRef = useRef(question.savedWritingDraft?.writtenAnswerText ?? '')
+  const lastServerSyncedTextRef = useRef(question.savedWritingDraft?.writtenAnswerText ?? '')
+  const onSaveWritingLocalRef = useRef(onSaveWritingLocal)
+  const onSaveWritingRef = useRef(onSaveWriting)
+  const onWritingTextChangeRef = useRef(onWritingTextChange)
   const [notepad, setNotepad] = useState('')
   const [playingMedia, setPlayingMedia] = useState(false)
+
+  useEffect(() => {
+    onSaveWritingLocalRef.current = onSaveWritingLocal
+  }, [onSaveWritingLocal])
+
+  useEffect(() => {
+    onSaveWritingRef.current = onSaveWriting
+  }, [onSaveWriting])
+
+  useEffect(() => {
+    onWritingTextChangeRef.current = onWritingTextChange
+  }, [onWritingTextChange])
   const allowsTranscriptEdit = questionPolicy.inputMode === 'VoiceWithTranscriptEdit'
   const inputModeLabel = allowsTranscriptEdit ? 'Ghi âm & rà soát transcript' : 'Chỉ ghi âm giọng nói'
   const examTimerUrgencyClass =
@@ -150,35 +191,133 @@ export function ExamScreen({
   const canUseSpaceShortcut =
     !isWriting && !allMainCompleted && !transcriptReviewPending && !generatingFollowUp && !busy && !transcribing
 
-  useEffect(() => {
-    setWritingText(question.savedWritingDraft?.writtenAnswerText ?? '')
-    setWritingStatus(question.savedWritingDraft ? 'synced' : 'local')
-    setNotepad('')
-  }, [question.questionId])
+  const savedWritingDraftText = question.savedWritingDraft?.writtenAnswerText ?? ''
+  const savedWritingDraftVersion = question.savedWritingDraft?.draftVersion ?? 0
+  const hasSavedWritingDraft = Boolean(question.savedWritingDraft)
 
   useEffect(() => {
-    if (!isWriting || !onSaveWriting) return
-    if (!writingText && !question.savedWritingDraft) return
+    let cancelled = false
+    const serverText = savedWritingDraftText
+    const serverVersion = savedWritingDraftVersion
+    writingTextRef.current = serverText
+    lastLocalSavedTextRef.current = serverText
+    lastServerSyncedTextRef.current = serverText
+    setWritingText(serverText)
+    setWritingStatus(hasSavedWritingDraft ? 'synced' : 'local')
+    setNotepad('')
+    onWritingTextChangeRef.current?.(serverText)
+
+    if (!isWriting) return
+    void loadWritingDraft(ticket.id, question.questionId, activeQuestionItemId)
+      .then((localDraft) => {
+        if (cancelled || !localDraft) return
+        if (localDraft.draftVersion > serverVersion && localDraft.writtenAnswerText !== serverText) {
+          writingTextRef.current = localDraft.writtenAnswerText
+          lastLocalSavedTextRef.current = localDraft.writtenAnswerText
+          setWritingText(localDraft.writtenAnswerText)
+          setWritingStatus('local')
+          onWritingTextChangeRef.current?.(localDraft.writtenAnswerText)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [activeQuestionItemId, isWriting, question.questionId, ticket.id])
+
+  useEffect(() => {
+    if (!isWriting || !onSaveWritingLocal) return
+    if (writingText === lastLocalSavedTextRef.current) return
+    if (!writingText && !hasSavedWritingDraft) return
+    let cancelled = false
     const timer = window.setTimeout(() => {
+      const snapshot = writingTextRef.current
+      if (snapshot === lastLocalSavedTextRef.current) return
+      void onSaveWritingLocalRef.current?.(snapshot)
+        .then(() => {
+          if (cancelled) return
+          lastLocalSavedTextRef.current = snapshot
+          setWritingStatus((current) => (current === 'syncing' ? current : 'local'))
+        })
+        .catch(() => undefined)
+    }, WRITING_LOCAL_DEBOUNCE_MS)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [hasSavedWritingDraft, isWriting, onSaveWritingLocal, question.questionId, writingText])
+
+  useEffect(() => {
+    if (!isWriting || !onSaveWriting || !isOnline) return
+    let cancelled = false
+    const timer = window.setInterval(() => {
+      const snapshot = writingTextRef.current
+      if (!snapshot.trim() && !hasSavedWritingDraft) return
+      if (snapshot === lastServerSyncedTextRef.current) return
       setWritingStatus('syncing')
-      void onSaveWriting(writingText, false)
-        .then(() => setWritingStatus('synced'))
-        .catch(() => setWritingStatus('local'))
-    }, 2_000)
-    return () => window.clearTimeout(timer)
-  }, [isWriting, onSaveWriting, writingText])
+      void onSaveWritingRef.current?.(snapshot, false)
+        .then((synced) => {
+          if (cancelled) return
+          lastLocalSavedTextRef.current = snapshot
+          if (synced !== false) {
+            lastServerSyncedTextRef.current = snapshot
+            setWritingStatus('synced')
+          } else {
+            setWritingStatus('local')
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setWritingStatus('local')
+        })
+    }, WRITING_SERVER_SYNC_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [hasSavedWritingDraft, isOnline, isWriting, onSaveWriting, question.questionId])
 
   useEffect(() => {
     if (!isWriting) return
+    let cancelled = false
     const save = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault()
-        void onSaveWriting?.(writingText, false)
+        const snapshot = writingTextRef.current
+        if (!isOnline) {
+          void onSaveWritingLocalRef.current?.(snapshot)
+            .then(() => {
+              if (cancelled) return
+              lastLocalSavedTextRef.current = snapshot
+              setWritingStatus('local')
+            })
+            .catch(() => {
+              if (!cancelled) setWritingStatus('local')
+            })
+          return
+        }
+        setWritingStatus('syncing')
+        void onSaveWritingRef.current?.(snapshot, false)
+          .then((synced) => {
+            if (cancelled) return
+            lastLocalSavedTextRef.current = snapshot
+            if (synced !== false) {
+              lastServerSyncedTextRef.current = snapshot
+              setWritingStatus('synced')
+            } else {
+              setWritingStatus('local')
+            }
+          })
+          .catch(() => {
+            if (!cancelled) setWritingStatus('local')
+          })
       }
     }
     window.addEventListener('keydown', save)
-    return () => window.removeEventListener('keydown', save)
-  }, [isWriting, onSaveWriting, writingText])
+    return () => {
+      cancelled = true
+      window.removeEventListener('keydown', save)
+    }
+  }, [isOnline, isWriting, question.questionId])
 
   useEffect(() => {
     if (!canUseSpaceShortcut) return
@@ -425,34 +564,40 @@ export function ExamScreen({
               <>
                 <h2 className="practice-question-heading">{question.title}</h2>
                 <p className="practice-question-prompt">{question.content}</p>
-                {isMultiOral ? (
+                {hasStimulusPanel ? (
                   <div className="v41-stimulus-panel">
-                    {question.audioObjectKey && onPlayMedia ? (
+                    {hasAudioPrompt ? (
                       <button
                         className="btn btn-secondary" type="button" disabled={playingMedia || busy}
                         onClick={() => {
                           setPlayingMedia(true)
-                          void onPlayMedia(question.audioObjectKey as string).finally(() => setPlayingMedia(false))
+                          void onPlayMedia?.(question.audioObjectKey as string).finally(() => setPlayingMedia(false))
                         }}
                       >
                         {playingMedia ? 'Đang phát…' : 'Phát ngữ liệu âm thanh'}
                       </button>
                     ) : null}
-                    <div className="v41-item-tabs" role="tablist" aria-label="Các câu hỏi con">
-                      {question.items?.map((item) => (
-                        <button key={item.id} type="button" role="tab"
-                          aria-selected={item.id === activeQuestionItemId}
-                          className={item.id === activeQuestionItemId ? 'is-active' : ''}
-                          disabled={item.id !== activeQuestionItemId}
-                          onClick={() => onSelectQuestionItem?.(item.id)}>
-                          Câu {item.orderIndex}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="practice-question-prompt">
-                      {question.items?.find((item) => item.id === activeQuestionItemId)?.promptText}
-                    </p>
-                    {question.allowNotepad ? (
+                    {hasSubItems ? (
+                      <>
+                        <div className="v41-item-tabs" role="tablist" aria-label="Các câu hỏi con">
+                          {question.items?.map((item) => (
+                            <button key={item.id} type="button" role="tab"
+                              aria-selected={item.id === activeSubItem?.id}
+                              className={item.id === activeSubItem?.id ? 'is-active' : ''}
+                              disabled={item.id !== activeSubItem?.id}
+                              onClick={() => onSelectQuestionItem?.(item.id)}>
+                              Câu {item.orderIndex}
+                            </button>
+                          ))}
+                        </div>
+                        {activeSubItem?.promptText ? (
+                          <p className="practice-question-prompt">
+                            {activeSubItem.promptText}
+                          </p>
+                        ) : null}
+                      </>
+                    ) : null}
+                    {hasNotepad ? (
                       <textarea className="v41-notepad" value={notepad} onChange={(event) => setNotepad(event.target.value)}
                         rows={4} aria-label="Ghi chú nháp" placeholder="Ghi chú nháp chỉ lưu trong màn hình này…" />
                     ) : null}
@@ -478,13 +623,29 @@ export function ExamScreen({
                   {writingStatus === 'syncing' ? 'Đang đồng bộ…' : writingStatus === 'synced' ? 'Đã đồng bộ máy chủ' : 'Đã lưu cục bộ'}
                 </span>
               </div>
-              <textarea value={writingText} onChange={(event) => { setWritingText(event.target.value); setWritingStatus('local') }}
-                disabled={busy} rows={16} aria-label="Nội dung bài viết" placeholder="Nhập nội dung bài viết tại đây…" />
+              <textarea
+                value={writingText}
+                onChange={(event) => {
+                  const nextValue = event.target.value
+                  writingTextRef.current = nextValue
+                  setWritingText(nextValue)
+                  setWritingStatus('local')
+                  onWritingTextChange?.(nextValue)
+                }}
+                disabled={finalizingWriting}
+                rows={16}
+                aria-label="Nội dung bài viết"
+                placeholder="Nhập nội dung bài viết tại đây…"
+              />
               <div className="v41-writing-actions">
                 <span>Ctrl+S để lưu. Nội dung được mã hóa trên thiết bị.</span>
-                <button className="practice-primary-btn" type="button" disabled={busy || !writingText.trim()}
-                  onClick={() => void onSaveWriting?.(writingText, true)}>
-                  {busy ? 'Đang lưu…' : 'Hoàn thành bài viết →'}
+                <button
+                  className="practice-primary-btn"
+                  type="button"
+                  disabled={busy || finalizingWriting || !writingText.trim()}
+                  onClick={() => void onSaveWriting?.(writingText, true)}
+                >
+                  {finalizingWriting || busy ? 'Đang lưu…' : 'Hoàn thành bài viết →'}
                 </button>
               </div>
             </div>
@@ -714,7 +875,7 @@ export function ExamScreen({
             <h2 id="section-confirm-title">Vẫn còn {unansweredInSection} câu chưa trả lời</h2>
             <p id="section-confirm-description">
               Các câu trống sẽ được ghi nhận 0 điểm. Sau khi hoàn thành, bạn không thể quay lại phần này;
-              thời gian còn dư sẽ được chuyển theo quy định của đề thi.
+              thời gian còn dư của phần này sẽ không được chuyển sang phần tiếp theo.
             </p>
             <div className="section-modal-actions">
               <button
