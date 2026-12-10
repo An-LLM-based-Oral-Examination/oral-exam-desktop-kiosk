@@ -5,9 +5,14 @@ import { defineConfig } from 'vite'
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url))
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   base: './',
   plugins: [react()],
+  define: {
+    __KIOSK_DEVELOPMENT__: JSON.stringify(command === 'serve'),
+    __KIOSK_STT_DELAY_MS__: JSON.stringify(process.env.VITE_KIOSK_STT_DELAY_MS ?? ''),
+    __KIOSK_TURN_SYNC_DELAY_MS__: JSON.stringify(process.env.VITE_KIOSK_TURN_SYNC_DELAY_MS ?? ''),
+  },
   resolve: {
     alias: {
       '@': path.resolve(projectRoot, 'src'),
@@ -32,4 +37,4 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
   },
-})
+}))

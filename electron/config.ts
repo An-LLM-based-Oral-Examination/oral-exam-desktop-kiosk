@@ -14,16 +14,19 @@ export function isKioskMode(): boolean {
 }
 
 export function isAltTabTestMode(): boolean {
-  if (app.isPackaged) return false
-  return process.env.KIOSK_DISABLE_ALT_TAB === '1' || process.argv.includes('--disable-alt-tab')
+  return !app.isPackaged
 }
 
 export function isWindowLockdownEnabled(): boolean {
-  return isKioskMode() && !isAltTabTestMode()
+  return isKioskMode()
 }
 
 export function isAltTabLockEnabled(): boolean {
-  return !isAltTabTestMode()
+  return app.isPackaged
+}
+
+export function isProductionLockdownEnabled(): boolean {
+  return app.isPackaged && isKioskMode()
 }
 
 export function getApiBaseUrl(): string {

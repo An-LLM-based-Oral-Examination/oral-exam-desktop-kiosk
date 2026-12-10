@@ -47,7 +47,7 @@ jobs:
         run: ./scripts/build-windows-agent.ps1 -Configuration Release -Runtime win-x64 -SelfContained
 
       - name: Build Electron NSIS Installer
-        run: npx electron-builder --win nsis
+        run: npx electron-builder --win nsis --publish never
 
       - name: Generate SHA-256 Checksums
         shell: pwsh

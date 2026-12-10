@@ -1,10 +1,12 @@
 import { app, BrowserWindow, ipcMain, Menu, net, session } from 'electron/main'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import {
   getApiBaseUrl,
   getDevRendererUrl,
   isAllowedR2UploadHostname,
   isAltTabTestMode,
+  isProductionLockdownEnabled,
   isTrustedRendererUrl,
   isWindowLockdownEnabled,
 } from './config'
@@ -22,6 +24,7 @@ import {
   isWindowsAgentAvailable,
   startWindowsAgentWatch,
   stopWindowsAgentWatch,
+  setWindowsAgentKeyboardLockdown,
 } from './windows-agent'
 
 const electronDirectory = __dirname
@@ -37,7 +40,7 @@ const PACKAGED_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: https://oralexam.io.vn",
+  "img-src 'self' data: blob: https://oralexam.io.vn https://*.r2.cloudflarestorage.com",
   "connect-src 'self' https://oralexam.io.vn https://*.r2.cloudflarestorage.com",
   "media-src 'self' blob:",
   "object-src 'none'",
@@ -156,7 +159,10 @@ function configureIpc(): void {
   })
 
   ipcMain.handle('request-exit', (event) => {
-    if (!isTrustedSender(event.sender) || (isWindowLockdownEnabled() && !exitAuthorized)) return false
+    if (
+      !isTrustedSender(event.sender) ||
+      (authenticatedWindowMode && isWindowLockdownEnabled() && !exitAuthorized)
+    ) return false
     app.quit()
     return true
   })
@@ -170,8 +176,11 @@ function configureIpc(): void {
   ipcMain.handle('enter-authenticated-mode', (event) => {
     if (!isTrustedSender(event.sender) || !mainWindow || mainWindow.isDestroyed()) return false
     authenticatedWindowMode = true
+    if (isProductionLockdownEnabled()) {
+      setWindowsAgentKeyboardLockdown(electronDirectory, true)
+    }
     mainWindow.setFullScreen(true)
-    if (isWindowLockdownEnabled()) {
+    if (isProductionLockdownEnabled()) {
       mainWindow.setKiosk(true)
       mainWindow.setAlwaysOnTop(true, 'screen-saver')
       mainWindow.setContentProtection(true)
@@ -183,6 +192,9 @@ function configureIpc(): void {
   ipcMain.handle('enter-sign-in-mode', (event) => {
     if (!isTrustedSender(event.sender) || !mainWindow || mainWindow.isDestroyed()) return false
     authenticatedWindowMode = false
+    if (app.isPackaged) {
+      setWindowsAgentKeyboardLockdown(electronDirectory, false)
+    }
     mainWindow.setAlwaysOnTop(false)
     if (mainWindow.isKiosk()) mainWindow.setKiosk(false)
     if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false)
@@ -305,6 +317,24 @@ function configureIpc(): void {
     }
 
     const headers = sanitizeUploadHeaders(payload.headers)
+    const checksumHeader = Object.entries(headers).find(
+      ([key]) => key.toLowerCase() === 'x-amz-checksum-sha256',
+    )?.[1]
+    const actualSha256Base64 = createHash('sha256')
+      .update(Buffer.from(bodyBytes))
+      .digest('base64')
+    if (checksumHeader && checksumHeader !== actualSha256Base64) {
+      localLogger?.error('r2-upload-checksum-mismatch', {
+        byteLength: bodyBytes.byteLength,
+      })
+      return {
+        ok: false,
+        status: 422,
+        statusText: 'Unprocessable Content',
+        headers: {},
+        errorMessage: 'Audio bytes do not match the signed upload checksum.',
+      }
+    }
     try {
       const response = await net.fetch(parsedUrl.toString(), {
         method: 'PUT',
@@ -329,6 +359,7 @@ function configureIpc(): void {
         status: response.status,
         statusText: response.statusText,
         headers: responseHeaders,
+        sha256Base64: actualSha256Base64,
         bodyText: bodyText ? bodyText.slice(0, 2000) : undefined,
       }
     } catch (uploadError) {
@@ -471,15 +502,15 @@ async function createMainWindow(): Promise<void> {
     mainWindow?.show()
   })
   mainWindow.on('close', (event) => {
-    if (!isWindowLockdownEnabled() || exitAuthorized) return
+    if (!authenticatedWindowMode || !isProductionLockdownEnabled() || exitAuthorized) return
     event.preventDefault()
-    if (authenticatedWindowMode && mainWindow) enforceKioskWindow(mainWindow)
+    if (mainWindow) enforceKioskWindow(mainWindow)
   })
   mainWindow.on('minimize', () => {
-    if (authenticatedWindowMode && mainWindow) enforceKioskWindow(mainWindow)
+    if (authenticatedWindowMode && isProductionLockdownEnabled() && mainWindow) enforceKioskWindow(mainWindow)
   })
   mainWindow.on('blur', () => {
-    if (authenticatedWindowMode && mainWindow) {
+    if (authenticatedWindowMode && isProductionLockdownEnabled() && mainWindow) {
       setTimeout(() => authenticatedWindowMode && mainWindow && enforceKioskWindow(mainWindow), 0)
     }
   })
@@ -563,10 +594,10 @@ function configureApiCorsBridge(): void {
   })
 }
 
-function isAudioOnlyMediaPermission(details?: { mediaTypes?: ReadonlyArray<string> }): boolean {
+function isAllowedKioskMediaPermission(details?: { mediaTypes?: ReadonlyArray<string> }): boolean {
   const mediaTypes = details?.mediaTypes
   if (!Array.isArray(mediaTypes)) return true
-  return mediaTypes.length > 0 && mediaTypes.every((type) => type === 'audio')
+  return mediaTypes.length > 0 && mediaTypes.every((type) => type === 'audio' || type === 'video')
 }
 
 app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
@@ -610,13 +641,13 @@ if (!hasSingleInstanceLock) {
       const allowed =
         permission === 'media' &&
         isTrustedSender(webContents) &&
-        isAudioOnlyMediaPermission(details as { mediaTypes?: ReadonlyArray<string> } | undefined)
+        isAllowedKioskMediaPermission(details as { mediaTypes?: ReadonlyArray<string> } | undefined)
       callback(allowed)
     })
     session.defaultSession.setPermissionCheckHandler?.((webContents, permission, _origin, details) => {
       if (!webContents || !isTrustedSender(webContents)) return false
       if (permission !== 'media') return false
-      return isAudioOnlyMediaPermission(details as { mediaTypes?: ReadonlyArray<string> } | undefined)
+      return isAllowedKioskMediaPermission(details as { mediaTypes?: ReadonlyArray<string> } | undefined)
     })
     await createMainWindow()
 

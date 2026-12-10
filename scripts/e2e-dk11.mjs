@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
@@ -24,6 +24,7 @@ if (![studentUsername, studentPassword, officerUsername, officerPassword, fakeAu
 const artifactDir = path.join(root, 'tmp', `e2e-dk11-${new Date().toISOString().replaceAll(':', '-')}`)
 await mkdir(artifactDir, { recursive: true })
 const report = { steps: [], http: [], consoleErrors: [] }
+const viteOutput = []
 const mark = (name, status, detail = '') => {
   report.steps.push({ name, status, detail, at: new Date().toISOString() })
   process.stdout.write(`${status} ${name}${detail ? `: ${detail}` : ''}\n`)
@@ -60,6 +61,8 @@ const vite = spawn(process.execPath, [path.join(root, 'node_modules', 'vite', 'b
   cwd: root,
   stdio: ['ignore', 'pipe', 'pipe'],
 })
+vite.stdout.on('data', (chunk) => viteOutput.push(chunk.toString()))
+vite.stderr.on('data', (chunk) => viteOutput.push(chunk.toString()))
 
 async function waitForVite() {
   const deadline = Date.now() + 20_000
@@ -67,7 +70,7 @@ async function waitForVite() {
     try { if ((await fetch('http://127.0.0.1:5174/')).ok) return } catch {}
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
-  throw new Error('Vite did not become ready on 127.0.0.1:5174.')
+  throw new Error(`Vite did not become ready on 127.0.0.1:5174. ${viteOutput.join('').trim()}`)
 }
 
 async function launchApp(kioskMode) {
@@ -113,8 +116,12 @@ try {
   await lockedPage.getByRole('heading', { name: 'Đăng nhập phòng thi' }).waitFor({ timeout: 20_000 })
   const prematureExit = await lockedPage.evaluate(() => window.kioskApi.requestExit())
   if (prematureExit !== false) throw new Error('Electron Main allowed exit before Backend authorization in Kiosk mode.')
-  spawnSync('taskkill.exe', ['/PID', String(lockedApp.process().pid), '/T', '/F'], { stdio: 'ignore' })
-  await new Promise((resolve) => setTimeout(resolve, 1_000))
+  const lockedClosed = lockedApp.waitForEvent('close', { timeout: 10_000 })
+  await lockedPage.evaluate(async () => {
+    await window.kioskApi.authorizeExitAfterSubmit()
+    await window.kioskApi.requestExit()
+  })
+  await lockedClosed
   mark('Electron Main fail-closed trước khi được cấp quyền', 'PASS')
 
   app = await launchApp(false)
@@ -184,7 +191,9 @@ try {
   if (!expiring.response.ok || !expiring.payload?.challenge) {
     throw new Error(`Officer could not issue expiring challenge. ${describeApiFailure(expiring)}`)
   }
-  await page.waitForTimeout(expiryWaitSeconds * 1_000)
+  // Expiry is a Backend contract. Keep this wait independent from the Electron
+  // renderer lifecycle so a renderer reload cannot shorten or cancel the test.
+  await new Promise((resolve) => setTimeout(resolve, expiryWaitSeconds * 1_000))
   const expired = await consume(expiring.payload.challenge)
   if (expired.response.status !== 403) throw new Error(`Expired challenge expected 403, received ${expired.response.status}.`)
   mark('Challenge hết hạn bị từ chối', 'PASS')
@@ -215,6 +224,7 @@ try {
 } finally {
   if (app) await app.close().catch(() => undefined)
   vite.kill('SIGTERM')
+  report.viteOutput = viteOutput
   await writeFile(path.join(artifactDir, 'report.json'), JSON.stringify(report, null, 2), 'utf8')
   process.stdout.write(`Artifacts: ${artifactDir}\n`)
 }

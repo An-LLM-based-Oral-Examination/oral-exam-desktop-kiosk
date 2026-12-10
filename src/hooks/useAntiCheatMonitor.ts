@@ -9,8 +9,11 @@ interface UseAntiCheatMonitorOptions {
   onWindowBlur: (eventType: string) => Promise<void>
   onSecurityEvent: (eventType: string, details: string, severity?: AntiCheatSeverity) => Promise<void>
   onAgentDisconnect?: (message: string) => void
+  onCriticalEnvironmentViolation?: (message: string) => void
+  onFocusRestored?: () => void
   onSecuritySnapshot?: (snapshot: KioskSecuritySnapshot | null) => void
   agentPollIntervalMs?: number
+  allowMultipleDisplays?: boolean
 }
 
 const SECURITY_EVENT_DEBOUNCE_MS = 800
@@ -23,11 +26,14 @@ export function useAntiCheatMonitor({
   onWindowBlur,
   onSecurityEvent,
   onAgentDisconnect,
+  onCriticalEnvironmentViolation,
+  onFocusRestored,
   onSecuritySnapshot,
   agentPollIntervalMs = 10_000,
+  allowMultipleDisplays = false,
 }: UseAntiCheatMonitorOptions): void {
-  const callbacksRef = useRef({ onWindowBlur, onSecurityEvent, onAgentDisconnect, onSecuritySnapshot })
-  callbacksRef.current = { onWindowBlur, onSecurityEvent, onAgentDisconnect, onSecuritySnapshot }
+  const callbacksRef = useRef({ onWindowBlur, onSecurityEvent, onAgentDisconnect, onCriticalEnvironmentViolation, onFocusRestored, onSecuritySnapshot })
+  callbacksRef.current = { onWindowBlur, onSecurityEvent, onAgentDisconnect, onCriticalEnvironmentViolation, onFocusRestored, onSecuritySnapshot }
   const reportedSignaturesRef = useRef<Set<string>>(new Set())
   const lastSecurityEventAtByTypeRef = useRef<Map<string, number>>(new Map())
 
@@ -69,7 +75,14 @@ export function useAntiCheatMonitor({
       }
     }
 
+    const onFocus = () => {
+      if (!cancelled && document.visibilityState === 'visible') {
+        callbacksRef.current.onFocusRestored?.()
+      }
+    }
+
     const onKeyDown = (event: KeyboardEvent) => {
+      if (altTabTestMode) return
       const key = event.key.toLowerCase()
       const hasPrimaryMod = event.ctrlKey || event.metaKey
       const blockedTaskOrNav =
@@ -149,6 +162,7 @@ export function useAntiCheatMonitor({
 
     document.addEventListener('visibilitychange', onVisibilityChange)
     window.addEventListener('blur', onBlur)
+    window.addEventListener('focus', onFocus)
     window.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('contextmenu', onContextMenu)
     document.addEventListener('copy', onClipboardBlocked)
@@ -203,7 +217,7 @@ export function useAntiCheatMonitor({
           return
         }
 
-        if (snapshot.displayCount > 1) {
+        if (!allowMultipleDisplays && snapshot.displayCount > 1) {
           reportOnce(
             `MULTI_MONITOR:${snapshot.displayCount}`,
             'MULTI_MONITOR',
@@ -226,17 +240,23 @@ export function useAntiCheatMonitor({
 
         if (agent.vmDetected && agent.vmIndicators.length > 0) {
           const list = agent.vmIndicators.join(', ')
-          reportOnce(`VM:${list}`, 'VM_DETECTED', `Phát hiện tiến trình máy ảo: ${list}`, 'CRITICAL')
+          const message = `Phát hiện tiến trình máy ảo: ${list}`
+          if (reportOnce(`VM:${list}`, 'VM_DETECTED', message, 'CRITICAL')) {
+            callbacksRef.current.onCriticalEnvironmentViolation?.(message)
+          }
         }
 
         if (agent.remoteControlDetected && agent.remoteControlProcesses.length > 0) {
           const list = agent.remoteControlProcesses.join(', ')
-          reportOnce(
+          const message = `Phát hiện phần mềm điều khiển từ xa: ${list}`
+          if (reportOnce(
             `REMOTE:${list}`,
             'REMOTE_CONTROL',
-            `Phát hiện phần mềm điều khiển từ xa: ${list}`,
+            message,
             'CRITICAL',
-          )
+          )) {
+            callbacksRef.current.onCriticalEnvironmentViolation?.(message)
+          }
         }
 
         if (agent.disallowedProcesses.length > 0) {
@@ -264,6 +284,7 @@ export function useAntiCheatMonitor({
       cancelled = true
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('blur', onBlur)
+      window.removeEventListener('focus', onFocus)
       window.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('contextmenu', onContextMenu)
       document.removeEventListener('copy', onClipboardBlocked)
@@ -272,5 +293,5 @@ export function useAntiCheatMonitor({
       unsubscribeMain?.()
       window.clearInterval(pollTimer)
     }
-  }, [active, agentPollIntervalMs, altTabTestMode, platform, reportSecurityEvents])
+  }, [active, agentPollIntervalMs, allowMultipleDisplays, altTabTestMode, platform, reportSecurityEvents])
 }

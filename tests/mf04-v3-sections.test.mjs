@@ -10,7 +10,9 @@ import {
 } from '../node_modules/.tmp/test-dist/services/api.js'
 import { resolveQuestionPolicy } from '../node_modules/.tmp/test-dist/utils/question-policy.js'
 import {
+  canRequestFollowUpForActiveScope,
   canRequestFollowUpForActiveSection,
+  firstQuestionIndexForActiveScope,
   firstQuestionIndexForSection,
   getActiveSectionState,
   getExamRemainingSeconds,
@@ -193,14 +195,39 @@ test('MF-04 v3 section runtime uses server deadlines, selects active section, an
   assert.equal(getSectionRemainingSeconds(legacyTicket, legacyNow), 15)
 })
 
-test('MF-04 v3 exam UI renders locked section steps, two timers, metadata, and manual section action', () => {
+test('MF-04 runtime follows the backend active slot and never leaves the previous slot on screen', () => {
+  const ticket = {
+    ...legacyTicket,
+    activeSectionId: 'section-1',
+    activeSlotId: 'slot-2',
+    questions: [
+      { questionId: 'q-old', sectionId: 'section-1', structureSlotId: 'slot-1' },
+      { questionId: 'q-next', sectionId: 'section-1', structureSlotId: 'slot-2' },
+      { questionId: 'q-next-2', sectionId: 'section-1', structureSlotId: 'slot-2' },
+    ],
+  }
+
+  assert.equal(firstQuestionIndexForActiveScope(ticket, []), 1)
+  assert.equal(firstQuestionIndexForActiveScope(ticket, ['q-next']), 2)
+  assert.equal(firstQuestionIndexForActiveScope(ticket, ['q-next', 'q-next-2']), 1)
+})
+
+test('MF-04 exam hides normal background synchronization activity from students', () => {
+  const source = readSource('src/screens/ExamScreen.tsx')
+  assert.doesNotMatch(source, /Đang đồng bộ/)
+  assert.doesNotMatch(source, /Đang nhận diện/)
+  assert.doesNotMatch(source, /Đang lưu câu trả lời/)
+  assert.doesNotMatch(source, /Đang phân tích câu trả lời/)
+})
+
+test('MF-04 v3 exam UI places total, section, and optional slot time beside their owning scope', () => {
   const ticket = {
     ...legacyTicket,
     activeSectionId: 'section-2',
     examDeadlineUtc: '2026-12-01T09:00:00Z',
     sections: [
       { sectionId: 'section-1', orderIndex: 1, title: 'Kiến thức nền', durationMinutes: 20, questionIds: ['q1'] },
-      { sectionId: 'section-2', orderIndex: 2, title: 'Vận dụng', durationMinutes: 25, questionIds: ['q2'] },
+      { sectionId: 'section-2', orderIndex: 2, title: 'Vận dụng', durationMinutes: 25, questionIds: ['q2', 'q4'], slotIds: ['slot-2a', 'slot-2b'] },
       { sectionId: 'section-3', orderIndex: 3, title: 'Mở rộng', durationMinutes: 15, questionIds: ['q3'] },
     ],
     sectionStates: [
@@ -208,13 +235,20 @@ test('MF-04 v3 exam UI renders locked section steps, two timers, metadata, and m
       { sectionId: 'section-2', sectionOrderIndex: 2, status: 'IN_PROGRESS', carryOverSeconds: 75 },
       { sectionId: 'section-3', sectionOrderIndex: 3, status: 'NOT_STARTED', carryOverSeconds: 0 },
     ],
+    slotStates: [
+      { slotId: 'slot-2a', sectionId: 'section-2', slotOrderInSection: 1, status: 'IN_PROGRESS', allocatedSeconds: 600 },
+      { slotId: 'slot-2b', sectionId: 'section-2', slotOrderInSection: 2, status: 'NOT_STARTED', allocatedSeconds: null },
+    ],
     questions: [
       { questionId: 'q1', sectionId: 'section-1' },
       {
         questionId: 'q2', orderIndex: 2, title: 'Thiết kế hệ thống', content: 'Trình bày phương án.',
         bloomLevel: 'Apply', difficulty: 'medium', sectionId: 'section-2',
         questionTypeName: 'Tình huống', maxPoints: 2.5, inputMode: 'VoiceOnly',
+        structureSlotId: 'slot-2a', hasFollowUp: false,
+        items: [{ id: 'i1' }, { id: 'i2' }, { id: 'i3' }],
       },
+      { questionId: 'q4', sectionId: 'section-2', structureSlotId: 'slot-2b', hasFollowUp: true, maxFollowUpQuestions: 2 },
       { questionId: 'q3', sectionId: 'section-3' },
     ],
   }
@@ -246,16 +280,21 @@ test('MF-04 v3 exam UI renders locked section steps, two timers, metadata, and m
     async onAdvanceSection() {},
   }))
 
-  assert.match(html, /Tổng đề · 30:00/)
-  assert.match(html, /Phần 2 · 10:00 \(\+01:15 dư\)/)
+  assert.match(html, /Thời gian toàn bài<\/span><strong>30:00/)
+  assert.match(html, /aria-label="Cấu trúc đề thi gồm 3 phần"/)
+  assert.match(html, /Phần 2\/3 · Vận dụng<\/strong><small>25 phút · Còn 10:00/)
+  assert.match(html, /2 bài · 4 câu/)
+  assert.match(html, /aria-expanded="true" aria-controls="section-outline-section-2"/)
+  assert.match(html, /Bài 1<\/b><span>3 câu<\/span><span>10 phút/)
+  assert.match(html, /Bài 2<\/b><span>1 câu<\/span><small>Có thể có 2 câu hỏi phụ/)
   assert.match(html, /Kiến thức nền/)
   assert.match(html, /Đã hoàn thành/)
   assert.match(html, /Vận dụng/)
-  assert.match(html, /Đang làm/)
+  assert.match(html, /section-step is-in-progress/)
   assert.match(html, /Mở rộng/)
   assert.match(html, /Chưa mở/)
-  assert.match(html, /Tình huống/)
-  assert.match(html, /Trọng số 2,5 điểm/)
+  assert.doesNotMatch(html, /Tình huống/)
+  assert.doesNotMatch(html, /Trọng số 2,5 điểm/)
   assert.match(html, /Hoàn thành và sang phần tiếp/)
   assert.doesNotMatch(html, /0\/2,5 điểm/)
 })
@@ -266,10 +305,12 @@ test('MF-04 v3 unanswered manual transition requires explicit modal confirmation
   assert.equal(requiresSectionAdvanceConfirmation(4), true)
 
   const source = readSource('src/screens/ExamScreen.tsx')
-  assert.match(source, /requiresSectionAdvanceConfirmation\(unansweredInSection\)/)
-  assert.match(source, /setShowAdvanceConfirm\(true\)[\s\S]*return[\s\S]*onAdvanceSection\(false\)/)
-  assert.match(source, /Vẫn còn \{unansweredInSection\} câu chưa trả lời/)
-  assert.match(source, /onAdvanceSection\?\.\(true\)/)
+  assert.match(source, /requiresSectionAdvanceConfirmation\(unansweredInCurrentScope\)/)
+  assert.match(source, /ticket\.activeSlotId[\s\S]*countUnansweredQuestions\(activeSlotQuestions\)/)
+  assert.match(source, /setShowAdvanceConfirm\(true\)[\s\S]*return[\s\S]*onAdvanceSlot\(false\)[\s\S]*isFinalSection/)
+  assert.match(source, /Xác nhận hoàn thành phần/)
+  assert.doesNotMatch(source, /Vẫn còn \{unansweredInSection\} câu chưa trả lời/)
+  assert.match(source, /onAdvanceSlot\(true\)[\s\S]*onAdvanceSection\?\.\(true\)/)
 })
 
 test('MF-04 v3 section timeout starts sealing inside the backend five-second grace and prevents duplicate transitions', () => {
@@ -302,7 +343,35 @@ test('MF-04 v3 follow-up cutoff skips generation below 15 seconds and allows the
   assert.equal(canRequestFollowUpForActiveSection(ticket, Date.parse('2026-12-01T08:29:45Z')), true)
   assert.equal(canRequestFollowUpForActiveSection(ticket, Date.parse('2026-12-01T08:29:46Z')), false)
   assert.equal(canRequestFollowUpForActiveSection(legacyTicket, Date.parse('2026-12-01T08:59:59Z')), true)
-  assert.match(readSource('src/App.tsx'), /canRequestFollowUpForActiveSection\(ticket, serverNow\(\)\)/)
+
+  const ticketWithActiveSlot = {
+    ...ticket,
+    activeSlotId: 'slot-1',
+    slotStates: [{
+      slotId: 'slot-1', status: 'IN_PROGRESS', deadlineUtc: '2026-12-01T08:20:00Z',
+    }],
+  }
+  assert.equal(canRequestFollowUpForActiveScope(ticketWithActiveSlot, Date.parse('2026-12-01T08:19:45Z')), true)
+  assert.equal(canRequestFollowUpForActiveScope(ticketWithActiveSlot, Date.parse('2026-12-01T08:19:46Z')), false)
+
+  const source = readSource('src/App.tsx')
+  assert.match(source, /canRequestFollowUpForActiveScope\(ticket, serverNow\(\)\)/)
+  assert.match(source, /followUpAbortController\.abort\(\)/)
+  assert.match(source, /followUpError instanceof Error && followUpError\.name === 'AbortError'/)
+  assert.match(source, /followUpAbortController\.signal\.aborted/)
+  assert.match(source, /followUpScopeRef\.current/)
+  assert.match(source, /setGeneratingFollowUp\(false\)[\s\S]*sectionTransitionInFlightRef\.current = true/)
+})
+
+test('MF-04 v3 answer progression stays inside the active section before manual transition', () => {
+  const source = readSource('src/App.tsx')
+  const progressionStart = source.indexOf('const nextUnansweredIndex = ticket.questions.findIndex(')
+  const progressionEnd = source.indexOf('if (nextUnansweredIndex < 0)', progressionStart)
+  const progression = source.slice(progressionStart, progressionEnd)
+  assert.ok(progressionStart >= 0)
+  assert.match(progression, /!ticket\.activeSlotId \|\| q\.structureSlotId === ticket\.activeSlotId/)
+  assert.match(progression, /!ticket\.activeSectionId \|\| q\.sectionId === ticket\.activeSectionId/)
+  assert.match(source, /ticket\.activeSectionId[\s\S]*Đã hoàn thành các câu hỏi trong Phần hiện tại/)
 })
 
 test('MF-04 v3 recovery keeps SECTION_LOCKED local to its draft and honors backend fast-forward or auto-submit', () => {

@@ -6,6 +6,7 @@ import {
   KIOSK_DEVICE_ID_REGEX,
   KIOSK_VERSION_REGEX,
   classifyByodConflict,
+  describeKioskUpgradeRequired,
   describeByodConflict,
   isKioskUpgradeRequiredError,
   isTicketLockedError,
@@ -61,6 +62,14 @@ test('ApiClient emergency exit is device/session bound and recognizes forced-upg
       detail: 'Upgrade required',
     }, 426)), true)
     assert.equal(isKioskUpgradeRequiredError(new ApiProblemError({ status: 409, detail: 'Conflict' }, 409)), false)
+    assert.equal(
+      describeKioskUpgradeRequired(new ApiProblemError({
+        status: 426,
+        errorCode: 'KIOSK_UPGRADE_REQUIRED',
+        minimumSupportedVersion: '2.2.0',
+      }, 426), 'desktop-kiosk-0.1.1'),
+      'Phiên bản đang dùng: desktop-kiosk-0.1.1. Phiên bản tối thiểu cần tải: 2.2.0. Hãy tải đúng phiên bản trước khi vào thi.',
+    )
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -106,6 +115,18 @@ test('ApiClient uses /auth/kiosk/* endpoints, attaches BYOD headers on auth/exam
         checkedInAt: '2026-11-25T08:00:00Z',
         examSetId: 'set1',
         activeSessionToken: 'kiosk-session-secret-token',
+      })
+    }
+
+    if (urlStr.endsWith('/tickets/t1/start')) {
+      return jsonResponse({
+        ticketId: 't1',
+        examStartedAt: '2026-11-25T08:01:00Z',
+        examDeadlineUtc: '2026-11-25T08:31:00Z',
+        activeSectionId: 'section-1',
+        activeSlotId: 'slot-1',
+        activeSlotDeadlineUtc: '2026-11-25T08:06:00Z',
+        autoSubmittedOnTimeout: false,
       })
     }
 
@@ -177,6 +198,7 @@ test('ApiClient uses /auth/kiosk/* endpoints, attaches BYOD headers on auth/exam
             transcriptWhisper: 'raw text',
             audioObjectKey: 'official/s1/t1/q1_0.webm',
             audioHashSha256: 'a'.repeat(64),
+            questionItemId: 'item-1',
           },
         ],
       })
@@ -185,6 +207,7 @@ test('ApiClient uses /auth/kiosk/* endpoints, attaches BYOD headers on auth/exam
     if (urlStr.endsWith('/tickets/t1/submissions/sub1/next-followup')) {
       return jsonResponse({
         hasMoreFollowUp: true,
+        isProcessing: false,
         followUpIndex: 1,
         maxFollowUpQuestions: 2,
         parentSubmissionId: 'sub1',
@@ -236,6 +259,13 @@ test('ApiClient uses /auth/kiosk/* endpoints, attaches BYOD headers on auth/exam
     assert.equal(checkedIn.activeSessionToken, 'kiosk-session-secret-token')
     assert.equal(client.getKioskSessionToken(), 'kiosk-session-secret-token')
 
+    const started = await client.startExam('t1')
+    assert.equal(started.examStartedAt, '2026-11-25T08:01:00Z')
+    assert.equal(started.activeSectionId, 'section-1')
+    const startCall = recordedCalls.find((c) => c.url.endsWith('/tickets/t1/start'))
+    assert.equal(startCall.method, 'POST')
+    assert.equal(startCall.headers['X-Kiosk-Session-Token'], 'kiosk-session-secret-token')
+
     // Heartbeat must clamp audioLevelDb > 150 -> 150 and send all 3 BYOD headers
     const hb = await client.sendHeartbeat('t1', { audioLevelDb: 999, isFullscreen: true, displayCount: 1 })
     assert.equal(hb.remainingShiftSeconds, 1200)
@@ -264,6 +294,7 @@ test('ApiClient uses /auth/kiosk/* endpoints, attaches BYOD headers on auth/exam
 
     const followUp = await client.requestNextFollowUp('t1', answerRes.submissionId)
     assert.equal(followUp.hasMoreFollowUp, true)
+    assert.equal(followUp.isProcessing, false)
     assert.equal(followUp.followUpIndex, 1)
 
     // Ticket state recovery matches Backend OfficialExamTicketStateResponse exact JSON keys
@@ -272,6 +303,7 @@ test('ApiClient uses /auth/kiosk/* endpoints, attaches BYOD headers on auth/exam
     assert.equal(ticketState.serverUtcNow, '2026-11-25T08:04:00Z')
     assert.equal(ticketState.followUps.length, 1)
     assert.equal(ticketState.followUps[0].questionId, 'q1')
+    assert.equal(ticketState.followUps[0].questionItemId, 'item-1')
     assert.equal(ticketState.followUps[0].generatedFollowUpPrompt, 'Giải thích thêm về DIP?')
 
     // Finalize per-turn (0 answers) must send finalizePerTurn: true and accept AI_GRADED
@@ -327,6 +359,8 @@ test('ApiClient refresh() calls /auth/kiosk/refresh-token with BYOD headers and 
         endTime: '2026-11-25T09:00:00Z',
         shiftStatus: 'in_progress',
         sessionTitle: 'Thi cuoi ky',
+        courseCode: 'ENT101',
+        courseName: 'Entrepreneurship',
         studentId: 'u1',
         seatNumber: 1,
         status: 'IN_PROGRESS',
@@ -353,6 +387,8 @@ test('ApiClient refresh() calls /auth/kiosk/refresh-token with BYOD headers and 
     await client.login('sv001', 'Password123!')
     const ticket = await client.getCurrentTicket()
     assert.equal(ticket.id, 't1')
+    assert.equal(ticket.courseCode, 'ENT101')
+    assert.equal(ticket.courseName, 'Entrepreneurship')
     assert.equal(ticketAttempts, 2)
 
     const refreshCall = calls.find((c) => c.url.endsWith('/auth/kiosk/refresh-token'))

@@ -1,5 +1,5 @@
 import type { StudentWorkstationTicket } from '../types/official-exam.types'
-import { formatDateTime, formatRoomLab, normalizeShiftStatus } from '../utils/formatters'
+import { formatExamTimeRange, formatRoomLab, normalizeShiftStatus } from '../utils/formatters'
 
 interface LobbyScreenProps {
   ticket: StudentWorkstationTicket
@@ -10,6 +10,7 @@ interface LobbyScreenProps {
   onStart: () => Promise<void>
   onResumeSubmit: () => Promise<void>
   onRefreshTicket?: () => Promise<void>
+  onRetryMediaCache?: () => void
   onReturnToSignIn?: () => void
 }
 
@@ -24,6 +25,14 @@ function formatShiftStatusLabel(status: string): string {
   return SHIFT_STATUS_LABELS[status.trim().toLowerCase()] ?? status
 }
 
+function formatStudentWorkStatus(ticket: StudentWorkstationTicket, hasPendingDraft: boolean): string {
+  if (ticket.status === 'LOCKED') return 'Bài thi đang bị khóa'
+  if (['SUBMITTED', 'AI_GRADED', 'AUDITED', 'PUBLISHED'].includes(ticket.status)) return 'Đã nộp bài'
+  if (hasPendingDraft) return 'Đang chờ đồng bộ'
+  if (ticket.status === 'IN_PROGRESS') return 'Sẵn sàng vào thi'
+  return 'Chưa bắt đầu'
+}
+
 export function LobbyScreen({
   ticket,
   offlineDraftAvailable,
@@ -33,10 +42,12 @@ export function LobbyScreen({
   onStart,
   onResumeSubmit,
   onRefreshTicket,
+  onRetryMediaCache,
   onReturnToSignIn,
 }: LobbyScreenProps) {
   const normalizedShiftStatus = normalizeShiftStatus(ticket.shiftStatus)
   const isShiftTerminated = normalizedShiftStatus === 'completed' || normalizedShiftStatus === 'cancelled'
+  const isWaitingForProctorAttendance = ticket.status === 'SCHEDULED'
   const isWaitingForExamPublish =
     isShiftTerminated ||
     ticket.questions.length === 0 ||
@@ -50,60 +61,62 @@ export function LobbyScreen({
         <div className="ticket-hero-copy">
           <span className="ticket-kicker">Phòng chờ thí sinh</span>
           <h2 id="lobby-heading">{ticket.sessionTitle}</h2>
-          <p>
-            {ticket.shiftName} · {formatDateTime(ticket.startTime)} – {formatDateTime(ticket.endTime)}
-          </p>
+          <p>{ticket.shiftName} · {formatExamTimeRange(ticket.startTime, ticket.endTime)}</p>
         </div>
-        <div className="seat-badge" aria-label={`${roomLabel}, số máy ${ticket.seatNumber}`}>
-          <span>Số máy</span>
+        <div className="seat-badge" aria-label={`Phòng thi ${roomLabel}, số ghế ${ticket.seatNumber}`}>
+          <span>Số ghế</span>
           <strong>{ticket.seatNumber}</strong>
           <span>{roomLabel}</span>
         </div>
       </div>
 
       <div className="ticket-body">
-        <div className="meta-grid">
+        <div className="meta-grid meta-grid-compact">
           <div className="meta-tile">
-            <span>Mã bộ đề</span>
-            <strong>{ticket.examSetCode ?? 'Đã phân bổ'}</strong>
-          </div>
-          <div className="meta-tile">
-            <span>Số lượng câu hỏi</span>
+            <span>Trạng thái bài làm</span>
             <strong>
-              {ticket.questions.length > 0 ? `${ticket.questions.length} câu hỏi` : 'Đang chờ phát đề'}
+              {isWaitingForProctorAttendance
+                ? 'Đang chờ Giám thị điểm danh'
+                : formatStudentWorkStatus(ticket, offlineDraftAvailable)}
             </strong>
-          </div>
-          <div className="meta-tile">
-            <span>Bản sao lưu cục bộ</span>
-            <strong>{offlineDraftAvailable ? 'Đã khôi phục bản nháp' : 'Sẵn sàng lưu an toàn'}</strong>
           </div>
         </div>
 
         {isShiftTerminated ? (
           <div className="rules-note" role="alert">
-            <strong>Ca thi không còn mở ({formatShiftStatusLabel(ticket.shiftStatus)}):</strong> Không thể bắt
-            đầu làm bài cho ca thi này. Vui lòng báo Giám thị hoặc Cán bộ Khảo thí.
+            <strong>{normalizedShiftStatus === 'cancelled' ? 'Ca thi đã bị hủy.' : 'Ca thi đã kết thúc.'}</strong>
+          </div>
+        ) : mediaCacheState === 'error' ? (
+          <div className="rules-note" role="alert">
+            <strong>Không thể tải âm thanh. Hãy thử lại hoặc báo Giám thị.</strong>
+          </div>
+        ) : isWaitingForProctorAttendance ? (
+          <div className="rules-note" role="status">
+            <strong>Đã hoàn tất kiểm tra thiết bị.</strong> Vui lòng chờ Giám thị điểm danh.
           </div>
         ) : isWaitingForExamPublish ? (
           <div className="rules-note" role="status">
-            <strong>Đã điểm danh thành công:</strong> Ca thi đang ở trạng thái chờ mở hoặc chưa công bố bộ đề
-            ({formatShiftStatusLabel(ticket.shiftStatus)}). Hệ thống đang tự động kiểm tra định kỳ để nhận đề ngay
-            khi Cán bộ Khảo thí mở ca.
+            <strong>Ca thi chưa bắt đầu.</strong> Vui lòng chờ Giám thị.
           </div>
         ) : (
           <div className="rules-note">
-            <strong>Lưu ý phòng thi:</strong> Không chuyển đổi cửa sổ hoặc thoát toàn màn hình trong lúc làm
-            bài. Sau khi nộp bài, hệ thống tự niêm phong âm thanh và không hiển thị điểm tại máy thi.
+            <strong>Lưu ý phòng thi:</strong> Không chuyển đổi cửa sổ hoặc thoát toàn màn hình trong lúc làm bài.
+            Mọi hành động có dấu hiệu vi phạm sẽ được ghi lại.
           </div>
         )}
 
         <div className="action-bar">
-          {isShiftTerminated && onReturnToSignIn ? (
+          {(isShiftTerminated || mediaCacheState === 'error') && onReturnToSignIn ? (
             <button className="btn btn-secondary" type="button" onClick={onReturnToSignIn}>
               Quay về đăng nhập
             </button>
           ) : null}
-          {isWaitingForExamPublish && !isShiftTerminated && onRefreshTicket ? (
+          {!isShiftTerminated && mediaCacheState === 'error' && onRetryMediaCache ? (
+            <button className="btn btn-secondary" type="button" onClick={onRetryMediaCache}>
+              Thử tải lại âm thanh
+            </button>
+          ) : null}
+          {(isWaitingForProctorAttendance || isWaitingForExamPublish) && !isShiftTerminated && onRefreshTicket ? (
             <button
               className="btn btn-secondary"
               type="button"
@@ -116,16 +129,20 @@ export function LobbyScreen({
           <button
             className="btn btn-primary"
             type="button"
-            disabled={isWaitingForExamPublish || mediaCacheState === 'caching' || mediaCacheState === 'error'}
+            disabled={isWaitingForProctorAttendance || isWaitingForExamPublish || mediaCacheState === 'caching' || mediaCacheState === 'error'}
             onClick={hasCompleteDraft ? onResumeSubmit : onStart}
           >
             {isShiftTerminated
               ? `Ca thi ${formatShiftStatusLabel(ticket.shiftStatus).toLowerCase()}`
-              : isWaitingForExamPublish
+              : isWaitingForProctorAttendance
+                ? 'Đang chờ Giám thị điểm danh…'
+                : isWaitingForExamPublish
                 ? 'Đang chờ mở ca & phát đề…'
-                : hasCompleteDraft
-                  ? 'Gửi lại bản nháp đã lưu →'
-                  : 'Bắt đầu làm bài →'}
+                : mediaCacheState === 'caching'
+                  ? 'Đang chuẩn bị bài thi…'
+                  : hasCompleteDraft
+                    ? 'Tiếp tục hoàn tất bài →'
+                    : 'Bắt đầu làm bài →'}
           </button>
         </div>
       </div>

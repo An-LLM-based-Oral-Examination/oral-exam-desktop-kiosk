@@ -1,6 +1,6 @@
 # Báo cáo thay đổi Backend phục vụ Desktop Kiosk
 
-> Cập nhật gần nhất: 03/12/2026  
+> Cập nhật gần nhất: 07/12/2026
 > Phạm vi: các thay đổi Backend được Desktop Kiosk sử dụng trực tiếp cho DK-11 và MF-04 V4.1.  
 > Trạng thái Git: báo cáo từ working tree hiện tại; chưa stage, chưa commit, chưa push.
 
@@ -141,8 +141,41 @@ E2E V4.1 thật đã PASS ngày 03/12/2026 bằng Electron + API source + Postgr
 | 05/12/2026 | Sửa fixture V4.1 trả sai metadata Slot do `PRN231-SET03` còn dùng khung STANDARD | Tạo phiên bản kế tiếp hợp lệ của khung PRN231, hạ active khung v1 theo version-chain, gắn Set03 vào hai Slot `STIMULUS_MULTI_ORAL` và `TEXT_WRITING`; giữ nguyên tham chiếu của các bộ đề cũ. Mỗi Slot có timer, tổng điểm và grading mode đúng invariant Backend | Desktop nhận 3 item tabs, object key audio tách theo `questionItemId`, chỉ mở Writing sau khi complete Oral Slot | Seeder tests PASS 16/16; PostgreSQL 16 xác nhận Set03 dùng structure v2 và đúng hai archetype; E2E Electron V4.1 PASS toàn tuyến, artifact `tmp/e2e-v41-2026-12-05T00-59-12.206Z`; không HTTP/CORS error; `npm run verify` PASS 95/95 |
 | 05/12/2026 | Cập nhật runner V4.1 để không giả định fixture chỉ có hai câu con | Không sửa production Backend | `scripts/e2e-v41.mjs` chờ cả thông báo chuyển item kế tiếp, follow-up hoặc hoàn tất Slot; nhờ đó kiểm tra đủ mọi item do Backend trả | Runner gửi đủ 3 answer với ba `questionItemId`, complete Oral/Writing Slot, autosave Writing và nộp bài thành công |
 | 05/12/2026 | Sửa finding Backend owner review: challenge thoát khẩn cấp phải thuộc đúng phiên Kiosk tại thời điểm cấp | Thêm `kiosk_session_token_hash` vào entity, EF mapping và migration Emergency Exit; handler đóng dấu hash session khi cấp và xác minh constant-time khi consume | Desktop không đổi contract HTTP; vẫn gửi `X-Kiosk-Session-Token`, nhưng mã cũ bị từ chối sau unlock/rebind kể cả khi dùng lại cùng `DeviceId` | TESTED; regression Emergency Exit 9/9 PASS, nhóm review API/migration/V4.1 50/50 PASS, Release build 0 warning/0 error, migration SQL có cột session hash NOT NULL |
+| 06/12/2026 | Sửa startup seeder trên database development cũ có xung đột GUID course | `DevelopmentDataSeeder.EnsurePrnAndEntCatalogAsync` phân giải course theo `Code`; nếu GUID chuẩn đã thuộc course khác thì giữ bản ghi/FK cũ và cấp GUID mới cho course còn thiếu. Không thêm entity, bảng, cột hay migration | Desktop cần API healthy và fixture PRN/ENT trước login/check-in; không thay đổi endpoint hoặc DTO | TESTED; regression mới PASS, toàn bộ `DevelopmentDataSeederTests` 18/18 PASS; Docker API + PostgreSQL trên `oralexam_kiosk_p0_temp` healthy, 7 course PRN/ENT và 5 vé. E2E V4.1 dừng ở pre-check do máy test còn ứng dụng bị cấm và audio giả 0 dB, chưa phải lỗi API |
+| 07/12/2026 | Cập nhật cấu hình provider Gemini và fallback theo model đang dùng cho Official Exam | `.env.example`, `appsettings.Production.json`, `docker-compose.yml`, `GeminiAiGradingService.cs`, `GeminiQuestionGenerationService.cs`, test model. Default `gemini-3.8-flash`, fast `gemini-3.5-flash-lite`; không đổi endpoint/DTO/schema | Runner follow-up cần provider sinh câu phụ ổn định; Desktop không phụ thuộc tên model | TESTED — TARGETED; model tests 8/8 PASS, Backend build 0 warning/0 error. Chưa thay thế gate integration PostgreSQL/E2E |
+| 07/12/2026 | Phân biệt “grading đang xử lý” với kết quả cuối “không có câu phụ” | `OfficialExamNextFollowUpResponse` thêm field additive `isProcessing`; `GenerateOfficialExamFollowUpCommandHandler` trả `true` khi hết cửa sổ chờ 10 giây nhưng grading job chưa kết thúc. Không thêm entity, bảng, cột hoặc migration | `src/services/api.ts` parse field; `src/App.tsx` polling hữu hạn tối đa 6 lần x 1 giây và dừng khi hết quyền follow-up/đang submit | IMPLEMENTED + CONTRACT TESTED; Desktop TypeScript/build và 97/97 tests PASS. E2E mới nhất dừng ở pre-check micro trước khi tới follow-up, nên trạng thái toàn tuyến vẫn BLOCKED |
 
-## 10. Quy tắc cập nhật từ thời điểm này
+## 10. Đánh giá thay đổi Backend tại checkpoint 07/12/2026
+
+### Phạm vi dữ liệu
+
+- **Không tạo bảng mới, không thêm migration, không đổi index hay constraint.**
+- Seeder chỉ sửa cách lựa chọn/cấp `Course.Id` trong database development cũ; không chạy như migration production.
+- Field `isProcessing` là thay đổi DTO additive; client cũ bỏ qua field vẫn hoạt động theo contract JSON hiện có.
+
+### Vì sao Backend phải thay đổi
+
+Desktop không thể suy ra an toàn rằng HTTP 200 không có câu phụ là kết quả cuối hay grading worker còn chạy. Nếu tự polling mù mà Backend không báo trạng thái, Desktop có thể bỏ qua câu phụ hợp lệ hoặc chờ vô hạn. Backend là nơi duy nhất biết trạng thái grading job, nên phải phát tín hiệu `isProcessing`; Desktop chỉ chịu trách nhiệm polling hữu hạn và tôn trọng deadline/section state.
+
+### Success và failure case cần giữ
+
+| Case | Kết quả yêu cầu |
+| :--- | :--- |
+| Grading hoàn tất và có prompt | Trả câu phụ với parent/index đúng; `isProcessing=false`. |
+| Grading hoàn tất và không cần câu phụ | Trả kết quả rỗng cuối cùng; `isProcessing=false`. |
+| Grading chưa hoàn tất sau cửa sổ chờ | Trả `isProcessing=true`; Desktop polling hữu hạn. |
+| Section hết thời gian, đang submit hoặc vượt giới hạn câu phụ | Desktop dừng polling; không tạo lượt trả lời mới. |
+| Provider lỗi/hết fallback | Không biến thành vòng chờ vô hạn; ghi log và trả trạng thái lỗi/kết quả cuối theo handler hiện hành. |
+
+### Gate còn thiếu trước khi merge/release
+
+1. Sửa và chứng minh pre-check micro của runner không flaky.
+2. Chạy lại E2E follow-up với DB/R2 cô lập và xác nhận có ít nhất một câu phụ.
+3. Chạy Backend build + full unit + PostgreSQL integration sau thay đổi DTO/handler.
+4. Chạy lại V4.1, DK-11 và Desktop `npm run verify`.
+5. Backend owner review field additive và policy timeout/polling trước khi merge.
+
+## 11. Quy tắc cập nhật từ thời điểm này
 
 Mỗi thay đổi Backend phục vụ Desktop phải cập nhật file này trong cùng lượt làm việc, tối thiểu gồm:
 
@@ -153,3 +186,117 @@ Mỗi thay đổi Backend phục vụ Desktop phải cập nhật file này tron
 5. Success case, failure case và test đã chạy.
 6. Trạng thái `IMPLEMENTED`, `TESTED`, `E2E PASS` hoặc `BLOCKED` riêng biệt.
 
+# Bổ sung 2026-12-07 — Chính sách nhiều màn hình theo ca thi
+
+## Lý do thay đổi Backend
+
+Kiosk mặc định chặn máy có nhiều hơn một màn hình. Một số buổi demo hoặc phòng thi được phê duyệt cần dùng nhiều màn hình, nhưng ngoại lệ phải do Cán bộ Khảo thí quyết định và không được làm yếu các kiểm tra máy ảo, điều khiển từ xa hoặc process bị cấm.
+
+## Thay đổi
+
+- Thêm API đọc `GET /api/v1/official-exams/shifts/{shiftId}/kiosk-environment-policy` cho `student`, `proctor`, `examination_officer`.
+- Thêm API cập nhật `PUT /api/v1/official-exams/shifts/{shiftId}/kiosk-environment-policy` chỉ cho `examination_officer`.
+- Heartbeat trả thêm `allowMultipleDisplays` và không sinh cảnh báo `MULTI_MONITOR` khi ngoại lệ của đúng ca đang bật.
+- Mọi lần cập nhật được ghi `AuditLog` với giá trị cũ/mới và người thao tác.
+- Web quản trị ca thi có công tắc bật/tắt, ghi rõ phạm vi chỉ áp dụng cho ca hiện tại.
+
+## Dữ liệu và migration
+
+Không thêm bảng, cột hoặc migration. Chính sách dùng bảng `system_configs` hiện hữu với khóa `OfficialExam:{shiftId}:AllowMultipleDisplays`. Khi chưa có khóa hoặc Backend không đọc được cấu hình, Kiosk mặc định `false` để giữ fail-closed.
+
+## Móc nối Desktop
+
+- Sau khi lấy vé, Desktop đọc chính sách của `shiftId` trước khi vào pre-check.
+- `PreCheckScreen` và `useAntiCheatMonitor` chỉ bỏ tín hiệu nhiều màn hình khi `allowMultipleDisplays=true`.
+- Heartbeat cập nhật lại chính sách trong phiên, nên thay đổi từ Cán bộ Khảo thí được áp dụng mà không cần đăng nhập lại.
+
+# Bổ sung 2026-12-07 — UX-07 chính sách mất focus và môi trường nghiêm trọng
+
+## Lý do thay đổi Backend
+
+Desktop có thể tự che nội dung hoặc khóa cục bộ, nhưng client không được là nguồn thẩm quyền cuối cho trạng thái vé. Nếu Backend vẫn dùng ngưỡng cũ, sinh viên có thể khởi động lại ứng dụng hoặc đồng bộ journal muộn và nhận trạng thái khác với Kiosk. Vì vậy ngưỡng khóa và các tín hiệu môi trường nghiêm trọng phải được thực thi lại ở Backend.
+
+## Thay đổi Backend
+
+- `OfficialExamRules`: đổi chính sách `WINDOW_BLUR` thành cho phép một lần cảnh báo và khóa ở lần thứ hai (`MaxAllowedWindowBlurs=1`, `WindowBlurLockThreshold=2`).
+- `LogAntiCheatEventCommandHandler`: lần mất focus thứ hai được nâng thành `CRITICAL` và khóa vé; `VM_DETECTED`, `REMOTE_CONTROL`, `DEVICE_DISCONNECTION` khóa ngay lần đầu đối với sự kiện do sinh viên gửi.
+- Giữ nguyên tính idempotent của `clientEventId`, cửa sổ đếm mới sau khi Khảo thí mở khóa, thông báo realtime và cơ chế journal offline.
+- Audit phân biệt `TICKET_AUTO_LOCKED_BLUR_VIOLATION` với `TICKET_AUTO_LOCKED_CRITICAL_ENVIRONMENT` để Giám thị/Khảo thí biết nguyên nhân.
+- Các loại vi phạm thường khác vẫn chỉ nâng severity sau ba sự kiện; chúng không tự khóa vé qua nhánh môi trường nghiêm trọng.
+
+## Móc nối Desktop
+
+- Lần mất focus đầu: `App.tsx` che toàn bộ đề và chặn tương tác; `useAntiCheatMonitor` bỏ lớp che khi cửa sổ visible/focus trở lại. Đồng hồ thi vẫn chạy.
+- Lần mất focus thứ hai: Desktop dừng microphone và khóa cục bộ ngay, không chờ round-trip mạng; log được gửi hoặc xếp hàng để Backend khóa vé theo cùng ngưỡng.
+- VM, phần mềm điều khiển từ xa hoặc mất Windows Agent: Desktop khóa ngay và gửi sự kiện tương ứng để Backend ghi log, audit và khóa vé.
+- Ngoại lệ nhiều màn hình vẫn là cấu hình riêng theo ca do Cán bộ Khảo thí quản lý; UX-07 không làm yếu kiểm tra VM, remote-control hay Agent.
+
+## Dữ liệu và tương thích
+
+Không thêm bảng, cột, migration hay endpoint. DTO hiện có chỉ trả giá trị chính sách mới qua các field `maxViolations`, `lockThreshold` và `remainingStrikes`; Desktop cũ vẫn đọc được cùng cấu trúc nhưng phải nâng cấp để có hành vi che đề và khóa cục bộ đồng nhất.
+
+## Kiểm chứng
+
+- Desktop: `npm test` PASS `108/108`; `npm run typecheck` PASS.
+- Backend: targeted `AntiCheatLogTests` và `Mf04V3BlueprintBankAndKioskRuntimeTests` PASS `16/16`, gồm idempotency, mở khóa/reset counter và khóa ngay ba tín hiệu môi trường nghiêm trọng.
+- Chưa tuyên bố E2E thực tế: cần chạy file `.exe` với Windows Agent thật và quan sát đồng thời UI sinh viên, vé thi Backend và màn hình giám sát.
+
+# Bổ sung 2026-12-07 — thông tin môn học trên vé Kiosk
+
+## Lý do thay đổi Backend
+
+Màn hình thi cần hiển thị đúng `Tên môn - Mã môn`. Response Kiosk trước đây chỉ có `sessionTitle`; trường này là tên phiên thi và không thể dùng thay tên môn. `examSetCode` là mã bộ đề nên cũng không được dùng thay mã môn.
+
+## Thay đổi Backend
+
+- `StudentWorkstationTicketResponse` bổ sung hai field nullable, additive: `courseCode` và `courseName`.
+- `GetMyWorkstationTicketQueryHandler` nạp `Shift.Session.Course` và ánh xạ `Course.Code`, `Course.Name` vào response.
+- Không thêm bảng, cột, index, constraint hoặc migration.
+- Client cũ có thể bỏ qua hai field mới; Desktop mới vẫn fallback về `sessionTitle` khi kết nối Backend cũ trong giai đoạn chuyển tiếp.
+
+## Móc nối Desktop
+
+- `src/services/api.ts` parse hai field mới.
+- `src/types/official-exam.types.ts` khai báo contract nullable để giữ tương thích ngược.
+- `ExamScreen` dùng dữ liệu này trong nhóm `Môn thi`; không suy diễn từ mã bộ đề.
+- Tổng thời gian chuyển sang cột trái; thời lượng Section hiển thị cạnh Section; thời gian Slot chỉ hiển thị cạnh câu hoặc nhóm câu khi Backend trả Slot state có thời hạn.
+
+## Kiểm chứng
+
+- Backend targeted `OfficialExamCheckInTests.GetCurrentTicket_InsideShift_ReturnsSeat`: PASS 1/1, có assertion cho cả mã và tên môn.
+- Backend Application build: PASS, 0 warning, 0 error.
+- Desktop typecheck và build: PASS.
+- Desktop regression: PASS 109/109; TypeScript typecheck và production build PASS.
+
+# Bổ sung 2026-12-08 — retry idempotent Writing và đồng bộ câu con
+
+## Hiện tượng và nguyên nhân
+
+Trong ca ENT kiểm thử, Backend đã lưu ba câu con Speaking, một câu Speaking đơn và một bài Writing, nhưng Desktop vẫn hiển thị `3 câu chờ gửi`. Khi response thành công bị mất, client retry và nhận `SUBMISSION_ALREADY_EXISTS`; client cũ không đối chiếu đúng `questionItemId` nên không dám xóa journal. Writing còn có thể tăng `draftVersion` cục bộ trước lần retry, làm Backend từ chối dù nội dung chốt không đổi.
+
+## Thay đổi Backend
+
+- `SubmitOfficialQuestionAnswerCommandHandler` coi Writing finalize lặp lại là idempotent khi nội dung bài viết giống hệt submission đã lưu. `draftVersion` cao hơn do retry không biến một request an toàn thành xung đột.
+- Nếu nội dung Writing khác, Backend vẫn trả `SUBMISSION_ALREADY_EXISTS`; client không thể ghi đè bài đã chốt.
+- Không thêm bảng, cột, index, endpoint hoặc migration.
+
+## Móc nối Desktop
+
+- Parser ticket giữ `questionItemId` trong follow-up/submission state.
+- Khi turn retry nhận `SUBMISSION_ALREADY_EXISTS`, Desktop gọi lại ticket state và chỉ xóa journal nếu server có đúng bộ `questionId + followUpIndex + questionItemId`.
+- Writing retry cũng chỉ được coi là thành công sau khi ticket state xác nhận câu Writing tương ứng đã tồn tại.
+- UI chỉ hiển thị một banner theo ưu tiên `lỗi thao tác > cảnh báo môi trường > thông tin`; chi tiết `SUBMISSION_ALREADY_EXISTS` và `AUDIO_ALREADY_SEALED` không còn lộ cho sinh viên.
+
+## Kiểm chứng
+
+- Desktop: `npm test` PASS `110/110`; `npm run typecheck` PASS; `npm run build` PASS.
+- Backend: hai test Writing idempotency/xung đột PASS `2/2`, bao gồm retry cùng text với `draftVersion` mới và từ chối nội dung thay đổi.
+- Trạng thái: `E2E PASS` ngày 08/12/2026 trên database tạm `oralexam_ent_ui_temp`, Electron + API local + PostgreSQL 16. Artifact `tmp/e2e-v41-2026-12-08T05-39-54.017Z` ghi nhận 6/6 chặng PASS, không có HTTP/console error. Sau khi nộp, ticket đã chuyển tới `AI_GRADED`, có 6 submission và toàn bộ Slot `COMPLETED`.
+
+## Bổ sung 2026-12-08 — xác nhận Writing và phạm vi Slot/Section
+
+- Writing không gửi ngay khi bấm `Hoàn thành bài viết`; Desktop mở hộp xác nhận trước khi gọi API finalize.
+- Khi server xác nhận, textarea bị khóa và nút đổi thành `Đã nộp bài viết`, không cho gửi lặp bằng UI.
+- Với Section có nhiều Slot, bộ đếm câu chưa trả lời chỉ xét Slot hiện tại. Nút hoàn thành chuyển Slot trước; chỉ khóa Section sau Slot cuối.
+- Runner V4.1 đã được cập nhật theo UI hiện hành và kiểm tra ba câu con, Speaking độc lập/follow-up, Writing, Slot cuối, Section và submit toàn bài.
+- Không phát sinh thay đổi bảng, cột, migration hoặc API Backend trong đợt sửa UI/state machine này.

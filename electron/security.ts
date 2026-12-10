@@ -60,11 +60,12 @@ export function configureWindowSecurity(
       (isMac && input.meta && input.alt && (['i', 'j', 'c'].includes(normalizedKey) || ['keyi', 'keyj', 'keyc'].includes(normalizedCode))) ||
       (hasPrimaryMod && ['p', 'u'].includes(normalizedKey))
     const isTaskSwitchShortcut =
-      (isAltTabLockEnabled() && input.alt && isTabKey) ||
-      (input.meta && isTabKey) ||
-      (input.control && isTabKey) ||
-      (!isMac && input.meta) ||
-      (isMac && input.meta && (['h', 'm', 'space', ' '].includes(normalizedKey) || normalizedCode === 'space'))
+      isAltTabLockEnabled() &&
+      ((input.alt && isTabKey) ||
+        (input.meta && isTabKey) ||
+        (input.control && isTabKey) ||
+        (!isMac && input.meta) ||
+        (isMac && input.meta && (['h', 'm', 'space', ' '].includes(normalizedKey) || normalizedCode === 'space')))
     const isNavigationShortcut =
       normalizedKey === 'f5' ||
       normalizedKey === 'f11' ||

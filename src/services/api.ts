@@ -19,10 +19,14 @@ import type {
   CompleteTicketSlotRequest,
   CompleteTicketSlotResponse,
   ConsumeSlotAudioPlayResponse,
+  CheckInPhotoUrlResponse,
+  DirectCheckInVerificationResponse,
   ExamAnswer,
   ExamTicketResponse,
+  StartExamTicketResponse,
   KioskHeartbeatRequest,
   KioskHeartbeatResponse,
+  KioskEnvironmentPolicy,
   KioskExamSection,
   KioskMediaPreCacheItem,
   KioskSectionState,
@@ -30,6 +34,7 @@ import type {
   OfficialExamNextFollowUpResponse,
   OfficialExamTicketStateResponse,
   StudentWorkstationTicket,
+  TicketCheckInPhotoResponse,
   SaveWritingDraftRequest,
   SaveWritingDraftResponse,
   RefreshMediaUrlsResponse,
@@ -41,6 +46,10 @@ import type {
   WorkstationFollowUpItem,
 } from '../types/official-exam.types'
 import type { SpeechTranscriptionResult } from '../types/speech.types'
+import { waitForDevelopmentDelay } from '../utils/development-delay'
+
+const developmentMode = typeof __KIOSK_DEVELOPMENT__ !== 'undefined' && __KIOSK_DEVELOPMENT__
+const developmentSttDelayMs = typeof __KIOSK_STT_DELAY_MS__ === 'undefined' ? '' : __KIOSK_STT_DELAY_MS__
 
 export const KIOSK_DEVICE_ID_REGEX = /^[A-Za-z0-9._:-]{16,128}$/
 export const KIOSK_VERSION_REGEX = /^[A-Za-z0-9._+-]{2,64}$/
@@ -103,11 +112,43 @@ export function isAudioPlayLimitExceededError(error: unknown): boolean { return 
 export function isStaleDraftVersionError(error: unknown): boolean { return isConflictCode(error, 'STALE_DRAFT_VERSION') }
 export function isUnansweredSectionError(error: unknown): boolean { return isConflictCode(error, 'UNANSWERED_QUESTIONS_IN_SECTION') }
 export function isUnansweredSlotError(error: unknown): boolean { return isConflictCode(error, 'UNANSWERED_QUESTIONS_IN_SLOT') }
+export function isSubmissionAlreadyExistsError(error: unknown): boolean {
+  return isConflictCode(error, 'SUBMISSION_ALREADY_EXISTS')
+}
+
+// Lỗi xác minh audio trên R2 (thiếu object, sai content-type/dung lượng, lệch SHA-256). Những lỗi này
+// nghĩa là bản ghi âm trên R2 không còn khớp với draft hiện tại nên draft phải quay lại bước ghi âm.
+export function isAudioVerificationFailure(error: unknown): boolean {
+  if (!(error instanceof ApiProblemError) || (error.status !== 409 && error.status !== 404)) return false
+  const combined = `${error.problem.type ?? ''} ${error.problem.detail ?? ''} ${error.problem.errorCode ?? ''} ${error.message}`.toUpperCase()
+  return (
+    combined.includes('AUDIO_HASH_MISMATCH') ||
+    combined.includes('AUDIO_HASH-MISMATCH') ||
+    combined.includes('AUDIO_OBJECT_NOT_FOUND') ||
+    combined.includes('AUDIO_OBJECT-NOT-FOUND') ||
+    combined.includes('SHA-256 KHÔNG KHỚP') ||
+    combined.includes('KHÔNG TÌM THẤY FILE AUDIO') ||
+    combined.includes('KHÔNG ĐÚNG ĐỊNH DẠNG HOẶC VƯỢT QUÁ DUNG LƯỢNG')
+  )
+}
 
 export function isKioskUpgradeRequiredError(error: unknown): boolean {
   if (!(error instanceof ApiProblemError) || error.status !== 426) return false
   const combined = `${error.problem.errorCode ?? ''} ${error.problem.detail ?? ''} ${error.message}`.toUpperCase()
   return combined.includes('KIOSK_UPGRADE_REQUIRED') || combined.includes('UPGRADE_REQUIRED')
+}
+
+export function describeKioskUpgradeRequired(error: unknown, currentVersion: string): string {
+  const normalizedCurrentVersion = currentVersion.trim() || 'không xác định'
+  let minimumVersion = 'không xác định'
+  if (error instanceof ApiProblemError) {
+    minimumVersion = error.problem.minimumSupportedVersion?.trim() || minimumVersion
+    if (minimumVersion === 'không xác định') {
+      const match = error.problem.detail?.match(/tối thiểu được hỗ trợ là\s+([A-Za-z0-9._+-]+)/i)
+      minimumVersion = match?.[1]?.replace(/\.$/, '') || minimumVersion
+    }
+  }
+  return `Phiên bản đang dùng: ${normalizedCurrentVersion}. Phiên bản tối thiểu cần tải: ${minimumVersion}. Hãy tải đúng phiên bản trước khi vào thi.`
 }
 
 export function isTicketNotInProgressError(error: unknown): boolean {
@@ -177,6 +218,11 @@ function parseProblem(payload: unknown, status: number, fallback: string): Probl
   const detail = readString(payload, 'detail', 'Detail', 'error', 'Error', 'message', 'Message') ?? fallback
   const title = readString(payload, 'title', 'Title') ?? (status >= 500 ? 'Lỗi máy chủ' : 'Không thể xử lý yêu cầu')
   const payloadStatus = payload.status ?? payload.Status
+  const rawCurrentDraftVersion = payload.currentDraftVersion ?? payload.CurrentDraftVersion
+  const currentDraftVersion =
+    typeof rawCurrentDraftVersion === 'number' && Number.isFinite(rawCurrentDraftVersion)
+      ? rawCurrentDraftVersion
+      : undefined
   return {
     type: readString(payload, 'type', 'Type'),
     title,
@@ -184,6 +230,8 @@ function parseProblem(payload: unknown, status: number, fallback: string): Probl
     status: typeof payloadStatus === 'number' ? payloadStatus : status,
     instance: readString(payload, 'instance', 'Instance'),
     errorCode: readString(payload, 'errorCode', 'ErrorCode'),
+    minimumSupportedVersion: readString(payload, 'minimumSupportedVersion', 'MinimumSupportedVersion'),
+    currentDraftVersion,
     errors: isRecord(payload.errors) ? (payload.errors as Record<string, string[]>) : undefined,
   }
 }
@@ -203,7 +251,8 @@ interface WindowWithKioskR2Bridge {
       ok: boolean
       status: number
       statusText: string
-      headers: Record<string, string>
+        headers: Record<string, string>
+        sha256Base64?: string
       bodyText?: string
       errorMessage?: string
     }>
@@ -406,6 +455,50 @@ export class ApiClient {
     return normalized
   }
 
+  async startExam(ticketId: string): Promise<StartExamTicketResponse> {
+    const payload = await this.request<unknown>(`/official-exams/tickets/${encodeURIComponent(ticketId)}/start`, {
+      method: 'POST',
+    })
+    const record = unwrapRecord(unwrap<unknown>(payload), 'Phản hồi bắt đầu bài thi không hợp lệ.')
+    return {
+      ticketId: requiredString(record, 'ticketId', 'Phản hồi bắt đầu bài thi thiếu mã vé.'),
+      examStartedAt: requiredString(record, 'examStartedAt', 'Phản hồi bắt đầu bài thi thiếu thời điểm bắt đầu.'),
+      examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
+      activeSectionId: nullableString(record, 'activeSectionId'),
+      activeSlotId: nullableString(record, 'activeSlotId'),
+      activeSlotDeadlineUtc: nullableString(record, 'activeSlotDeadlineUtc'),
+      autoSubmittedOnTimeout: record.autoSubmittedOnTimeout === true,
+    }
+  }
+
+  async uploadCheckInPhoto(ticketId: string, photo: Blob): Promise<TicketCheckInPhotoResponse> {
+    const formData = new FormData()
+    formData.append('photo', photo, 'check-in.jpg')
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/check-in-photo`,
+      { method: 'POST', body: formData, isMultipart: true },
+    )
+    return normalizeCheckInPhotoResponse(unwrap<unknown>(payload))
+  }
+
+  async getCheckInPhotoUrl(ticketId: string): Promise<CheckInPhotoUrlResponse> {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/check-in-photo-url`,
+    )
+    return normalizeCheckInPhotoUrlResponse(unwrap<unknown>(payload))
+  }
+
+  async requestDirectCheckInVerification(
+    ticketId: string,
+    reason: string,
+  ): Promise<DirectCheckInVerificationResponse> {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/direct-check-in-verification/request`,
+      { method: 'POST', body: { reason } },
+    )
+    return normalizeDirectCheckInVerificationResponse(unwrap<unknown>(payload))
+  }
+
   async sendHeartbeat(
     ticketId: string,
     request: KioskHeartbeatRequest = {},
@@ -431,6 +524,17 @@ export class ApiClient {
       },
     )
     return normalizeHeartbeatResponse(unwrap<unknown>(payload))
+  }
+
+  async getKioskEnvironmentPolicy(shiftId: string): Promise<KioskEnvironmentPolicy> {
+    const record = unwrapRecord(
+      unwrap<unknown>(await this.request(`/official-exams/shifts/${encodeURIComponent(shiftId)}/kiosk-environment-policy`)),
+      'Phản hồi chính sách môi trường thi không hợp lệ.',
+    )
+    return {
+      shiftId: requiredString(record, 'shiftId', 'Chính sách môi trường thi thiếu shiftId.'),
+      allowMultipleDisplays: record.allowMultipleDisplays === true,
+    }
   }
 
   async consumeEmergencyExitChallenge(
@@ -499,6 +603,10 @@ export class ApiClient {
   }
 
   async transcribe(audio: Blob, vocabularyHint: string, clientTranscript: string): Promise<SpeechTranscriptionResult> {
+    await waitForDevelopmentDelay(
+      developmentMode,
+      developmentSttDelayMs,
+    )
     const formData = new FormData()
     formData.append('file', audio, 'speech.webm')
     formData.append('vocabularyHint', vocabularyHint)
@@ -562,6 +670,9 @@ export class ApiClient {
       ...(hasContentType ? {} : { 'Content-Type': 'audio/webm' }),
       ...authorization.requiredHeaders,
     }
+    const expectedSha256Base64 = Object.entries(headers).find(
+      ([key]) => key.toLowerCase() === 'x-amz-checksum-sha256',
+    )?.[1]
 
     const r2Uploader =
       typeof window !== 'undefined'
@@ -594,6 +705,13 @@ export class ApiClient {
         }
         throw new Error(result.errorMessage || 'Không thể tải audio lên kho lưu trữ qua tiến trình chính.')
       }
+      if (
+          expectedSha256Base64 &&
+          result.sha256Base64 &&
+          result.sha256Base64 !== expectedSha256Base64
+        ) {
+          throw new Error('Audio upload integrity verification failed.')
+        }
       return
     }
 
@@ -652,14 +770,19 @@ export class ApiClient {
     }
   }
 
-  async requestNextFollowUp(ticketId: string, submissionId: string): Promise<OfficialExamNextFollowUpResponse> {
+  async requestNextFollowUp(
+    ticketId: string,
+    submissionId: string,
+    signal?: AbortSignal,
+  ): Promise<OfficialExamNextFollowUpResponse> {
     const payload = await this.request<unknown>(
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/submissions/${encodeURIComponent(submissionId)}/next-followup`,
-      { method: 'POST' },
+      { method: 'POST', signal },
     )
     const record = unwrapRecord(payload, 'Phản hồi câu hỏi phụ không hợp lệ.')
     return {
       hasMoreFollowUp: record.hasMoreFollowUp === true,
+      isProcessing: record.isProcessing === true,
       followUpIndex: typeof record.followUpIndex === 'number' ? record.followUpIndex : 0,
       maxFollowUpQuestions: typeof record.maxFollowUpQuestions === 'number' ? record.maxFollowUpQuestions : 0,
       parentSubmissionId: requiredString(record, 'parentSubmissionId', 'Phản hồi thiếu parentSubmissionId.'),
@@ -944,6 +1067,8 @@ function normalizeAudioUploadAuthorization(payload: unknown): AudioUploadAuthori
     uploadUrl: requiredString(record, 'uploadUrl', 'Quyền tải audio thiếu URL.'),
     expiresAt: requiredString(record, 'expiresAt', 'Quyền tải audio thiếu hạn URL.'),
     requiredHeaders: normalizedHeaders,
+    recordingLeaseToken: nullableString(record, 'recordingLeaseToken'),
+    recordingLeaseExpiresAtUtc: nullableString(record, 'recordingLeaseExpiresAtUtc'),
   }
 }
 
@@ -961,6 +1086,7 @@ function normalizeFollowUps(rawFollowUps: unknown): WorkstationFollowUpItem[] {
       transcriptWhisper: nullableString(item, 'transcriptWhisper'),
       audioObjectKey: nullableString(item, 'audioObjectKey'),
       audioHashSha256: nullableString(item, 'audioHashSha256'),
+      questionItemId: nullableString(item, 'questionItemId'),
     }))
 }
 
@@ -1011,9 +1137,9 @@ function normalizeAntiCheatLogResponse(
       details: fallbackRequest.details ?? null,
       violationCount: 0,
       isLocked: false,
-      maxViolations: 3,
-      lockThreshold: 4,
-      remainingStrikes: 4,
+      maxViolations: 1,
+      lockThreshold: 2,
+      remainingStrikes: 2,
       occurredAt: new Date().toISOString(),
     }
   }
@@ -1030,11 +1156,35 @@ function normalizeAntiCheatLogResponse(
     details: nullableString(payload, 'details'),
     violationCount: typeof payload.violationCount === 'number' ? payload.violationCount : 0,
     isLocked: payload.isLocked === true,
-    maxViolations: typeof payload.maxViolations === 'number' ? payload.maxViolations : 3,
-    lockThreshold: typeof payload.lockThreshold === 'number' ? payload.lockThreshold : 4,
-    remainingStrikes: typeof payload.remainingStrikes === 'number' ? payload.remainingStrikes : 4,
+    maxViolations: typeof payload.maxViolations === 'number' ? payload.maxViolations : 1,
+    lockThreshold: typeof payload.lockThreshold === 'number' ? payload.lockThreshold : 2,
+    remainingStrikes: typeof payload.remainingStrikes === 'number' ? payload.remainingStrikes : 2,
     occurredAt: readString(payload, 'occurredAt', 'OccurredAt') ?? new Date().toISOString(),
   }
+}
+
+function normalizeSubmittedQuestionItemIds(payload: unknown): string[] {
+  if (!Array.isArray(payload)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of payload) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    result.push(trimmed)
+  }
+  return result
+}
+
+function normalizeCheckInPhotoPolicy(value: unknown): 'REQUIRED_WITH_PROCTOR_FALLBACK' | 'REQUIRED_PHOTO_ONLY' | 'DISABLED' {
+  return value === 'REQUIRED_WITH_PROCTOR_FALLBACK' || value === 'REQUIRED_PHOTO_ONLY'
+    ? value
+    : 'DISABLED'
+}
+
+function normalizeDirectVerificationStatus(value: unknown): 'NONE' | 'PENDING' | 'CONFIRMED' {
+  return value === 'PENDING' || value === 'CONFIRMED' ? value : 'NONE'
 }
 
 function normalizeTicket(payload: unknown): StudentWorkstationTicket {
@@ -1074,6 +1224,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
           audioPresignedExpiresAt: nullableString(question, 'audioPresignedExpiresAt'),
           authoringConfigJson: nullableString(question, 'authoringConfigJson'),
           items: normalizeQuestionItems(question.items), savedWritingDraft: normalizeWritingDraftState(question.savedWritingDraft),
+          englishStt: question.englishStt === true,
         }
       })
     : []
@@ -1087,11 +1238,21 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     endTime: requiredString(record, 'endTime', 'Vé thi thiếu giờ kết thúc.'),
     shiftStatus: requiredString(record, 'shiftStatus', 'Vé thi thiếu trạng thái ca.'),
     sessionTitle: requiredString(record, 'sessionTitle', 'Vé thi thiếu tên kỳ thi.'),
+    courseCode: nullableString(record, 'courseCode'),
+    courseName: nullableString(record, 'courseName'),
+    hasCheckInPhoto: record.hasCheckInPhoto === true,
+    checkInPhotoCapturedAtUtc: nullableString(record, 'checkInPhotoCapturedAtUtc'),
+    requireCheckInPhoto: record.requireCheckInPhoto === true,
+    checkInPhotoPolicy: normalizeCheckInPhotoPolicy(record.checkInPhotoPolicy),
+    directCheckInVerificationStatus: normalizeDirectVerificationStatus(record.directCheckInVerificationStatus),
+    directCheckInVerificationRequestedAtUtc: nullableString(record, 'directCheckInVerificationRequestedAtUtc'),
+    directCheckInVerificationConfirmedAtUtc: nullableString(record, 'directCheckInVerificationConfirmedAtUtc'),
     studentId: requiredString(record, 'studentId', 'Vé thi thiếu mã sinh viên.'),
-    seatNumber: requiredNumber(record, 'seatNumber', 'Vé thi thiếu số máy.'),
+    seatNumber: requiredNumber(record, 'seatNumber', 'Vé thi thiếu số ghế.'),
     status: requiredString(record, 'status', 'Vé thi thiếu trạng thái.'),
     examSetId: nullableString(record, 'examSetId'),
     examSetCode: nullableString(record, 'examSetCode'),
+    examCode: nullableString(record, 'examCode'),
     examInputMode: nullableString(record, 'examInputMode'),
     transcriptBufferSeconds: optionalNumber(record, 'transcriptBufferSeconds') ?? 0,
     hasFollowUp: record.hasFollowUp === true,
@@ -1108,9 +1269,9 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     deviceLockedAt: nullableString(record, 'deviceLockedAt'),
     deviceUnlockCount: typeof record.deviceUnlockCount === 'number' ? record.deviceUnlockCount : 0,
     violationCount: typeof record.violationCount === 'number' ? record.violationCount : 0,
-    maxViolations: typeof record.maxViolations === 'number' ? record.maxViolations : 3,
-    lockThreshold: typeof record.lockThreshold === 'number' ? record.lockThreshold : 4,
-    remainingStrikes: typeof record.remainingStrikes === 'number' ? record.remainingStrikes : 4,
+    maxViolations: typeof record.maxViolations === 'number' ? record.maxViolations : 1,
+    lockThreshold: typeof record.lockThreshold === 'number' ? record.lockThreshold : 2,
+    remainingStrikes: typeof record.remainingStrikes === 'number' ? record.remainingStrikes : 2,
     examAttemptType: nullableString(record, 'examAttemptType'),
     followUps: normalizeFollowUps(record.followUps),
     sessionSetId: nullableString(record, 'sessionSetId'),
@@ -1125,6 +1286,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
     slotStates: normalizeSlotStates(record.slotStates),
     mediaPreCache: normalizeMediaPreCache(record.mediaPreCache),
+    submittedQuestionItemIds: normalizeSubmittedQuestionItemIds(record.submittedQuestionItemIds),
   }
 }
 
@@ -1134,12 +1296,20 @@ function normalizeTicketResponse(payload: unknown): ExamTicketResponse {
     id: requiredString(record, 'id', 'Phản hồi điểm danh thiếu mã vé.'),
     shiftId: requiredString(record, 'shiftId', 'Phản hồi điểm danh thiếu ca.'),
     studentId: requiredString(record, 'studentId', 'Phản hồi điểm danh thiếu sinh viên.'),
-    seatNumber: requiredNumber(record, 'seatNumber', 'Phản hồi điểm danh thiếu số máy.'),
+    seatNumber: requiredNumber(record, 'seatNumber', 'Phản hồi điểm danh thiếu số ghế.'),
     ipAddress: nullableString(record, 'ipAddress'),
     status: requiredString(record, 'status', 'Phản hồi điểm danh thiếu trạng thái.'),
     checkedInAt: requiredString(record, 'checkedInAt', 'Phản hồi điểm danh thiếu thời điểm.'),
+    hasCheckInPhoto: record.hasCheckInPhoto === true,
+    checkInPhotoCapturedAtUtc: nullableString(record, 'checkInPhotoCapturedAtUtc'),
+    requireCheckInPhoto: record.requireCheckInPhoto === true,
+    checkInPhotoPolicy: normalizeCheckInPhotoPolicy(record.checkInPhotoPolicy),
+    directCheckInVerificationStatus: normalizeDirectVerificationStatus(record.directCheckInVerificationStatus),
+    directCheckInVerificationRequestedAtUtc: nullableString(record, 'directCheckInVerificationRequestedAtUtc'),
+    directCheckInVerificationConfirmedAtUtc: nullableString(record, 'directCheckInVerificationConfirmedAtUtc'),
     examSetId: nullableString(record, 'examSetId'),
     examSetCode: nullableString(record, 'examSetCode'),
+    examCode: nullableString(record, 'examCode'),
     activeSessionToken: nullableString(record, 'activeSessionToken'),
     deviceId: nullableString(record, 'deviceId'),
     deviceLockedAt: nullableString(record, 'deviceLockedAt'),
@@ -1158,6 +1328,47 @@ function normalizeTicketResponse(payload: unknown): ExamTicketResponse {
   }
 }
 
+function normalizeCheckInPhotoResponse(payload: unknown): TicketCheckInPhotoResponse {
+  const record = unwrapRecord(payload, 'Phản hồi ảnh điểm danh không hợp lệ.')
+  return {
+    ticketId: requiredString(record, 'ticketId', 'Phản hồi ảnh thiếu mã vé.'),
+    hasCheckInPhoto: record.hasCheckInPhoto === true,
+    capturedAtUtc: requiredString(record, 'capturedAtUtc', 'Phản hồi ảnh thiếu thời điểm chụp.'),
+    sha256: requiredString(record, 'sha256', 'Phản hồi ảnh thiếu mã kiểm tra.'),
+    previewUrl: requiredString(record, 'previewUrl', 'Phản hồi ảnh thiếu đường dẫn xem trước.'),
+    previewExpiresAtUtc: requiredString(record, 'previewExpiresAtUtc', 'Phản hồi ảnh thiếu hạn xem trước.'),
+    contentType: requiredString(record, 'contentType', 'Phản hồi ảnh thiếu định dạng.'),
+    sizeBytes: requiredNumber(record, 'sizeBytes', 'Phản hồi ảnh thiếu kích thước.'),
+  }
+}
+
+function normalizeCheckInPhotoUrlResponse(payload: unknown): CheckInPhotoUrlResponse {
+  const record = unwrapRecord(payload, 'Phản hồi xem ảnh điểm danh không hợp lệ.')
+  return {
+    ticketId: requiredString(record, 'ticketId', 'Phản hồi xem ảnh thiếu mã vé.'),
+    previewUrl: requiredString(record, 'previewUrl', 'Phản hồi xem ảnh thiếu đường dẫn.'),
+    expiresAtUtc: requiredString(record, 'expiresAtUtc', 'Phản hồi xem ảnh thiếu hạn xem trước.'),
+    capturedAtUtc: nullableString(record, 'capturedAtUtc'),
+    sha256: nullableString(record, 'sha256'),
+  }
+}
+
+function normalizeDirectCheckInVerificationResponse(payload: unknown): DirectCheckInVerificationResponse {
+  const record = unwrapRecord(payload, 'Phản hồi đối chiếu trực tiếp không hợp lệ.')
+  const status = normalizeDirectVerificationStatus(record.status)
+  if (status === 'NONE') throw new Error('Phản hồi đối chiếu trực tiếp thiếu trạng thái.')
+  return {
+    ticketId: requiredString(record, 'ticketId', 'Phản hồi đối chiếu thiếu mã vé.'),
+    shiftId: requiredString(record, 'shiftId', 'Phản hồi đối chiếu thiếu mã ca.'),
+    status,
+    reason: requiredString(record, 'reason', 'Phản hồi đối chiếu thiếu lý do.'),
+    requestedAtUtc: requiredString(record, 'requestedAtUtc', 'Phản hồi đối chiếu thiếu thời điểm yêu cầu.'),
+    confirmedByUserId: nullableString(record, 'confirmedByUserId'),
+    confirmedAtUtc: nullableString(record, 'confirmedAtUtc'),
+    note: nullableString(record, 'note'),
+  }
+}
+
 function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse {
   const record = unwrapRecord(payload, 'Trạng thái khôi phục vé thi không hợp lệ.')
   const followUps = normalizeFollowUps(record.followUps)
@@ -1166,22 +1377,30 @@ function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse
     ticketId: requiredString(record, 'ticketId', 'Trạng thái vé thiếu ticketId.'),
     shiftId: requiredString(record, 'shiftId', 'Trạng thái vé thiếu shiftId.'),
     status: requiredString(record, 'status', 'Trạng thái vé thiếu status.'),
+    examCode: nullableString(record, 'examCode'),
     isExamPublished: record.isExamPublished === true,
     isKioskLocked: record.isKioskLocked === true,
+    hasCheckInPhoto: record.hasCheckInPhoto === true,
+    checkInPhotoCapturedAtUtc: nullableString(record, 'checkInPhotoCapturedAtUtc'),
+    requireCheckInPhoto: record.requireCheckInPhoto === true,
+    checkInPhotoPolicy: normalizeCheckInPhotoPolicy(record.checkInPhotoPolicy),
+    directCheckInVerificationStatus: normalizeDirectVerificationStatus(record.directCheckInVerificationStatus),
+    directCheckInVerificationRequestedAtUtc: nullableString(record, 'directCheckInVerificationRequestedAtUtc'),
+    directCheckInVerificationConfirmedAtUtc: nullableString(record, 'directCheckInVerificationConfirmedAtUtc'),
     violationCount: typeof record.violationCount === 'number' ? record.violationCount : 0,
     maxAllowedWindowBlurs:
       typeof record.maxViolations === 'number'
         ? record.maxViolations
         : typeof record.maxAllowedWindowBlurs === 'number'
           ? record.maxAllowedWindowBlurs
-          : 3,
+          : 1,
     windowBlurLockThreshold:
       typeof record.lockThreshold === 'number'
         ? record.lockThreshold
         : typeof record.windowBlurLockThreshold === 'number'
           ? record.windowBlurLockThreshold
-          : 4,
-    remainingStrikes: typeof record.remainingStrikes === 'number' ? record.remainingStrikes : 4,
+          : 2,
+    remainingStrikes: typeof record.remainingStrikes === 'number' ? record.remainingStrikes : 2,
     serverUtcNow: requiredAnyString(
       record,
       ['serverNowUtc', 'serverUtcNow', 'serverTimeUtc'],
@@ -1202,6 +1421,7 @@ function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse
     activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
     slotStates: normalizeSlotStates(record.slotStates),
     mediaPreCache: normalizeMediaPreCache(record.mediaPreCache),
+    submittedQuestionItemIds: normalizeSubmittedQuestionItemIds(record.submittedQuestionItemIds),
   }
 }
 
@@ -1228,6 +1448,7 @@ function normalizeHeartbeatResponse(payload: unknown): KioskHeartbeatResponse {
     activeSlotDeadlineUtc: nullableString(record, 'activeSlotDeadlineUtc'),
     activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
     slotStates: normalizeSlotStates(record.slotStates),
+    allowMultipleDisplays: record.allowMultipleDisplays === true,
   }
 }
 
@@ -1273,8 +1494,8 @@ function normalizeConsumeSlotAudioPlayResponse(payload: unknown): ConsumeSlotAud
     ticketId: requiredString(record, 'ticketId', 'Phản hồi lượt nghe thiếu ticketId.'),
     slotId: requiredString(record, 'slotId', 'Phản hồi lượt nghe thiếu slotId.'),
     audioPlayCount: requiredNumber(record, 'audioPlayCount', 'Phản hồi lượt nghe thiếu audioPlayCount.'),
-    maxAudioPlays: requiredNumber(record, 'maxAudioPlays', 'Phản hồi lượt nghe thiếu maxAudioPlays.'),
-    remainingAudioPlays: requiredNumber(record, 'remainingAudioPlays', 'Phản hồi lượt nghe thiếu remainingAudioPlays.'),
+    maxAudioPlays: optionalNumber(record, 'maxAudioPlays') ?? null,
+    remainingAudioPlays: optionalNumber(record, 'remainingAudioPlays') ?? null,
     lastAudioPlayedAt: requiredString(record, 'lastAudioPlayedAt', 'Phản hồi lượt nghe thiếu thời điểm.'),
   }
 }
