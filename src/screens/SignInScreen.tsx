@@ -86,7 +86,7 @@ export function SignInScreen({
           ) : (
             <div className="runtime-gate-loading">
               <span className="practice-status-spinner" aria-hidden="true" />
-              <span>Đang đồng bộ định danh thiết bị BYOD…</span>
+              <span>Đang chuẩn bị thiết bị…</span>
             </div>
           )}
         </div>

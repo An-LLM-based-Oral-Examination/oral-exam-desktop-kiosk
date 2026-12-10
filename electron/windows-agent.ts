@@ -28,6 +28,7 @@ let watchRestartAttempts = 0
 let watchRestartTimer: NodeJS.Timeout | null = null
 let latestWatchSnapshot: WindowsAgentProbe | null = null
 let stdoutLineBuffer = ''
+let keyboardLockdownRequested = false
 const pendingFirstSnapshotWaiters = new Set<(snapshot: WindowsAgentProbe | null) => void>()
 
 export function parseWindowsAgentProbeLine(line: string): WindowsAgentProbe | null {
@@ -103,7 +104,9 @@ function spawnWatchProcess(executablePath: string, intervalMs: number): void {
 
   let child: ChildProcessByStdio<null, Readable, Readable>
   try {
-    child = spawn(executablePath, ['--watch', String(intervalMs), '--parent-pid', String(process.pid)], {
+    const args = ['--watch', String(intervalMs), '--parent-pid', String(process.pid)]
+    if (keyboardLockdownRequested) args.push('--keyboard-lockdown')
+    child = spawn(executablePath, args, {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -157,6 +160,17 @@ function spawnWatchProcess(executablePath: string, intervalMs: number): void {
       scheduleWatchRestart(executablePath, intervalMs)
     }
   })
+}
+
+export function setWindowsAgentKeyboardLockdown(
+  electronDirectory: string,
+  enabled: boolean,
+): boolean {
+  if (keyboardLockdownRequested === enabled && watchChild) return true
+  keyboardLockdownRequested = enabled
+  stopWindowsAgentWatch()
+  watchStopped = false
+  return startWindowsAgentWatch(electronDirectory, DEFAULT_WATCH_INTERVAL_MS, true)
 }
 
 function scheduleWatchRestart(executablePath: string, intervalMs: number): void {

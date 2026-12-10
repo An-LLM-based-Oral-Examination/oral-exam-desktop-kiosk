@@ -12,7 +12,7 @@ interface UseKioskHeartbeatOptions {
   onServerSync: (response: KioskHeartbeatResponse) => void
   onTerminate: (response: KioskHeartbeatResponse) => void
   onByodConflict: (code: ByodConflictCode, message: string) => void
-  onUpgradeRequired: (message: string) => void
+  onUpgradeRequired: (error: unknown) => void
 }
 
 export function useKioskHeartbeat({
@@ -62,7 +62,7 @@ export function useKioskHeartbeat({
       } catch (error) {
         if (cancelled) return
         if (isKioskUpgradeRequiredError(error)) {
-          callbacksRef.current.onUpgradeRequired(error instanceof Error ? error.message : 'Phiên bản Kiosk không còn được hỗ trợ.')
+          callbacksRef.current.onUpgradeRequired(error)
           return
         }
         const conflict = classifyByodConflict(error)

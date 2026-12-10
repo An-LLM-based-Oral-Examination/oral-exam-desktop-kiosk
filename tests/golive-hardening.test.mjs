@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -757,11 +758,11 @@ test('B5: SignInScreen gates login until runtime-info resolves and preserves aut
 
     // Run mic test & check-in: auth token MUST still be intact and checkIn MUST send the synced deviceId
     await act(async () => {
-      dom.clickEl(dom.findButton(container, 'Kiểm tra micro (5s)'))
+      dom.clickEl(dom.findButton(container, 'Kiểm tra'))
       await new Promise((r) => setTimeout(r, 20))
     })
     await act(async () => {
-      dom.clickEl(dom.findButton(container, 'Điểm danh và vào phòng chờ'))
+      dom.clickEl(dom.findButton(container, 'Hoàn tất kiểm tra và vào phòng chờ'))
       await new Promise((r) => setTimeout(r, 20))
     })
 
@@ -954,7 +955,7 @@ test('R3: LOCKED ticket preserves BlockedScreen on login, recovers to PreCheckSc
     })
 
     assert.match(container.textContent, /Phiên thi đã tạm dừng/)
-    assert.doesNotMatch(container.textContent, /Kiểm tra thiết bị trước giờ thi/)
+    assert.doesNotMatch(container.textContent, /Kiểm tra microphone/)
     assert.ok(dom.findButton(container, 'Kiểm tra lại trạng thái vé'))
     assert.ok(dom.findButton(container, 'Quay về đăng nhập'))
 
@@ -972,8 +973,8 @@ test('R3: LOCKED ticket preserves BlockedScreen on login, recovers to PreCheckSc
       await dom.clickEl(dom.findButton(container, 'Kiểm tra lại trạng thái vé'))
       await new Promise((r) => setTimeout(r, 15))
     })
-    assert.match(container.textContent, /Kiểm tra thiết bị trước giờ thi/)
-    assert.match(container.textContent, /Vé thi đã được mở khóa từ máy chủ/)
+    assert.match(container.textContent, /Kiểm tra microphone/)
+    assert.doesNotMatch(container.textContent, /Vé thi đã được mở khóa từ máy chủ/)
 
     // 4) Re-lock and verify "Quay về đăng nhập" recovery button returns cleanly to SignInScreen
     ticketLockedOnServer = true
@@ -1216,6 +1217,11 @@ test('B6 & R7: release packaging config, workflow wildcard, gitignore, lockfile 
   assert.match(releaseYml, /release\/\*\.exe/)
   assert.match(releaseYml, /release\/\*\.blockmap/)
   assert.match(releaseYml, /release\/SHA256SUMS\.txt/)
+  assert.match(
+    releaseYml,
+    /npx electron-builder --win nsis --publish never/,
+    'manual and tag release builds must never trigger electron-builder implicit publishing',
+  )
 
   // B6: .gitignore hygiene
   for (const pattern of ['release/', '.env*', '*.pfx', '*.p12', '.vscode/']) {
@@ -1233,7 +1239,7 @@ test('B6 & R7: release packaging config, workflow wildcard, gitignore, lockfile 
   assert.ok(dotnetBuildIdx < npmTestIdx, 'verify-kiosk.mjs must build Oes.WindowsAgent BEFORE running unit tests')
 })
 
-test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL credentials/port, header allowlist, single-instance lock, and audio-only media permission', async () => {
+test('M4 Security: upload-audio-to-r2 hardening, single-instance lock, and trusted audio/video media permission', async () => {
   const Module = require('node:module')
   const originalLoad = Module._load
   const mainBundlePath = path.join(root, 'dist-electron', 'main.cjs')
@@ -1394,7 +1400,7 @@ test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL crede
       env.appListeners.get('second-instance')?.()
       assert.ok(env.getEnforceCount() > 0)
 
-      // Media permissions: audio allowed, video denied, untrusted denied
+      // Media permissions: trusted kiosk audio/video allowed; other origins and capabilities denied.
       const reqHandler = env.getPermissionRequestHandler()
       const chkHandler = env.getPermissionCheckHandler()
       assert.ok(reqHandler && chkHandler)
@@ -1409,7 +1415,7 @@ test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL crede
       reqHandler(env.fakeWindow.webContents, 'media', (res) => {
         reqVideoAllowed = res
       }, { mediaTypes: ['video'] })
-      assert.equal(reqVideoAllowed, false)
+      assert.equal(reqVideoAllowed, true)
 
       let reqUntrustedAllowed = null
       reqHandler({ id: 999 }, 'media', (res) => {
@@ -1418,7 +1424,8 @@ test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL crede
       assert.equal(reqUntrustedAllowed, false)
 
       assert.equal(chkHandler(env.fakeWindow.webContents, 'media', 'file://', { mediaTypes: ['audio'] }), true)
-      assert.equal(chkHandler(env.fakeWindow.webContents, 'media', 'file://', { mediaTypes: ['audio', 'video'] }), false)
+      assert.equal(chkHandler(env.fakeWindow.webContents, 'media', 'file://', { mediaTypes: ['audio', 'video'] }), true)
+      assert.equal(chkHandler(env.fakeWindow.webContents, 'media', 'file://', { mediaTypes: ['screen'] }), false)
       assert.equal(chkHandler(env.fakeWindow.webContents, 'geolocation', 'file://', {}), false)
 
       // Window lifecycle: authentication locks fullscreen; returning to sign-in restores 620x760.
@@ -1466,17 +1473,27 @@ test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL crede
 
       assert.equal(env.fetchCalls.length, 0)
 
+      const validUploadBytes = new Uint8Array([1, 2, 3])
+      const validUploadChecksum = createHash('sha256').update(validUploadBytes).digest('base64')
+      const checksumMismatchRes = await uploadHandler(trustedEvent, {
+        uploadUrl: validR2Url,
+        headers: { 'x-amz-checksum-sha256': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' },
+        data: validUploadBytes.buffer,
+      })
+      assert.equal(checksumMismatchRes.status, 422)
+      assert.equal(env.fetchCalls.length, 0, 'Checksum mismatch must fail before network I/O')
+
       const validRes = await uploadHandler(trustedEvent, {
         uploadUrl: validR2Url,
         headers: {
           'Content-Type': 'audio/webm',
           'If-None-Match': '*',
-          'x-amz-checksum-sha256': 'abc=',
+          'x-amz-checksum-sha256': validUploadChecksum,
           Authorization: 'Bearer steal-me',
           Cookie: 'session=bad',
           Host: 'evil.com',
         },
-        data: new Uint8Array([1, 2, 3]).buffer,
+        data: validUploadBytes.buffer,
       })
       assert.equal(validRes.ok, true)
       assert.equal(env.fetchCalls.length, 1)
@@ -1494,11 +1511,11 @@ test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL crede
           'Content-Type': 'audio/webm',
           'content-type': 'application/octet-stream',
           'X-Amz-Checksum-Sha256': 'hash1',
-          'x-amz-checksum-sha256': 'hash2',
+          'x-amz-checksum-sha256': validUploadChecksum,
           'If-None-Match': '*',
           'if-none-match': '"etag"',
         },
-        data: new Uint8Array([1, 2, 3]).buffer,
+        data: validUploadBytes.buffer,
       })
       assert.equal(caseVariantRes.ok, true)
       assert.equal(env.fetchCalls.length, 2)
@@ -1506,7 +1523,7 @@ test('M4 Security: upload-audio-to-r2 enforces redirect error, bounds, URL crede
       assert.equal(Object.keys(dedupedHeaders).length, 3)
       const fetchedHeadersObj = new Headers(dedupedHeaders)
       assert.equal(fetchedHeadersObj.get('content-type'), 'application/octet-stream')
-      assert.equal(fetchedHeadersObj.get('x-amz-checksum-sha256'), 'hash2')
+      assert.equal(fetchedHeadersObj.get('x-amz-checksum-sha256'), validUploadChecksum)
       assert.equal(fetchedHeadersObj.get('if-none-match'), '"etag"')
       env.appListeners.get('before-quit')?.()
     }

@@ -13,7 +13,7 @@ test('Desktop Kiosk matches modular 3-tier repository structure', () => {
     'AGENTS.md',
     'README.md',
     'docs/ARCHITECTURE.md',
-    'docs/WALKTHROUGH.md',
+    'docs/DESKTOP_KIOSK_WORK_STATUS_AND_BUSINESS_QUESTIONS.md',
     'electron/main.ts',
     'electron/preload.ts',
     'electron/config.ts',
@@ -88,6 +88,9 @@ test('MF-04 renderer enforces per-turn SHA-256 audio verification, follow-up flo
   assert.match(combinedSource, /createQuestionAudioUploadAuthorization/)
   assert.match(combinedSource, /submitQuestionAnswer/)
   assert.match(combinedSource, /requestNextFollowUp/)
+  assert.match(appSource, /followUpResponse\.isProcessing/)
+  assert.match(appSource, /FOLLOW_UP_WAIT_BUDGET_MS = 15_000/)
+  assert.match(appSource, /while \(followUpResponse\.isProcessing && Date\.now\(\) < followUpWaitDeadlineMs\)/)
   assert.match(appSource, /useKioskHeartbeat/)
   assert.match(appSource, /useAntiCheatMonitor/)
   assert.match(appSource, /setOnSessionRevoked/)
@@ -96,7 +99,7 @@ test('MF-04 renderer enforces per-turn SHA-256 audio verification, follow-up flo
   assert.match(appSource, /submittedStatuses\.has\(response\.status\)/)
   assert.match(appSource, /clearTicketDrafts\(ticket\.id\)/)
   assert.match(submittedSource, /không hiển thị điểm/i)
-  assert.match(blockedSource, /Không thể tiếp tục hoặc tự ý nộp bài/)
+  assert.match(blockedSource, /Vui lòng giữ nguyên trạng thái máy và báo ngay cho Giám thị/)
 })
 
 test('MF-04 recovery syncs ticket state from server and clears local evidence after confirmation', async () => {
@@ -110,10 +113,14 @@ test('MF-04 recovery syncs ticket state from server and clears local evidence af
   assert.match(source, /clearTicketDrafts\(ticket\.id\)/)
 })
 
-test('MF-04 anti-cheat blocks the session after exceeding three losses of focus', async () => {
+test('MF-04 anti-cheat shields the first focus loss and locks the session on the second', async () => {
   const source = await read('src/App.tsx')
   assert.match(source, /blurCountRef\.current \+= 1/)
-  assert.match(source, /nextCount > 3/)
+  assert.match(source, /setFocusShieldActive\(true\)/)
+  assert.match(source, /nextCount >= 2/)
+  assert.match(source, /onFocusRestored:[\s\S]*setFocusShieldActive\(false\)/)
+  assert.match(source, /onCriticalEnvironmentViolation:[\s\S]*lockWithReason/)
+  assert.match(source, /onAgentDisconnect:[\s\S]*lockWithReason/)
   assert.match(source, /setScreen\('blocked'\)/)
   assert.match(source, /appendAntiCheatLog\(eventType/)
 })
@@ -156,7 +163,8 @@ test('Electron shell keeps renderer isolation, sandboxed preload, OPTIONS CORS b
 
   assert.equal(pkg.version.includes('-test'), false, 'Release package version must not contain -test suffix')
   assert.doesNotMatch(configSource, /includes\('-test'\)/)
-  assert.match(configSource, /if\s*\(app\.isPackaged\)\s*return\s*false/)
+  assert.match(configSource, /isAltTabTestMode[\s\S]*return !app\.isPackaged/)
+  assert.match(configSource, /isProductionLockdownEnabled[\s\S]*app\.isPackaged && isKioskMode\(\)/)
   assert.match(
     pkg.scripts['package:win'],
     /build:native:self-contained|-SelfContained/,

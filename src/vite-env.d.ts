@@ -9,6 +9,10 @@ interface ImportMeta {
 }
 
 declare global {
+  const __KIOSK_DEVELOPMENT__: boolean
+  const __KIOSK_STT_DELAY_MS__: string
+  const __KIOSK_TURN_SYNC_DELAY_MS__: string
+
   interface WindowsAgentProbe {
     deviceFingerprint: string
     displayCount: number
@@ -59,6 +63,7 @@ declare global {
     status: number
     statusText: string
     headers: Record<string, string>
+    sha256Base64?: string
     bodyText?: string
     errorMessage?: string
   }

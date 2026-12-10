@@ -58,7 +58,7 @@ test('DK-09 sign-in hides API/device diagnostics, keeps version, and enters full
   const examSource = readFileSync(new URL('../src/screens/ExamScreen.tsx', import.meta.url), 'utf8')
   assert.match(examSource, /Nộp bài và khóa phiên thi\?/)
   assert.match(examSource, /pendingTurnDraftsCount > 0/)
-  assert.match(examSource, /Trực tuyến.*Ngoại tuyến/s)
+  assert.match(examSource, /Đã kết nối.*Mất kết nối — bài làm vẫn được lưu/s)
 })
 
 test('DK-10 packaged kiosk enables OS content protection, strict CSP, and expanded Windows signals', () => {

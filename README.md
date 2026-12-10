@@ -54,4 +54,4 @@ npm run verify           # Chạy đầy đủ typecheck, build, native build & 
 npm run package:win      # Đóng gói bộ cài đặt NSIS Windows
 ```
 
-Xem chi tiết kiến trúc tại [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md), [`docs/WALKTHROUGH.md`](./docs/WALKTHROUGH.md), và báo cáo hiện trạng cùng kế hoạch hoàn thiện cho team tại [`docs/DESKTOP_KIOSK_STATUS_AND_PLAN.md`](./docs/DESKTOP_KIOSK_STATUS_AND_PLAN.md).
+Xem chi tiết kiến trúc tại [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md), hợp đồng tích hợp tại [`docs/DESKTOP_KIOSK_CONTRACT_V2_2_HANDOFF.md`](./docs/DESKTOP_KIOSK_CONTRACT_V2_2_HANDOFF.md), và checklist hiện trạng cùng các câu hỏi nghiệp vụ tại [`docs/DESKTOP_KIOSK_WORK_STATUS_AND_BUSINESS_QUESTIONS.md`](./docs/DESKTOP_KIOSK_WORK_STATUS_AND_BUSINESS_QUESTIONS.md).

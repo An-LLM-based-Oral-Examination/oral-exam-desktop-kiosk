@@ -1,3 +1,12 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type {
+  CheckInPhotoPolicy,
+  DirectCheckInVerificationStatus,
+  TicketCheckInPhotoResponse,
+} from '../types/official-exam.types'
+import { captureCheckInPhoto } from '../utils/check-in-photo'
+import { describeCheckInPhotoFailure } from '../utils/check-in-photo-error'
+
 interface PreCheckScreenProps {
   microphoneReady: boolean
   recordingFormatSupported: boolean
@@ -6,6 +15,7 @@ interface PreCheckScreenProps {
   micTestSeconds: number
   micLevel: number
   displayCount: number
+  allowMultipleDisplays?: boolean
   isKioskMode: boolean
   altTabTestMode: boolean
   platform: string
@@ -15,12 +25,18 @@ interface PreCheckScreenProps {
   busy: boolean
   onTest: () => Promise<void>
   onSelectAudioDevice?: (deviceId: string) => void
-  onRescanEnvironment: () => Promise<void>
   onCheckIn: () => Promise<void>
+  hasCheckInPhoto?: boolean
+  checkInPhotoPolicy?: CheckInPhotoPolicy
+  directCheckInVerificationStatus?: DirectCheckInVerificationStatus
+  onUploadCheckInPhoto?: (photo: Blob) => Promise<TicketCheckInPhotoResponse>
+  onGetCheckInPhotoUrl?: () => Promise<string>
+  onCameraUnavailable?: (details: string) => Promise<void>
   onReturnToSignIn?: () => void
 }
 
-const MIC_TEST_DURATION_SECONDS = 5
+const MIC_TEST_DURATION_SECONDS = 3
+const MIC_LEVEL_BAR_COUNT = 16
 export function PreCheckScreen({
   microphoneReady,
   recordingFormatSupported,
@@ -29,6 +45,7 @@ export function PreCheckScreen({
   micTestSeconds,
   micLevel,
   displayCount,
+  allowMultipleDisplays = false,
   isKioskMode,
   altTabTestMode,
   platform,
@@ -38,13 +55,151 @@ export function PreCheckScreen({
   busy,
   onTest,
   onSelectAudioDevice,
-  onRescanEnvironment,
   onCheckIn,
+  hasCheckInPhoto,
+  checkInPhotoPolicy = 'DISABLED',
+  directCheckInVerificationStatus = 'NONE',
+  onUploadCheckInPhoto,
+  onGetCheckInPhotoUrl,
+  onCameraUnavailable,
   onReturnToSignIn,
 }: PreCheckScreenProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const objectUrlRef = useRef<string | null>(null)
+  const [cameraActive, setCameraActive] = useState(false)
+  const [cameraBusy, setCameraBusy] = useState(false)
+  const [cameraError, setCameraError] = useState('')
+  const [photoUploadError, setPhotoUploadError] = useState('')
+  const [capturedPhoto, setCapturedPhoto] = useState<Blob | null>(null)
+  const [previewUrl, setPreviewUrl] = useState('')
+  const [showPhotoConfirm, setShowPhotoConfirm] = useState(false)
+  const cameraCheckEnabled = checkInPhotoPolicy !== 'DISABLED' && Boolean(onUploadCheckInPhoto)
+  const directVerificationConfirmed = directCheckInVerificationStatus === 'CONFIRMED'
+  const directVerificationPending = directCheckInVerificationStatus === 'PENDING'
+  const [photoAccepted, setPhotoAccepted] = useState(hasCheckInPhoto || !cameraCheckEnabled)
+
+  const stopCamera = useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop())
+    streamRef.current = null
+    if (videoRef.current) videoRef.current.srcObject = null
+    setCameraActive(false)
+  }, [])
+
+  const clearLocalPreview = useCallback(() => {
+    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
+    objectUrlRef.current = null
+    setPreviewUrl('')
+    setCapturedPhoto(null)
+  }, [])
+
+  useEffect(() => {
+    if (!hasCheckInPhoto || !onGetCheckInPhotoUrl) return
+    let cancelled = false
+    void onGetCheckInPhotoUrl()
+      .then((url) => {
+        if (!cancelled) setPreviewUrl(url)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [hasCheckInPhoto])
+
+  useEffect(() => () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop())
+    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
+  }, [])
+
+  async function startCamera(): Promise<void> {
+    setCameraBusy(true)
+    setCameraError('')
+    setPhotoUploadError('')
+    setPhotoAccepted(false)
+    setShowPhotoConfirm(false)
+    clearLocalPreview()
+    stopCamera()
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+        audio: false,
+      })
+      streamRef.current = stream
+      if (!videoRef.current) throw new Error('Không thể mở khung xem camera.')
+      videoRef.current.srcObject = stream
+      await videoRef.current.play()
+      setCameraActive(true)
+    } catch (error) {
+      stopCamera()
+      const detail = error instanceof Error ? error.message : 'Không thể sử dụng camera.'
+      setCameraError(detail)
+    } finally {
+      setCameraBusy(false)
+    }
+  }
+
+  async function capturePhoto(): Promise<void> {
+    if (!videoRef.current || cameraBusy) return
+    setCameraBusy(true)
+    setCameraError('')
+    setPhotoUploadError('')
+    try {
+      const photo = await captureCheckInPhoto(videoRef.current)
+      const localUrl = URL.createObjectURL(photo)
+      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
+      objectUrlRef.current = localUrl
+      setCapturedPhoto(photo)
+      setPreviewUrl(localUrl)
+      setPhotoAccepted(false)
+      stopCamera()
+    } catch (error) {
+      stopCamera()
+      setCameraError(error instanceof Error ? error.message : 'Không thể chụp ảnh.')
+    } finally {
+      setCameraBusy(false)
+    }
+  }
+
+  async function acceptPhoto(): Promise<void> {
+    if (!capturedPhoto || cameraBusy) return
+    setCameraBusy(true)
+    setPhotoUploadError('')
+    try {
+      if (!onUploadCheckInPhoto) throw new Error('Chức năng lưu ảnh chưa sẵn sàng.')
+      await onUploadCheckInPhoto(capturedPhoto)
+      setPhotoAccepted(true)
+      setPreviewUrl('')
+      setShowPhotoConfirm(false)
+      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
+      objectUrlRef.current = null
+      setCapturedPhoto(null)
+    } catch (error) {
+      setPhotoUploadError(describeCheckInPhotoFailure(error))
+    } finally {
+      setCameraBusy(false)
+    }
+  }
+
+  async function requestDirectVerification(): Promise<void> {
+    if (checkInPhotoPolicy !== 'REQUIRED_WITH_PROCTOR_FALLBACK' || cameraBusy || !cameraError) return
+    setCameraBusy(true)
+    try {
+      if (!onCameraUnavailable) throw new Error('Không thể ghi nhận trạng thái camera.')
+      await onCameraUnavailable(cameraError)
+      stopCamera()
+      clearLocalPreview()
+      setPhotoAccepted(false)
+      setPhotoUploadError('')
+      setCameraError('')
+    } finally {
+      setCameraBusy(false)
+    }
+  }
   const clampedDb = Math.max(0, Math.min(100, micLevel))
   const timerPercent = Math.max(0, Math.min(100, Math.round((micTestSeconds / MIC_TEST_DURATION_SECONDS) * 100)))
-  const isPassingLevel = clampedDb >= 60
+  const selectedMicrophoneName =
+    audioDevices.find((device) => device.deviceId === selectedAudioDeviceId)?.label ??
+    'Chưa phát hiện microphone'
 
   const effectiveDisplayCount = Math.max(displayCount, securitySnapshot?.displayCount ?? 1)
   const agent = securitySnapshot?.windowsAgent ?? null
@@ -52,7 +207,7 @@ export function PreCheckScreen({
   const windowsAgentMissing = isWindows && !agent && !scanningEnvironment
 
   const envIssues: string[] = []
-  if (effectiveDisplayCount > 1) {
+  if (effectiveDisplayCount > 1 && !allowMultipleDisplays) {
     envIssues.push(`Đang kết nối ${effectiveDisplayCount} màn hình (yêu cầu chỉ dùng 1 màn hình).`)
   }
   if (windowsAgentMissing) {
@@ -76,30 +231,120 @@ export function PreCheckScreen({
   return (
     <section className="card precheck-card" aria-labelledby="precheck-heading">
       <div className="screen-header">
-        <div>
-          <span className="screen-eyebrow">KIỂM TRA TRƯỚC KHI VÀO THI</span>
-          <h2 className="screen-title" id="precheck-heading">
-            Kiểm tra thiết bị trước giờ thi
-          </h2>
-          <p className="screen-subtitle">
-            Kiểm tra microphone và tai nghe trước khi điểm danh vào phòng thi.
-          </p>
-        </div>
-        <span className={`badge ${microphoneReady ? 'badge-success' : 'badge-warning'}`}>
-          {microphoneReady ? 'Micro đạt chuẩn' : 'Cần kiểm tra micro'}
-        </span>
+        <h2 className="screen-title" id="precheck-heading">Kiểm tra microphone</h2>
       </div>
+
+      {cameraCheckEnabled ? <div className="camera-check-panel" aria-labelledby="camera-check-title">
+        <div className="camera-check-heading">
+          <div>
+            <h3 id="camera-check-title">Ảnh điểm danh</h3>
+            <p>Chụp rõ khuôn mặt để Giám thị đối chiếu.</p>
+          </div>
+          {photoAccepted ? <span className="camera-status is-ready">Đã xác nhận</span> : null}
+        </div>
+
+        <video
+          ref={videoRef}
+          className={`camera-preview${cameraActive ? '' : ' is-hidden'}`}
+          muted
+          playsInline
+        />
+        {previewUrl && !photoAccepted ? <img className="camera-preview" src={previewUrl} alt="Ảnh điểm danh của sinh viên" /> : null}
+
+        {photoAccepted ? (
+          <div className="camera-accepted-summary" role="status">
+            <span aria-hidden="true">✓</span>
+            <div>
+              <strong>Đã xác nhận ảnh điểm danh</strong>
+              <p>Ảnh đã được lưu để Giám thị đối chiếu.</p>
+            </div>
+          </div>
+        ) : null}
+
+        {cameraError ? (
+          <p className="camera-error" role="alert">
+            Không thể sử dụng camera. Hãy kiểm tra quyền camera hoặc báo Giám thị.
+            <span className="camera-error-detail">{cameraError}</span>
+          </p>
+        ) : null}
+        {photoUploadError ? (
+          <p className="camera-error" role="alert">
+            Chưa thể lưu ảnh. Hãy thử lại hoặc chụp lại.
+            <span className="camera-error-detail">{photoUploadError}</span>
+          </p>
+        ) : null}
+        {directVerificationPending ? <p className="camera-fallback" role="status">Đang chờ Giám thị xác nhận đối chiếu trực tiếp…</p> : null}
+        {directVerificationConfirmed ? <p className="camera-fallback" role="status">Giám thị đã xác nhận đối chiếu trực tiếp.</p> : null}
+
+        <div className="camera-actions">
+          {!directVerificationConfirmed && !cameraActive && !previewUrl ? (
+            <button className="btn btn-secondary" type="button" onClick={startCamera} disabled={busy || cameraBusy}>
+              {cameraBusy ? 'Đang mở camera…' : 'Mở camera'}
+            </button>
+          ) : null}
+          {!directVerificationConfirmed && cameraActive ? (
+            <button className="btn btn-primary" type="button" onClick={capturePhoto} disabled={busy || cameraBusy}>
+              Chụp ảnh
+            </button>
+          ) : null}
+          {!directVerificationConfirmed && capturedPhoto && !photoAccepted ? (
+            <button className="btn btn-primary" type="button" onClick={() => setShowPhotoConfirm(true)} disabled={busy || cameraBusy}>
+              Dùng ảnh này
+            </button>
+          ) : null}
+          {!directVerificationConfirmed && previewUrl && !photoAccepted ? (
+            <button className="btn btn-secondary" type="button" onClick={startCamera} disabled={busy || cameraBusy}>
+              Chụp lại
+            </button>
+          ) : null}
+          {cameraError && checkInPhotoPolicy === 'REQUIRED_WITH_PROCTOR_FALLBACK' && !directVerificationPending ? (
+            <button className="btn btn-secondary" type="button" onClick={requestDirectVerification} disabled={busy || cameraBusy}>
+              Yêu cầu Giám thị đối chiếu
+            </button>
+          ) : null}
+        </div>
+      </div> : null}
+
+      {showPhotoConfirm && capturedPhoto ? (
+        <div className="section-modal-backdrop" role="presentation">
+          <div className="section-modal" role="dialog" aria-modal="true" aria-labelledby="photo-confirm-title">
+            <p className="practice-buffer-eyebrow">Xác nhận ảnh điểm danh</p>
+            <h2 id="photo-confirm-title">Sử dụng ảnh này?</h2>
+            <p>Hãy kiểm tra khuôn mặt hiển thị rõ trước khi xác nhận.</p>
+            <div className="section-modal-actions">
+              <button
+                className="btn btn-ghost"
+                type="button"
+                disabled={cameraBusy || busy}
+                onClick={() => {
+                  setShowPhotoConfirm(false)
+                  void startCamera()
+                }}
+              >
+                Chụp lại
+              </button>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={cameraBusy || busy}
+                onClick={() => void acceptPhoto()}
+              >
+                {cameraBusy ? 'Đang lưu…' : 'Xác nhận'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div className="mic-panel">
         <div className="field mic-device-field">
-          <span className="field-label">Microphone sử dụng trong toàn bộ bài thi</span>
+          <span className="field-label">Chọn microphone</span>
           <details className="mic-device-picker" id="audio-device">
             <summary
               className={`field-input ${busy || testingMic || audioDevices.length === 0 ? 'is-disabled' : ''}`}
               aria-disabled={busy || testingMic || audioDevices.length === 0}
             >
-              {audioDevices.find((device) => device.deviceId === selectedAudioDeviceId)?.label ??
-                'Chưa phát hiện microphone'}
+              {selectedMicrophoneName}
             </summary>
             {audioDevices.length > 0 ? (
               <div className="mic-device-options" role="listbox" aria-label="Chọn microphone">
@@ -122,78 +367,64 @@ export function PreCheckScreen({
               </div>
             ) : null}
           </details>
-          <p className="field-hint">Microphone đã chọn sẽ được dùng cho bước kiểm tra và mọi lượt ghi âm.</p>
         </div>
 
-        <div className="mic-header-row">
-          <div className="mic-metric-group">
-            <span className={`mic-db-value ${isPassingLevel ? 'is-passing' : ''}`}>{clampedDb}</span>
-            <span className="mic-db-unit">dB (yêu cầu ≥ 60 dB)</span>
+        <div className={`mic-check-status ${microphoneReady ? 'is-ready' : testingMic ? 'is-testing' : ''}`}>
+          <div className="mic-check-copy">
+            <div className="mic-check-title">
+              <span className="mic-status-dot" aria-hidden="true" />
+              <strong>{microphoneReady ? 'Micro đã sẵn sàng' : testingMic ? 'Hãy nói thử một câu' : 'Kiểm tra microphone'}</strong>
+            </div>
+            <p title={selectedMicrophoneName}>
+              {microphoneReady
+                ? `${selectedMicrophoneName} · Đã thu được giọng`
+                : testingMic
+                  ? `${micTestSeconds}/${MIC_TEST_DURATION_SECONDS} giây`
+                  : 'Bấm kiểm tra để bắt đầu.'}
+            </p>
           </div>
           <button className="btn btn-secondary" type="button" onClick={onTest} disabled={busy || testingMic}>
-            {testingMic ? `Đang đo (${micTestSeconds}/5s)…` : microphoneReady ? 'Kiểm tra lại micro' : 'Kiểm tra micro (5s)'}
+            {testingMic ? 'Đang nghe…' : microphoneReady ? 'Kiểm tra lại' : 'Kiểm tra'}
           </button>
         </div>
 
-        <div className="meter-block">
-          <div className="meter-labels">
-            <span>Cường độ âm thanh trực tiếp</span>
-            <span>Mốc đạt: 60 dB</span>
+        {testingMic ? (
+          <div
+            className="mic-level-bars"
+            role="progressbar"
+            aria-label="Mức âm thanh microphone"
+            aria-valuenow={clampedDb}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            {Array.from({ length: MIC_LEVEL_BAR_COUNT }, (_, index) => {
+              const barActive = clampedDb > (index / MIC_LEVEL_BAR_COUNT) * 100
+              return <span key={index} className={barActive ? 'is-active' : ''} style={{ height: `${10 + index}px` }} />
+            })}
           </div>
-          <div className="meter-track" role="progressbar" aria-valuenow={clampedDb} aria-valuemin={0} aria-valuemax={100}>
-            <div className={`meter-fill ${isPassingLevel ? 'is-passing' : ''}`} style={{ width: `${clampedDb}%` }} />
-            <div className="meter-threshold" title="Ngưỡng tối thiểu 60 dB" />
-          </div>
-        </div>
+        ) : null}
 
-        <div className="meter-block">
-          <div className="meter-labels">
-            <span>Tiến độ đo độ ổn định</span>
-            <span>{micTestSeconds} / 5 giây</span>
+        {testingMic ? (
+          <div className="mic-test-progress" aria-hidden="true">
+            <span style={{ width: `${timerPercent}%` }} />
           </div>
-          <div className="meter-track" role="progressbar" aria-valuenow={micTestSeconds} aria-valuemin={0} aria-valuemax={5}>
-            <div className="meter-fill is-timer" style={{ width: `${timerPercent}%` }} />
-          </div>
-        </div>
+        ) : null}
 
-      </div>
-
-      <div className="env-strip env-strip-compact" aria-label="Trạng thái môi trường thi">
-        <span className="env-item">
-          <span className={envIssues.length === 0 && !(isWindows && !agent) ? 'env-check' : 'env-warn'}>
-            {envIssues.length === 0 && !(isWindows && !agent) ? '✓' : '!'}
-          </span>
-          {scanningEnvironment
-            ? 'Đang kiểm tra môi trường thi…'
-            : envIssues.length === 0 && !(isWindows && !agent)
-              ? 'Môi trường thi sẵn sàng · tự động kiểm tra mỗi 10 giây'
-              : 'Môi trường chưa đạt yêu cầu · Giám thị đã nhận cảnh báo'}
-        </span>
       </div>
 
       {!recordingFormatSupported ? (
         <div className="env-alert" role="alert">
-          <strong>Thiết bị không hỗ trợ ghi âm WebM bắt buộc. Vui lòng liên hệ Giám thị để đổi máy thi.</strong>
+          <strong>Không thể ghi âm. Hãy báo Giám thị.</strong>
         </div>
       ) : null}
 
       {envIssues.length > 0 ? (
         <div className="env-alert" role="alert">
-          <div className="env-alert-head">
-            <strong>
-              {enforceStrictEnv
-                ? 'Môi trường thi chưa đạt yêu cầu. Vui lòng liên hệ Giám thị.'
-                : 'Môi trường thử nghiệm có cảnh báo. Giám thị có thể xem chi tiết trên hệ thống giám sát.'}
-            </strong>
-            <button
-              className="btn btn-ghost"
-              type="button"
-              onClick={onRescanEnvironment}
-              disabled={scanningEnvironment || busy || testingMic}
-            >
-              {scanningEnvironment ? 'Đang quét…' : 'Quét lại môi trường'}
-            </button>
-          </div>
+          <strong>
+            {enforceStrictEnv
+              ? 'Quay về đăng nhập và tắt các ứng dụng chạy nền.'
+              : 'Môi trường thử nghiệm có cảnh báo.'}
+          </strong>
         </div>
       ) : null}
 
@@ -217,11 +448,12 @@ export function PreCheckScreen({
             busy ||
             testingMic ||
             scanningEnvironment ||
-            blockedByEnvironment
+            blockedByEnvironment ||
+            (!photoAccepted && !directVerificationConfirmed)
           }
           onClick={onCheckIn}
         >
-          Điểm danh và vào phòng chờ →
+          Hoàn tất kiểm tra và vào phòng chờ →
         </button>
       </div>
     </section>
