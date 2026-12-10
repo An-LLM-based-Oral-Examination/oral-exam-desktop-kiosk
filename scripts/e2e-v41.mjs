@@ -69,7 +69,7 @@ async function answerCurrentOralTurn(page) {
 }
 
 async function waitForOralProgress(page) {
-  const slotCompleted = page.getByText(/Đã hoàn thành các câu hỏi trong Slot hiện tại/)
+  const slotCompleted = page.getByRole('heading', { name: /Đã hoàn thành nhóm câu/ })
   const followUp = page.getByText(/Đã nhận câu hỏi phụ/)
   const nextItem = page.getByText(/Tiếp tục câu \d+/)
   await Promise.race([
@@ -135,8 +135,8 @@ try {
   await page.locator('#username').fill(username)
   await page.locator('#password').fill(password)
   await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click()
-  await page.getByRole('heading', { name: 'Kiểm tra thiết bị trước giờ thi' }).waitFor({ timeout: 20_000 })
-  await page.getByRole('button', { name: /Kiểm tra micro/ }).click()
+  await page.getByRole('heading', { name: 'Kiểm tra microphone' }).waitFor({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Kiểm tra', exact: true }).click()
   const checkIn = page.getByRole('button', { name: /Điểm danh và vào phòng chờ/ })
   await checkIn.waitFor({ state: 'visible', timeout: 5_000 })
   const checkInEnabled = await page
@@ -155,33 +155,31 @@ try {
   await start.click()
   mark('Đăng nhập, pre-check và check-in vé V4.1', 'PASS')
 
-  const itemTabs = page.getByRole('tab')
-  if (await itemTabs.count() < 2) throw new Error('V4.1 fixture did not return at least two oral question items.')
+  const itemCards = page.locator('.v41-item-card')
+  const itemCount = await itemCards.count()
+  if (itemCount < 2) throw new Error('V4.1 fixture did not return at least two oral question items.')
   if (await page.getByLabel('Nội dung bài viết').isVisible().catch(() => false)) {
     throw new Error('Writing slot became visible before the oral slot was completed.')
   }
   mark('Vé có nhiều câu con và khóa đúng Oral slot', 'PASS')
 
-  await answerCurrentOralTurn(page)
-  await page.getByText(/Tiếp tục câu 2/).waitFor({ timeout: 120_000 })
-  if ((await page.getByRole('tab', { selected: true }).count()) !== 1) {
-    throw new Error('More than one oral item is active.')
-  }
-  await answerCurrentOralTurn(page)
-  let oralSlotCompleted = await waitForOralProgress(page)
-  while (!oralSlotCompleted) {
-    if (report.sttFixtureResponses >= transcripts.length) {
-      throw new Error('Provider requested more follow-ups than KIOSK_E2E_TRANSCRIPTS_JSON supplies.')
-    }
+  for (let itemIndex = 0; itemIndex < itemCount; itemIndex += 1) {
     await answerCurrentOralTurn(page)
-    oralSlotCompleted = await waitForOralProgress(page)
+    await page.waitForFunction(
+      (expected) => document.querySelectorAll('.v41-item-card.is-submitted').length >= expected,
+      itemIndex + 1,
+      { timeout: 120_000 },
+    )
+    if (itemIndex < itemCount - 1 && (await page.locator('.v41-item-card.is-active').count()) !== 1) {
+      throw new Error('Expected exactly one active oral item after saving the previous answer.')
+    }
   }
   if (await page.getByLabel('Nội dung bài viết').isVisible().catch(() => false)) {
     throw new Error('Writing slot became visible before explicit slot completion.')
   }
-  mark('Hai câu con không ghi đè và không tự vượt Slot', 'PASS')
+  mark('Các câu con không ghi đè và không tự vượt Slot', 'PASS')
 
-  const playMedia = page.getByRole('button', { name: /Phát ngữ liệu âm thanh/ })
+  const playMedia = page.getByRole('button', { name: /Nghe âm thanh/ })
   if (await playMedia.isVisible().catch(() => false)) {
     const consumeRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().includes('/consume-audio-play'))
     await playMedia.click()
@@ -191,17 +189,34 @@ try {
     mark('Media cache và bộ đếm lượt nghe', 'SKIP', 'Ticket không có mediaPreCache/R2 object.')
   }
 
-  await page.getByRole('button', { name: /Hoàn thành Slot/ }).click()
+  await page.getByRole('button', { name: /Hoàn thành (?:Slot|nhóm câu)|Hoàn thành và sang phần tiếp/ }).click()
+  await page.getByRole('button', { name: /Bắt đầu ghi âm/ }).waitFor({ timeout: 30_000 })
+  await answerCurrentOralTurn(page)
+  let speakingSlotCompleted = await waitForOralProgress(page)
+  while (!speakingSlotCompleted) {
+    if (report.sttFixtureResponses >= transcripts.length) {
+      throw new Error('Provider requested more follow-ups than KIOSK_E2E_TRANSCRIPTS_JSON supplies.')
+    }
+    await answerCurrentOralTurn(page)
+    speakingSlotCompleted = await waitForOralProgress(page)
+  }
+  await page.getByRole('button', { name: /Hoàn thành (?:Slot|nhóm câu)|Hoàn thành và sang phần tiếp/ }).click()
   const writing = page.getByLabel('Nội dung bài viết')
   await writing.waitFor({ timeout: 30_000 })
   await writing.fill(writingAnswer)
   await page.keyboard.press('Control+S')
   await page.getByText(/Đã đồng bộ bản viết lên máy chủ/).waitFor({ timeout: 30_000 })
   await page.getByRole('button', { name: /Hoàn thành bài viết/ }).click()
+  await page.getByRole('dialog', { name: /Hoàn thành và nộp bài viết/ }).waitFor()
+  await page.getByRole('button', { name: /Xác nhận nộp bài viết/ }).click()
   await page.getByText(/Đã hoàn thành các câu hỏi trong Slot hiện tại|Đã hoàn thành toàn bộ câu hỏi/).waitFor({ timeout: 30_000 })
+  await page.getByRole('button', { name: /Đã nộp bài viết/ }).waitFor()
+  if (await page.getByRole('button', { name: /Đã nộp bài viết/ }).isEnabled()) {
+    throw new Error('Nút bài viết vẫn còn bật sau khi máy chủ đã xác nhận câu trả lời.')
+  }
   mark('Writing draft Ctrl+S, đồng bộ và hoàn thành', 'PASS')
 
-  await page.getByRole('button', { name: /Hoàn thành Slot/ }).click()
+  await page.getByRole('button', { name: /Hoàn thành (?:Slot|nhóm câu)|Hoàn thành phần cuối/ }).click()
   const submit = page.getByRole('button', { name: /Nộp bài và khóa kiosk/ })
   const submittedHeading = page.getByRole('heading', { name: /Bài làm đã được lưu an toàn/ })
   await Promise.race([

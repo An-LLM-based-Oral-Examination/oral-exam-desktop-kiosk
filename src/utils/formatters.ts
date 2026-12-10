@@ -10,6 +10,38 @@ export function formatDateTime(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('vi-VN')
 }
 
+function formatDatePart(date: Date): string {
+  return new Intl.DateTimeFormat('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(date)
+}
+
+function formatTimePart(date: Date): string {
+  return new Intl.DateTimeFormat('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
+}
+
+export function formatExamTimeRange(startValue: string, endValue: string): string {
+  const start = new Date(startValue)
+  const end = new Date(endValue)
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return `${startValue} – ${endValue}`
+  }
+
+  const startDate = formatDatePart(start)
+  const endDate = formatDatePart(end)
+  const startTime = formatTimePart(start)
+  const endTime = formatTimePart(end)
+  return startDate === endDate
+    ? `${startDate} · ${startTime}–${endTime}`
+    : `${startDate} ${startTime} – ${endDate} ${endTime}`
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiProblemError) return error.problem.detail ?? error.message
   if (error instanceof Error) return error.message

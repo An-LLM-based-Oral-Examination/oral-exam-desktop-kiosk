@@ -11,6 +11,10 @@ var serializerOptions = new JsonSerializerOptions
 
 var probeService = new EnvironmentProbeService();
 var isWatchMode = args.Any(arg => string.Equals(arg, "--watch", StringComparison.OrdinalIgnoreCase));
+var keyboardLockdownRequested = args.Any(arg => string.Equals(arg, "--keyboard-lockdown", StringComparison.OrdinalIgnoreCase));
+
+using var keyboardLockdown = keyboardLockdownRequested ? new KeyboardLockdownService() : null;
+keyboardLockdown?.Start();
 
 if (!isWatchMode)
 {

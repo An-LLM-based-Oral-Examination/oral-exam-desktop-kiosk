@@ -1,0 +1,52 @@
+const NETWORK_PATTERN = /failed to fetch|network|mất kết nối|timeout|timed out|econn|api.*(?:offline|unavailable)/i
+const VERSION_PATTERN = /426|kiosk_upgrade_required|minimum.*version|phiên bản.*(?:không hỗ trợ|quá cũ)/i
+const SESSION_PATTERN = /401|token|session revoked|phiên.*(?:hết hạn|bị thu hồi)/i
+const ENVIRONMENT_PATTERN = /windowsagent|windows agent|máy ảo|remote control|multi.?monitor|disallowed process/i
+const UNANSWERED_CONFIRM_PATTERN = /confirmUnanswered|câu hỏi(?: con)? chưa trả lời|UNANSWERED_QUESTIONS/i
+const ALREADY_SAVED_PATTERN = /SUBMISSION_ALREADY_EXISTS|bài thi đã được nộp trước đó|AUDIO_ALREADY_SEALED|audio của bài thi đã được niêm phong/i
+const WRITING_AUDIO_PATTERN = /TEXT_WRITING|TEXT_RUBRIC.*(?:ghi âm|audio)|câu hỏi bài viết.*(?:ghi âm|audio)/i
+const AUDIO_STORAGE_VERIFICATION_PATTERN = /sha-?256|audiohash|file audio|object key|kho lưu trữ|r2/i
+const STORAGE_PATTERN = /upload|tải audio/i
+const SPEECH_TO_TEXT_PATTERN = /BAD_GATEWAY|bóc băng|speech.?to.?text|(?:GeminiMultimodalStt|GeminiStt|CloudflareWhisper)|(?:Whisper|STT).*(?:429|circuit)/i
+const INTERNAL_FAILURE_PATTERN = /(?:HTTP\s*)?5\d\d|exception|stack trace|dependency|circuit|gateway|service unavailable|internal server/i
+const TECHNICAL_CODE_PATTERN = /\s*\([A-Z][A-Z0-9_]{2,}\)\.?/g
+
+export function toStudentMessage(message: string): string {
+  const normalized = message.trim()
+  if (!normalized) return ''
+  if (VERSION_PATTERN.test(normalized)) {
+    return 'Ứng dụng cần được cập nhật. Hãy báo Giám thị.'
+  }
+  const cleaned = normalized.replace(TECHNICAL_CODE_PATTERN, '').trim()
+  if (AUDIO_STORAGE_VERIFICATION_PATTERN.test(normalized)) {
+    return 'Chưa thể lưu câu trả lời. Bài làm vẫn được giữ trên máy; hãy giữ nguyên màn hình và báo Giám thị.'
+  }
+  if (STORAGE_PATTERN.test(normalized)) {
+    return 'Chưa thể lưu câu trả lời. Hãy giữ nguyên màn hình và báo Giám thị.'
+  }
+  if (SPEECH_TO_TEXT_PATTERN.test(normalized)) {
+    return 'Chưa thể xử lý giọng nói. Câu trả lời vẫn được giữ trên máy; hãy thử lại hoặc báo Giám thị.'
+  }
+  if (INTERNAL_FAILURE_PATTERN.test(normalized)) {
+    return 'Hệ thống đang gặp sự cố. Bài làm vẫn được giữ an toàn; hãy thử lại hoặc báo Giám thị.'
+  }
+  if (NETWORK_PATTERN.test(normalized)) {
+    return 'Mất kết nối. Hãy giữ nguyên màn hình; hệ thống sẽ tự thử lại.'
+  }
+  if (SESSION_PATTERN.test(normalized)) {
+    return 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.'
+  }
+  if (ENVIRONMENT_PATTERN.test(normalized)) {
+    return 'Môi trường thi chưa đạt yêu cầu. Hãy quay về đăng nhập, đóng các ứng dụng chạy nền và báo Giám thị nếu cảnh báo vẫn còn.'
+  }
+  if (UNANSWERED_CONFIRM_PATTERN.test(normalized)) {
+    return 'Hãy xác nhận để hoàn thành phần hiện tại.'
+  }
+  if (WRITING_AUDIO_PATTERN.test(normalized)) {
+    return 'Chưa thể lưu bài viết. Hãy thử lại.'
+  }
+  if (ALREADY_SAVED_PATTERN.test(normalized)) {
+    return 'Câu trả lời đã được lưu.'
+  }
+  return cleaned
+}

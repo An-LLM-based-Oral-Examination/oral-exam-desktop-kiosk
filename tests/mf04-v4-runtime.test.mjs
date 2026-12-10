@@ -28,24 +28,170 @@ test('lobby pre-cache encrypts media and refreshes expired URLs', () => {
 test('writing and multi-item oral runtime follow V4.1 constraints', () => {
   const app = read('src/App.tsx')
   const screen = read('src/screens/ExamScreen.tsx')
+  const writingPanel = read('src/components/WritingAnswerPanel.tsx')
   const security = read('electron/security.ts')
+  assert.match(writingPanel, /rows=\{5\}/)
+  assert.match(writingPanel, /spellCheck=\{false\}/)
+  assert.match(writingPanel, /autoCorrect="off"/)
+  assert.match(writingPanel, /autoCapitalize="none"/)
+  assert.match(writingPanel, /autoComplete="off"/)
+  assert.doesNotMatch(screen, /Rà soát trước khi niêm phong/)
+  assert.doesNotMatch(screen, /<h3>Hiệu đính bản trả lời<\/h3>/)
   assert.match(app, /questionItemId: activeQuestionItemId/)
   assert.match(app, /audioObjectKey: null, audioHashSha256: null/)
   assert.match(app, /consumeSlotAudioPlay/)
   assert.match(app, /completeSlot/)
-  assert.match(screen, /isWriting && !allMainCompleted/)
+  assert.match(screen, /!isWriting\s*&&\s*!allMainCompleted/)
   assert.match(screen, /event\.preventDefault\(\)/)
   assert.match(screen, /STIMULUS_MULTI_ORAL/)
-  assert.match(screen, /Đã đồng bộ máy chủ/)
+  assert.match(screen, /const allQuestionItemsCompleted = Boolean/)
+  assert.match(screen, /const currentQuestionCompleted = !activeFollowUp/)
+  assert.match(screen, /showWritingSubmitConfirm/)
+  assert.match(writingPanel, /'Đã nộp bài viết'/)
+  assert.match(writingPanel, /disabled=\{finalizing \|\| submitted\}/)
+  assert.match(screen, /answerInteractionCompleted \? \(/)
+  assert.match(screen, /\(busy && !answerInteractionCompleted\)/)
+  assert.match(app, /completedMainIdsRef\.current\.includes\(activeQuestion\.questionId\)/)
+  assert.match(app, /pendingTranscriptAudioRef\.current = null/)
+  assert.match(app, /setTranscriptReviewPending\(false\)/)
+  assert.doesNotMatch(screen, /Đang đồng bộ|Đã đồng bộ máy chủ/)
   assert.match(security, /isWritingSaveShortcut/)
   assert.doesNotMatch(security, /\['p', 's', 'u'\]/)
 })
 
+test('A04 composes reusable media, multi-item, voice, and writing renderers', () => {
+  const screen = read('src/screens/ExamScreen.tsx')
+  const stimulus = read('src/components/QuestionStimulusPanel.tsx')
+  const writing = read('src/components/WritingAnswerPanel.tsx')
+  const voice = read('src/components/VoiceAnswerPanel.tsx')
+  const styles = read('src/styles/app.css')
+
+  assert.match(screen, /<QuestionMediaPanel/)
+  assert.match(screen, /<QuestionStimulusPanel/)
+  assert.match(screen, /<WritingAnswerPanel/)
+  assert.match(screen, /<VoiceAnswerPanel/)
+  assert.match(screen, /candidate\.keepStimulusVisible/)
+  assert.match(screen, /candidate\.structureSlotId === question\.structureSlotId/)
+  assert.doesNotMatch(screen, /Ghi chú nháp|v41-notepad/)
+  assert.match(stimulus, /audioObjectKey/)
+  assert.match(stimulus, /sortedItems\.map/)
+  assert.match(writing, /rows=\{5\}/)
+  assert.match(styles, /\.v41-writing-panel textarea[^}]*resize:\s*vertical/s)
+  assert.match(voice, /onToggleRecording/)
+})
+
 test('slot state machine keeps questions inside the active slot and selects the next slot after completion', () => {
   const app = read('src/App.tsx')
+  const screen = read('src/screens/ExamScreen.tsx')
   assert.match(app, /q\.structureSlotId === ticket\.activeSlotId/)
-  assert.match(app, /candidate\.structureSlotId === response\.activeSlotId/)
-  assert.match(app, /Đã hoàn thành các câu hỏi trong Slot hiện tại/)
+  assert.match(app, /firstQuestionIndexForActiveScope\(updatedTicket, completedMainIdsRef\.current\)/)
+  assert.match(app, /Câu trả lời đã được lưu\. Bạn có thể sang Bài tiếp theo\./)
+  assert.match(screen, /Sang Bài kế tiếp/)
+  assert.match(screen, /Đã hoàn thành Bài/)
+  assert.doesNotMatch(screen, /Hoàn thành nhóm câu|Đã hoàn thành nhóm câu/)
+})
+
+test('student processing messages explain the wait without exposing internal providers', () => {
+  const app = read('src/App.tsx')
+  const voice = read('src/components/VoiceAnswerPanel.tsx')
+  const screen = read('src/screens/ExamScreen.tsx')
+
+  assert.match(voice, /Câu trả lời đang được xử lý\. Vui lòng chờ trong giây lát\./)
+  assert.match(voice, /Đang chuẩn bị câu hỏi phụ\. Câu trả lời của bạn đã được ghi nhận\./)
+  assert.match(app, /Câu hỏi phụ .* đã sẵn sàng\. Nhấn Ghi âm khi bạn sẵn sàng trả lời\./)
+  assert.match(app, /Dịch vụ câu hỏi phụ đang tạm thời gián đoạn\. Câu trả lời đã được lưu/)
+  assert.match(app, /Câu hỏi phụ chưa sẵn sàng trong 15 giây\. Câu trả lời đã được lưu/)
+  assert.doesNotMatch(voice, /STT|Whisper|Gemini|Cloudflare|upload/i)
+  assert.doesNotMatch(screen, /Transcript câu trả lời|Hoàn thành nhóm câu/)
+})
+
+test('A05 caps follow-up processing at 15 seconds and releases the student safely', () => {
+  const app = read('src/App.tsx')
+
+  assert.match(app, /FOLLOW_UP_WAIT_BUDGET_MS = 15_000/)
+  assert.match(app, /Math\.min\(FOLLOW_UP_WAIT_BUDGET_MS, remainingSlotTimeMs\)/)
+  assert.match(app, /while \(followUpResponse\.isProcessing && Date\.now\(\) < followUpWaitDeadlineMs\)/)
+  assert.match(app, /followUpAbortController\.abort\(\)/)
+  assert.match(app, /Câu hỏi phụ chưa sẵn sàng trong 15 giây/)
+  assert.match(app, /bạn có thể sang Bài tiếp theo/)
+})
+
+test('slot timeout seals local audio and advances without waiting for STT or upload', () => {
+  const app = read('src/App.tsx')
+  assert.match(app, /async function sealActiveVoiceDraftForSlotTimeout/)
+  assert.match(app, /reason === 'SLOT_TIMEOUT'[\s\S]*sealActiveVoiceDraftForSlotTimeout\(currentTicket\)/)
+  assert.match(app, /stage: existingDraft\?\.metadata\.stage \?\? 'UPLOAD_AUTHORIZED'/)
+  assert.match(app, /recordingLeaseToken: existingDraft\?\.metadata\.recordingLeaseToken/)
+  assert.match(app, /void flushPendingTurnDrafts\(currentTicket, false\)\.catch\(\(\) => undefined\)/)
+  assert.match(app, /apiClient\.completeSlot\(currentTicket\.id, activeSlot\.slotId/)
+  assert.match(app, /ticketRef\.current\?\.activeSlotId \?\? null\) !== answerScopeSlotId/)
+  assert.doesNotMatch(
+    app,
+    /if \(recordingRef\.current \|\| pendingTranscriptAudioRef\.current\) await completeQuestion\(true\)/,
+  )
+})
+
+test('late work from the previous slot cannot overwrite the active slot UI', () => {
+  const source = read('src/App.tsx')
+  assert.match(source, /const answerScopeIsCurrent = \(\) =>/)
+  assert.match(source, /if \(answerScopeIsCurrent\(\)\) setTranscribing\(true\)/)
+  assert.match(source, /if \(answerScopeIsCurrent\(\)\) setTranscribing\(false\)/)
+  assert.match(source, /answerScopeIsCurrent\(\) &&[\s\S]*answerResult\.canRequestFollowUp/)
+  assert.match(source, /if \(answerScopeIsCurrent\(\)\) \{[\s\S]*pendingTranscriptAudioRef\.current = null[\s\S]*setTranscriptReviewPending\(false\)/)
+})
+
+test('a locked slot retains its encrypted local answer for recovery', () => {
+  const source = read('src/services/turn-sync.ts')
+  const lockedSlotBranch = source.match(/if \(isSlotLockedError\(turnError\)\) \{([\s\S]*?)\n\s*\}/)?.[1] ?? ''
+  assert.match(lockedSlotBranch, /onSectionLocked/)
+  assert.doesNotMatch(lockedSlotBranch, /deleteTurnDraft/)
+})
+
+test('final submission fails closed while any encrypted audio or writing draft lacks a server receipt', () => {
+  const appSource = read('src/App.tsx')
+  const offlineDraftSource = read('src/services/offline-draft.ts')
+
+  assert.match(appSource, /loadTicketWritingDrafts/)
+  assert.match(appSource, /remainingTurnDrafts\.length > 0 \|\| remainingWritingDrafts\.length > 0/)
+  assert.match(appSource, /Bài làm vẫn còn dữ liệu đã lưu an toàn trên máy nhưng máy chủ chưa xác nhận/)
+  assert.match(offlineDraftSource, /export async function loadTicketWritingDrafts/)
+  assert.match(offlineDraftSource, /Không thể đọc lại bản lưu bài viết trên máy/)
+  assert.match(appSource, /Máy chủ đã xác nhận nộp bài thành công\. Bạn có thể kết thúc phiên thi\./)
+})
+
+test('writing timeout-after-commit recovery advances multi-item progress without completing the whole question early', () => {
+  const appSource = read('src/App.tsx')
+  const recoveryBranch = appSource.slice(
+    appSource.indexOf('if (isSubmissionAlreadyExistsError(writingError))'),
+    appSource.indexOf("setError(errorMessage(writingError))"),
+  )
+
+  assert.match(recoveryBranch, /recoveredSubmittedItemIds/)
+  assert.match(recoveryBranch, /nextUnsubmittedItem/)
+  assert.match(recoveryBranch, /setActiveQuestionItemId\(nextUnsubmittedItem\.id\)/)
+})
+
+test('sealed audio replays with the backend recording lease until a receipt is returned', () => {
+  const source = read('src/services/turn-sync.ts')
+  const app = read('src/App.tsx')
+  const types = read('src/types/official-exam.types.ts')
+  assert.match(types, /recordingLeaseToken\?: string \| null/)
+  assert.match(source, /recordingLeaseToken = uploadAuthorization\.recordingLeaseToken/)
+  assert.match(source, /recordingLeaseToken,/)
+  assert.match(app, /createQuestionAudioUploadAuthorization[\s\S]*saveTurnDraft/)
+})
+
+test('development can delay STT and turn sync independently for manual race testing', () => {
+  const api = read('src/services/api.ts')
+  const turnSync = read('src/services/turn-sync.ts')
+  const delay = read('src/utils/development-delay.ts')
+  const viteConfig = read('vite.config.ts')
+  assert.match(api, /__KIOSK_STT_DELAY_MS__/)
+  assert.match(turnSync, /__KIOSK_TURN_SYNC_DELAY_MS__/)
+  assert.match(viteConfig, /VITE_KIOSK_STT_DELAY_MS/)
+  assert.match(viteConfig, /VITE_KIOSK_TURN_SYNC_DELAY_MS/)
+  assert.match(delay, /isDevelopment !== true/)
+  assert.match(delay, /Math\.min\(delayMs, 120_000\)/)
 })
 
 test('question item selection is refreshed when protected questions arrive after exam start', () => {
@@ -62,5 +208,7 @@ test('V4.1 E2E runner is mutation-gated and verifies slot and writing boundaries
   assert.match(runner, /KIOSK_E2E_ALLOW_MUTATION/)
   assert.match(runner, /Writing slot became visible before explicit slot completion/)
   assert.match(runner, /Control\+S/)
+  assert.match(runner, /Xác nhận nộp bài viết/)
+  assert.match(runner, /Nút bài viết vẫn còn bật/)
   assert.match(runner, /Ticket không có mediaPreCache\/R2 object/)
 })

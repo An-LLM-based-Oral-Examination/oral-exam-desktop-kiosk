@@ -260,6 +260,35 @@ export async function loadWritingDraft(
   }
 }
 
+export async function loadTicketWritingDrafts(ticketId: string): Promise<LocalWritingDraft[]> {
+  if (!crypto?.subtle || typeof indexedDB === 'undefined') return []
+  const database = await openDatabase()
+  try {
+    const records = await idbGetAllByTicket<EncryptedPayloadRecord>(
+      database,
+      writingDraftStoreName,
+      ticketId,
+    )
+    if (records.length === 0) return []
+    const key = await getEncryptionKey(database)
+    const drafts: LocalWritingDraft[] = []
+    for (const record of records) {
+      try {
+        const bytes = await decryptBytes(key, record.iv, record.ciphertext)
+        const draft = JSON.parse(new TextDecoder().decode(bytes)) as LocalWritingDraft
+        if (draft.ticketId === ticketId) drafts.push(draft)
+      } catch {
+        throw new Error(
+          'Không thể đọc lại bản lưu bài viết trên máy. Bài thi chưa được phép nộp; vui lòng báo Giám thị.',
+        )
+      }
+    }
+    return drafts.sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
+  } finally {
+    database.close()
+  }
+}
+
 export async function deleteWritingDraft(
   ticketId: string,
   questionId: string,

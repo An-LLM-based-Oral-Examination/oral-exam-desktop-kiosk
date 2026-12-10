@@ -19,7 +19,7 @@ export function BlockedScreen({
 }: BlockedScreenProps) {
   const badgeText =
     reason === 'BYOD_CONFLICT'
-      ? 'Xung đột thiết bị BYOD'
+      ? 'Thiết bị không khớp'
       : reason === 'SERVER_LOCKED'
         ? 'Phiên thi đã được khóa từ hệ thống'
         : blurCount > 0
@@ -44,7 +44,7 @@ export function BlockedScreen({
       <h2 id="blocked-heading">{heading}</h2>
       <p>
         {detailMessage ||
-          'Phiên thi đã bị khóa ở kiosk do vi phạm anti-cheat. Không thể tiếp tục hoặc tự ý nộp bài từ màn hình này. Vui lòng giữ nguyên trạng thái máy và báo ngay cho Giám thị phòng thi.'}
+          'Phiên thi đã tạm khóa do phát hiện vi phạm môi trường thi. Vui lòng giữ nguyên trạng thái máy và báo ngay cho Giám thị.'}
       </p>
       <div className="state-actions">
         <button className="btn btn-primary" type="button" onClick={onCheckStatus} disabled={checkingStatus}>

@@ -2,7 +2,10 @@ import {
   ApiClient,
   ApiProblemError,
   classifyByodConflict,
+  isAudioVerificationFailure,
   isSectionLockedError,
+  isSlotLockedError,
+  isSubmissionAlreadyExistsError,
   isTicketLockedError,
 } from './api'
 import {
@@ -29,6 +32,12 @@ import type {
 } from '../types/offline-draft.types'
 import { retryOnce, sha256HexAndBase64 } from '../utils/crypto'
 import { resolveQuestionPolicy } from '../utils/question-policy'
+import { waitForDevelopmentDelay } from '../utils/development-delay'
+
+const developmentMode = typeof __KIOSK_DEVELOPMENT__ !== 'undefined' && __KIOSK_DEVELOPMENT__
+const developmentTurnSyncDelayMs = typeof __KIOSK_TURN_SYNC_DELAY_MS__ === 'undefined'
+  ? ''
+  : __KIOSK_TURN_SYNC_DELAY_MS__
 
 export interface ExecuteTurnUploadAndSubmitParams {
   apiClient: Pick<
@@ -57,6 +66,7 @@ export interface ExecuteTurnUploadAndSubmitParams {
       | 'sha256'
       | 'sha256Base64'
       | 'uploadAuthorization'
+      | 'recordingLeaseToken'
       | 'createdAt'
       | 'timestampsWhisper'
     >
@@ -70,6 +80,7 @@ export interface FlushPendingTurnDraftsParams {
     | 'uploadAudio'
     | 'submitQuestionAnswer'
     | 'requestNextFollowUp'
+    | 'getTicketState'
   >
   ticket: StudentWorkstationTicket
   requestFollowUp: boolean
@@ -104,7 +115,7 @@ function isTransientError(error: unknown): boolean {
   return error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500
 }
 
-async function uploadWithIdempotent412Handling(
+async function uploadAudioWith412Recovery(
   apiClient: Pick<ApiClient, 'createQuestionAudioUploadAuthorization' | 'uploadAudio'>,
   ticketId: string,
   questionId: string,
@@ -116,41 +127,50 @@ async function uploadWithIdempotent412Handling(
   usedCachedAuthorization: boolean,
   onAuthorizationRefreshed: (fresh: AudioUploadAuthorization) => Promise<void>,
 ): Promise<AudioUploadAuthorization> {
-  const tryPutOnce = async (authz: AudioUploadAuthorization): Promise<boolean> => {
+  const putAudio = (authz: AudioUploadAuthorization) => apiClient.uploadAudio(authz, audio)
+
+  const requestFreshAuthorization = async (): Promise<AudioUploadAuthorization> => {
+    const freshAuthorization = await retryOnce(() =>
+      apiClient.createQuestionAudioUploadAuthorization(
+        ticketId,
+        questionId,
+        followUpIndex,
+        sha256Base64,
+        questionItemId,
+      ),
+    )
+    await onAuthorizationRefreshed(freshAuthorization)
+    return freshAuthorization
+  }
+
+  const putWith412Recovery = async (
+    authz: AudioUploadAuthorization,
+  ): Promise<AudioUploadAuthorization> => {
     try {
-      await apiClient.uploadAudio(authz, audio)
-      return true
+      await putAudio(authz)
+      return authz
     } catch (uploadError) {
-      if (uploadError instanceof ApiProblemError && uploadError.status === 412) {
-        // Object was already uploaded to R2 (e.g. previous PUT succeeded before client lost response).
-        // Treat 412 idempotently and let Backend HeadObject + VerifySha256Async confirm integrity.
-        return false
+      if (!(uploadError instanceof ApiProblemError) || uploadError.status !== 412) {
+        throw uploadError
       }
-      throw uploadError
+      // 412 nghĩa là object key đã tồn tại trên R2 nhưng KHÔNG chứng minh được nội dung khớp SHA-256
+      // của bản ghi âm hiện tại (key bất biến theo câu hỏi nên hay gặp lại bản nháp cũ). Không được coi
+      // là thành công: xin authorization mới (backend xoá object nháp trước khi presign) rồi ghi lại.
+      const freshAuthorization = await requestFreshAuthorization()
+      await putAudio(freshAuthorization)
+      return freshAuthorization
     }
   }
 
   try {
-    await tryPutOnce(authorization)
-    return authorization
+    return await putWith412Recovery(authorization)
   } catch (firstError) {
     if (
       usedCachedAuthorization &&
       firstError instanceof ApiProblemError &&
       firstError.status === 403
     ) {
-      const freshAuthorization = await retryOnce(() =>
-        apiClient.createQuestionAudioUploadAuthorization(
-          ticketId,
-          questionId,
-          followUpIndex,
-          sha256Base64,
-          questionItemId,
-        ),
-      )
-      await onAuthorizationRefreshed(freshAuthorization)
-      await tryPutOnce(freshAuthorization)
-      return freshAuthorization
+      return await putWith412Recovery(await requestFreshAuthorization())
     }
 
     if (!isTransientError(firstError)) {
@@ -159,7 +179,7 @@ async function uploadWithIdempotent412Handling(
 
     await new Promise((resolve) => globalThis.setTimeout(resolve, 600))
     try {
-      await tryPutOnce(authorization)
+      await putAudio(authorization)
       return authorization
     } catch {
       throw firstError
@@ -184,6 +204,10 @@ export async function executeTurnUploadAndSubmit({
   nowMs = Date.now(),
   resume,
 }: ExecuteTurnUploadAndSubmitParams): Promise<SubmitQuestionAnswerResponse> {
+  await waitForDevelopmentDelay(
+    developmentMode,
+    developmentTurnSyncDelayMs,
+  )
   const draftKey = resume?.draftKey ?? buildTurnDraftKey(ticket.id, questionId, followUpIndex, questionItemId)
   const question = ticket.questions.find((candidate) => candidate.questionId === questionId)
   const createdAt = resume?.createdAt ?? new Date(nowMs).toISOString()
@@ -194,11 +218,34 @@ export async function executeTurnUploadAndSubmit({
   let sha256: string | null = resume?.sha256 ?? null
   let sha256Base64: string | null = resume?.sha256Base64 ?? null
   let uploadAuthorization: AudioUploadAuthorization | null = resume?.uploadAuthorization ?? null
+  let recordingLeaseToken: string | null =
+    resume?.recordingLeaseToken ?? uploadAuthorization?.recordingLeaseToken ?? null
 
-  if (!sha256 || !sha256Base64) {
-    const digestPair = await sha256HexAndBase64(audio)
-    sha256 = sha256 ?? digestPair.hex
-    sha256Base64 = sha256Base64 ?? digestPair.base64
+  const digestPair = await sha256HexAndBase64(audio)
+  const resumeDigestMismatch = Boolean(
+    (sha256 && sha256 !== digestPair.hex) ||
+    (sha256Base64 && sha256Base64 !== digestPair.base64),
+  )
+  if (resumeDigestMismatch) {
+    if (stage === 'AUDIO_UPLOADED') {
+      throw new Error('Audio draft integrity verification failed after upload.')
+    }
+    stage = 'RECORDED'
+    objectKey = null
+    uploadAuthorization = null
+  }
+  sha256 = digestPair.hex
+  sha256Base64 = digestPair.base64
+
+  if (
+    stage === 'UPLOAD_AUTHORIZED' &&
+    uploadAuthorization &&
+    objectKey &&
+    uploadAuthorization.objectKey !== objectKey
+  ) {
+    stage = 'RECORDED'
+    objectKey = null
+    uploadAuthorization = null
   }
 
   const saveStage = async () => {
@@ -225,6 +272,7 @@ export async function executeTurnUploadAndSubmit({
         sha256,
         sha256Base64,
         uploadAuthorization,
+        recordingLeaseToken,
         stage,
         createdAt,
         updatedAt: nowIso,
@@ -252,12 +300,13 @@ export async function executeTurnUploadAndSubmit({
             questionItemId,
           ),
         )
+        recordingLeaseToken = uploadAuthorization.recordingLeaseToken ?? recordingLeaseToken
         stage = 'UPLOAD_AUTHORIZED'
         objectKey = uploadAuthorization.objectKey
         await saveStage()
       }
 
-      uploadAuthorization = await uploadWithIdempotent412Handling(
+      uploadAuthorization = await uploadAudioWith412Recovery(
         apiClient,
         ticket.id,
         questionId,
@@ -269,6 +318,7 @@ export async function executeTurnUploadAndSubmit({
         usedCachedAuthorization,
         async (freshAuthorization) => {
           uploadAuthorization = freshAuthorization
+          recordingLeaseToken = freshAuthorization.recordingLeaseToken ?? recordingLeaseToken
           objectKey = freshAuthorization.objectKey
           stage = 'UPLOAD_AUTHORIZED'
           await saveStage()
@@ -293,6 +343,7 @@ export async function executeTurnUploadAndSubmit({
         timestampsWhisper: effectiveTimestampsWhisper,
         timeSpentSeconds,
         isManuallyEdited,
+        recordingLeaseToken,
       }),
     )
 
@@ -300,8 +351,12 @@ export async function executeTurnUploadAndSubmit({
     await deleteTurnDraft(draftKey)
     return response
   } catch (turnError) {
-    if (turnError instanceof ApiProblemError && turnError.status === 404 && stage === 'AUDIO_UPLOADED') {
+    // Draft từng đánh dấu AUDIO_UPLOADED nhưng backend không xác minh được object trên R2 (thiếu file,
+    // sai định dạng hoặc lệch SHA-256). Giữ stage này sẽ khiến mọi lần thử lại đều bỏ qua bước ghi âm
+    // và lặp lại đúng lỗi đó, nên phải quay về RECORDED để lần sau upload lại từ đầu.
+    if (stage === 'AUDIO_UPLOADED' && (isAudioVerificationFailure(turnError) || (turnError instanceof ApiProblemError && turnError.status === 404))) {
       stage = 'RECORDED'
+      objectKey = null
       uploadAuthorization = null
     }
     await saveStage().catch(() => undefined)
@@ -354,16 +409,41 @@ export async function flushPendingTurnDraftsQueue({
           sha256: metadata.sha256,
           sha256Base64: metadata.sha256Base64 ?? null,
           uploadAuthorization: metadata.uploadAuthorization ?? null,
+          recordingLeaseToken: metadata.recordingLeaseToken ?? null,
           createdAt: metadata.createdAt,
           timestampsWhisper: metadata.timestampsWhisper ?? null,
         },
       })
     } catch (turnError) {
+      if (isSubmissionAlreadyExistsError(turnError)) {
+        const state = await apiClient.getTicketState(ticket.id)
+        const wasAccepted = state.followUps.some(
+          (submission) =>
+            submission.questionId === metadata.questionId &&
+            submission.followUpIndex === metadata.followUpIndex &&
+            (submission.questionItemId ?? null) === (metadata.questionItemId ?? null),
+        )
+        if (wasAccepted) {
+          await deleteTurnDraft(metadata.draftKey)
+          const remainingAfterReplay = await loadTicketTurnDrafts(ticket.id)
+          onDraftsCountChange?.(remainingAfterReplay.length)
+          continue
+        }
+      }
       if (isSectionLockedError(turnError)) {
         await deleteTurnDraft(metadata.draftKey)
         await onSectionLocked?.(metadata.sectionId ?? null, turnError)
         const remainingAfterLockedSection = await loadTicketTurnDrafts(ticket.id)
         onDraftsCountChange?.(remainingAfterLockedSection.length)
+        continue
+      }
+      if (isSlotLockedError(turnError)) {
+        // A slot can close while its already-recorded answer is still uploading.
+        // Retain the encrypted journal until the backend confirms the exact answer;
+        // a later recovery flow can reconcile it without losing student evidence.
+        await onSectionLocked?.(metadata.sectionId ?? null, turnError)
+        const remainingAfterLockedSlot = await loadTicketTurnDrafts(ticket.id)
+        onDraftsCountChange?.(remainingAfterLockedSlot.length)
         continue
       }
       if (isTicketLockedError(turnError)) {

@@ -1,4 +1,4 @@
-﻿export type ByodConflictCode =
+export type ByodConflictCode =
   | 'DEVICE_MISMATCH'
   | 'ACTIVE_SESSION_CONFLICT'
   | 'DEVICE_IN_USE_OTHER_TICKET'
@@ -39,7 +39,15 @@ export interface WorkstationExamQuestion {
   authoringConfigJson?: string | null
   items?: KioskQuestionItem[]
   savedWritingDraft?: KioskWritingDraftState | null
+  englishStt?: boolean
 }
+
+export type CheckInPhotoPolicy =
+  | 'REQUIRED_WITH_PROCTOR_FALLBACK'
+  | 'REQUIRED_PHOTO_ONLY'
+  | 'DISABLED'
+
+export type DirectCheckInVerificationStatus = 'NONE' | 'PENDING' | 'CONFIRMED'
 
 export type ExamInputMode = 'VoiceOnly' | 'VoiceWithTranscriptEdit' | string
 
@@ -160,11 +168,21 @@ export interface StudentWorkstationTicket {
   endTime: string
   shiftStatus: string
   sessionTitle: string
+  courseCode?: string | null
+  courseName?: string | null
+  hasCheckInPhoto: boolean
+  checkInPhotoCapturedAtUtc: string | null
+  requireCheckInPhoto: boolean
+  checkInPhotoPolicy: CheckInPhotoPolicy
+  directCheckInVerificationStatus: DirectCheckInVerificationStatus
+  directCheckInVerificationRequestedAtUtc: string | null
+  directCheckInVerificationConfirmedAtUtc: string | null
   studentId: string
   seatNumber: number
   status: string
   examSetId: string | null
   examSetCode: string | null
+  examCode?: string | null
   examInputMode: ExamInputMode | null
   transcriptBufferSeconds: number
   hasFollowUp: boolean
@@ -194,6 +212,7 @@ export interface StudentWorkstationTicket {
   activeSlotRemainingSeconds?: number | null
   slotStates?: KioskSlotState[]
   mediaPreCache?: KioskMediaPreCacheItem[]
+  submittedQuestionItemIds?: string[]
 }
 
 export interface ExamTicketResponse {
@@ -204,8 +223,16 @@ export interface ExamTicketResponse {
   ipAddress: string | null
   status: string
   checkedInAt: string
+  hasCheckInPhoto: boolean
+  checkInPhotoCapturedAtUtc: string | null
+  requireCheckInPhoto: boolean
+  checkInPhotoPolicy: CheckInPhotoPolicy
+  directCheckInVerificationStatus: DirectCheckInVerificationStatus
+  directCheckInVerificationRequestedAtUtc: string | null
+  directCheckInVerificationConfirmedAtUtc: string | null
   examSetId: string | null
   examSetCode?: string | null
+  examCode?: string | null
   activeSessionToken?: string | null
   deviceId?: string | null
   deviceLockedAt?: string | null
@@ -223,6 +250,46 @@ export interface ExamTicketResponse {
   autoSubmittedOnTimeout?: boolean
 }
 
+export interface StartExamTicketResponse {
+  ticketId: string
+  examStartedAt: string
+  examDeadlineUtc: string | null
+  activeSectionId: string | null
+  activeSlotId: string | null
+  activeSlotDeadlineUtc: string | null
+  autoSubmittedOnTimeout: boolean
+}
+
+export interface TicketCheckInPhotoResponse {
+  ticketId: string
+  hasCheckInPhoto: boolean
+  capturedAtUtc: string
+  sha256: string
+  previewUrl: string
+  previewExpiresAtUtc: string
+  contentType: string
+  sizeBytes: number
+}
+
+export interface CheckInPhotoUrlResponse {
+  ticketId: string
+  previewUrl: string
+  expiresAtUtc: string
+  capturedAtUtc: string | null
+  sha256: string | null
+}
+
+export interface DirectCheckInVerificationResponse {
+  ticketId: string
+  shiftId: string
+  status: Exclude<DirectCheckInVerificationStatus, 'NONE'>
+  reason: string
+  requestedAtUtc: string
+  confirmedByUserId: string | null
+  confirmedAtUtc: string | null
+  note: string | null
+}
+
 export interface WorkstationFollowUpItem {
   submissionId: string
   parentSubmissionId: string | null
@@ -233,14 +300,23 @@ export interface WorkstationFollowUpItem {
   transcriptWhisper: string | null
   audioObjectKey: string | null
   audioHashSha256: string | null
+  questionItemId: string | null
 }
 
 export interface OfficialExamTicketStateResponse {
   ticketId: string
   shiftId: string
   status: string
+  examCode?: string | null
   isExamPublished: boolean
   isKioskLocked: boolean
+  hasCheckInPhoto: boolean
+  checkInPhotoCapturedAtUtc: string | null
+  requireCheckInPhoto: boolean
+  checkInPhotoPolicy: CheckInPhotoPolicy
+  directCheckInVerificationStatus: DirectCheckInVerificationStatus
+  directCheckInVerificationRequestedAtUtc: string | null
+  directCheckInVerificationConfirmedAtUtc: string | null
   violationCount: number
   maxAllowedWindowBlurs: number
   windowBlurLockThreshold: number
@@ -261,6 +337,7 @@ export interface OfficialExamTicketStateResponse {
   activeSlotRemainingSeconds?: number | null
   slotStates?: KioskSlotState[]
   mediaPreCache?: KioskMediaPreCacheItem[]
+  submittedQuestionItemIds?: string[]
 }
 
 export interface KioskHeartbeatRequest {
@@ -292,6 +369,12 @@ export interface KioskHeartbeatResponse {
   activeSlotDeadlineUtc?: string | null
   activeSlotRemainingSeconds?: number | null
   slotStates?: KioskSlotState[]
+  allowMultipleDisplays?: boolean
+}
+
+export interface KioskEnvironmentPolicy {
+  shiftId: string
+  allowMultipleDisplays: boolean
 }
 
 export interface CompleteTicketSectionRequest {
@@ -336,8 +419,8 @@ export interface ConsumeSlotAudioPlayResponse {
   ticketId: string
   slotId: string
   audioPlayCount: number
-  maxAudioPlays: number
-  remainingAudioPlays: number
+  maxAudioPlays: number | null
+  remainingAudioPlays: number | null
   lastAudioPlayedAt: string
 }
 
@@ -372,6 +455,8 @@ export interface AudioUploadAuthorization {
   uploadUrl: string
   expiresAt: string
   requiredHeaders: Record<string, string>
+  recordingLeaseToken?: string | null
+  recordingLeaseExpiresAtUtc?: string | null
 }
 
 export interface AudioSealResponse {
@@ -404,6 +489,7 @@ export interface SubmitQuestionAnswerRequest {
   isManuallyEdited: boolean
   writtenAnswerText?: string | null
   draftVersion?: number | null
+  recordingLeaseToken?: string | null
 }
 
 export interface SubmitQuestionAnswerResponse {
@@ -420,6 +506,7 @@ export interface SubmitQuestionAnswerResponse {
 
 export interface OfficialExamNextFollowUpResponse {
   hasMoreFollowUp: boolean
+  isProcessing: boolean
   followUpIndex: number
   maxFollowUpQuestions: number
   parentSubmissionId: string

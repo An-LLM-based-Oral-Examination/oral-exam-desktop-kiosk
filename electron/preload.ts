@@ -52,6 +52,7 @@ type R2UploadResponse = {
   status: number
   statusText: string
   headers: Record<string, string>
+  sha256Base64?: string
   bodyText?: string
   errorMessage?: string
 }
