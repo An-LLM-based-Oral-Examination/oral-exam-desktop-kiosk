@@ -25,6 +25,9 @@ test('DK-FIX-02: health check crosses a narrow trusted IPC and Renderer no longe
   const preloadSource = read('electron/preload.ts')
 
   assert.match(appSource, /window\.kioskApi\?\.checkApiHealth/)
+  assert.match(appSource, /API_HEALTH_RETRY_INTERVAL_MS = 5_000/)
+  assert.match(appSource, /window\.setInterval\(\(\) => void refreshApiHealth\(\), API_HEALTH_RETRY_INTERVAL_MS\)/)
+  assert.match(appSource, /window\.clearInterval\(intervalId\)/)
   assert.doesNotMatch(appSource, /fetch\(healthUrl/)
   assert.match(mainSource, /ipcMain\.handle\('check-api-health'/)
   assert.match(mainSource, /new URL\('\/health', getApiBaseUrl\(\)\)/)
@@ -54,30 +57,41 @@ test('DK-FIX-04: audio capture fails closed when WebM recording is unsupported',
   const appSource = read('src/App.tsx')
   const preCheckSource = read('src/screens/PreCheckScreen.tsx')
   const audioFormatSource = read('src/utils/audio-format.ts')
+  const recorderSource = read('src/services/evidence-audio-recorder.ts')
 
   assert.match(audioFormatSource, /REQUIRED_RECORDING_MIME_TYPE = 'audio\/webm'/)
   assert.match(audioFormatSource, /typeof mediaRecorder\.isTypeSupported === 'function'/)
   assert.match(appSource, /if \(!supportsRequiredRecordingFormat\(\)\)/)
-  assert.match(appSource, /new MediaRecorder\(stream, \{ mimeType: REQUIRED_RECORDING_MIME_TYPE \}\)/)
+  assert.match(appSource, /mimeType: REQUIRED_RECORDING_MIME_TYPE/)
+  assert.match(recorderSource, /new MediaRecorder\(source, \{ mimeType \}\)/)
   assert.doesNotMatch(appSource, /new MediaRecorder\(stream\)/)
   assert.match(preCheckSource, /!recordingFormatSupported/)
   assert.match(preCheckSource, /Không thể ghi âm\. Hãy báo Giám thị/)
 })
 
-test('DK-08: microphone pre-check uses the approved 3-second 50 dB contract and Web practice-style UI', () => {
+test('DK-08: microphone pre-check waits for two seconds of sound and explains it', () => {
   const appSource = read('src/App.tsx')
   const preCheckSource = read('src/screens/PreCheckScreen.tsx')
   const styles = read('src/styles/app.css')
 
-  assert.match(appSource, /MIC_TEST_DURATION_SECONDS = 3/)
-  assert.match(appSource, /MIC_TEST_MIN_DECIBELS = 50/)
-  assert.match(appSource, /averageDecibel > MIC_TEST_MIN_DECIBELS/)
-  assert.match(appSource, /passingRatio >= 0\.6/)
+  assert.match(appSource, /MIC_TEST_TIMEOUT_SECONDS = 5/)
+  assert.match(appSource, /hasEnoughMicrophoneSignal\(decibel, performance\.now\(\)\)/)
+  assert.match(preCheckSource, /microphone khoảng 2 giây/)
+  assert.match(appSource, /finishMicrophoneTest\(true\)/)
+  assert.doesNotMatch(appSource, /passingRatio >= 0\.6/)
   assert.match(preCheckSource, /MIC_LEVEL_BAR_COUNT = 16/)
   assert.match(preCheckSource, /Micro đã sẵn sàng/)
   assert.match(preCheckSource, /Hãy nói thử một câu/)
   assert.match(styles, /\.mic-check-status\.is-ready/)
   assert.match(styles, /\.mic-level-bars/)
+})
+
+test('voice-only questions warn students before recording that the answer can be recorded once', () => {
+  const voicePanelSource = read('src/components/VoiceAnswerPanel.tsx')
+
+  assert.match(voicePanelSource, /!allowsTranscriptEdit/)
+  assert.match(voicePanelSource, /Câu hỏi chỉ ghi âm một lần/)
+  assert.match(voicePanelSource, /không thể ghi lại hoặc sửa nội dung nhận diện/)
 })
 
 test('DK-12: check-in photo keeps camera, upload, and direct-verification states separate', () => {

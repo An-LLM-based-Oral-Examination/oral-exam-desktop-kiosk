@@ -1,3 +1,5 @@
+import { ExamIcon } from './ExamIcon'
+
 function formatRecordingTimer(totalSeconds: number): string {
   const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, '0')
   const seconds = Math.max(0, totalSeconds % 60).toString().padStart(2, '0')
@@ -23,24 +25,31 @@ export function VoiceAnswerPanel({ recording, busy, transcribing, generatingFoll
       : null
 
   return (
-    <div className="practice-voice-stage">
+    <div className={`practice-voice-stage ${recording ? 'is-recording' : ''} ${processingMessage ? 'is-processing' : ''}`}>
+      {!allowsTranscriptEdit ? (
+        <div className="voice-once-notice" role="status" aria-label="Quy định ghi âm một lần">
+          <span className="voice-once-notice-icon" aria-hidden="true">!</span>
+          <span>
+            <strong>Câu hỏi chỉ ghi âm một lần.</strong>{' '}
+            Sau khi dừng, câu trả lời sẽ được lưu và bạn không thể ghi lại hoặc sửa nội dung nhận diện.
+          </span>
+        </div>
+      ) : null}
+      <div className="exam-voice-controls">
       <button type="button"
         className={`practice-mic-orb ${recording ? 'is-recording' : ''} ${transcribing || busy ? 'is-busy' : ''}`}
         aria-pressed={recording} aria-label={recording ? 'Dừng ghi âm' : 'Bắt đầu ghi âm'}
         onClick={onToggleRecording} disabled={busy || transcribing || generatingFollowUp}>
-        <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" strokeWidth="2"
-          strokeLinecap="round" strokeLinejoin="round" className={recording ? 'is-pulsing' : ''} aria-hidden="true">
-          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-          <line x1="12" x2="12" y1="19" y2="22" />
-        </svg>
+        <ExamIcon name={recording ? 'stop' : 'mic'} size={26} />
         <span className="practice-mic-label">{recording ? formatRecordingTimer(elapsedSeconds) : 'Ghi âm'}</span>
       </button>
-      <p className="practice-mic-status" aria-live="polite">
-        {recording ? 'Nhấn để dừng ghi âm' : processingMessage ?? 'Nhấn để bắt đầu ghi âm'}
-      </p>
-      <p className="practice-mic-hint">Nhấn nút hoặc phím <kbd>Space</kbd> để bật/tắt.{' '}
-        {allowsTranscriptEdit ? 'Dừng để kiểm tra nội dung nhận diện trước khi lưu.' : 'Dừng để lưu câu trả lời.'}</p>
+        <div className="exam-voice-instructions">
+          {recording || processingMessage ? <p className="practice-mic-status" role="status">
+            {recording ? 'Đang ghi âm. Nhấn để dừng.' : processingMessage}
+          </p> : null}
+          <p className="practice-mic-hint">Nhấn nút hoặc phím <kbd>Space</kbd> để bật/tắt.</p>
+        </div>
+      </div>
     </div>
   )
 }

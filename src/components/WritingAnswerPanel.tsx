@@ -1,27 +1,39 @@
+import { ExamIcon } from './ExamIcon'
+
 interface WritingAnswerPanelProps {
   value: string
   busy: boolean
   finalizing: boolean
   submitted: boolean
+  syncState?: 'local' | 'syncing' | 'synced'
+  recovering?: boolean
+  recoveryFailed?: boolean
+  onRetryRecovery?: () => void
   onChange: (value: string) => void
   onSubmit: () => void
 }
 
-export function WritingAnswerPanel({ value, busy, finalizing, submitted, onChange, onSubmit }: WritingAnswerPanelProps) {
+export function WritingAnswerPanel({ value, busy, finalizing, submitted, syncState = 'local', recovering = false, recoveryFailed = false, onRetryRecovery, onChange, onSubmit }: WritingAnswerPanelProps) {
   const wordCount = value.trim() ? value.trim().split(/\s+/).length : 0
   return (
     <div className="v41-writing-panel">
-      <div className="v41-writing-header"><div><strong>Bài viết</strong><span>{wordCount} từ</span></div></div>
-      <textarea value={value} onChange={(event) => onChange(event.target.value)} disabled={finalizing || submitted}
+      <div className="v41-writing-header"><div><ExamIcon name="write" size={18} /><strong>Bài viết</strong></div><span className="exam-word-count">{wordCount} từ</span></div>
+      {recovering ? <p role="status">Đang khôi phục bài viết đã lưu trên máy. Vui lòng chờ trước khi nhập.</p> : null}
+      {recoveryFailed ? <div role="alert"><p>Chưa đọc được bài viết đã lưu trên máy. Hãy thử lại hoặc báo Giám thị; dữ liệu hiện có chưa bị thay đổi.</p>
+        <button type="button" className="btn btn-ghost" onClick={onRetryRecovery}>Thử khôi phục lại</button></div> : null}
+      <textarea value={value} onChange={(event) => onChange(event.target.value)} disabled={finalizing || submitted || recovering || recoveryFailed}
         rows={5} spellCheck={false} autoCorrect="off" autoCapitalize="none" autoComplete="off"
         aria-label="Nội dung bài viết" placeholder="Nhập nội dung bài viết tại đây…" />
       <div className="v41-writing-actions">
         <span>Ctrl+S để lưu bản nháp.</span>
         <button className="practice-primary-btn" type="button"
-          disabled={busy || finalizing || submitted || !value.trim()} onClick={onSubmit}>
+          disabled={busy || finalizing || submitted || recovering || recoveryFailed || !value.trim()} onClick={onSubmit}>
           {submitted ? 'Đã nộp bài viết' : finalizing || busy ? 'Đang nộp…' : 'Hoàn thành bài viết →'}
         </button>
       </div>
+      {!recovering && !recoveryFailed && !submitted ? <p className={`exam-writing-sync is-${syncState}`} role="status">
+        <span aria-hidden="true" />{syncState === 'synced' ? 'Bản nháp đã được đồng bộ.' : syncState === 'syncing' ? 'Đang đồng bộ bản nháp…' : value.trim() ? 'Bản nháp có thay đổi chưa đồng bộ.' : 'Bắt đầu viết khi bạn sẵn sàng.'}
+      </p> : null}
     </div>
   )
 }

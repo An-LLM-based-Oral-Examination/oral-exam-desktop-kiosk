@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'
+﻿import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import React from 'react'
@@ -280,7 +280,7 @@ test('MF-04 v3 exam UI places total, section, and optional slot time beside thei
     async onAdvanceSection() {},
   }))
 
-  assert.match(html, /Thời gian toàn bài<\/span><strong>30:00/)
+  assert.match(html, /aria-label="Tổng thời gian còn lại của bài thi">30:00/)
   assert.match(html, /aria-label="Cấu trúc đề thi gồm 3 phần"/)
   assert.match(html, /Phần 2\/3 · Vận dụng<\/strong><small>25 phút · Còn 10:00/)
   assert.match(html, /2 bài · 4 câu/)

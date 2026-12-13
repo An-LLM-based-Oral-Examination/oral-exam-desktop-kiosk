@@ -1768,134 +1768,7 @@ textarea:focus-visible {
   max-width: 1480px;
 }
 
-.exam-workspace {
-  display: grid;
-  grid-template-columns: 250px minmax(0, 1fr);
-  min-height: 0;
-  flex: 1;
-}
-
-.exam-sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  min-width: 0;
-  padding: 1.1rem;
-  border-right: 1px solid rgba(130, 174, 219, 0.45);
-  background: #f6f9fd;
-  overflow-y: auto;
-}
-
-.exam-sidebar-group {
-  padding: 0.95rem;
-  border: 1px solid #d7e2f0;
-  border-radius: 14px;
-  background: #ffffff;
-}
-
-.exam-sidebar-group h2 {
-  margin: 0 0 0.75rem;
-  color: #0f2854;
-  font-size: 0.82rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.exam-sidebar-group dl {
-  display: grid;
-  gap: 0.7rem;
-  margin: 0;
-}
-
-.exam-sidebar-group dl > div {
-  display: grid;
-  gap: 0.16rem;
-}
-
-.exam-sidebar-group dt {
-  color: #6a7890;
-  font-size: 0.7rem;
-  font-weight: 650;
-}
-
-.exam-sidebar-group dd {
-  margin: 0;
-  color: #152c4e;
-  font-size: 0.86rem;
-  font-weight: 750;
-  overflow-wrap: anywhere;
-}
-
-.exam-sync-state {
-  padding: 0.7rem 0.8rem;
-  border-radius: 10px;
-  background: #e8f7f1;
-  color: #116149;
-  font-size: 0.72rem;
-  font-weight: 700;
-  line-height: 1.45;
-}
-
-.exam-sidebar-actions {
-  display: flex;
-  align-items: stretch;
-  gap: 0.55rem;
-  margin-top: auto;
-}
-
-.exam-sidebar-actions .exam-sync-state {
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.exam-sidebar-actions .exam-emergency-exit {
-  flex: 0 0 auto;
-}
-
-.exam-sync-state.is-offline {
-  background: #fff3e6;
-  color: #9a4c0a;
-}
-
-.exam-total-time {
-  display: grid;
-  gap: 0.3rem;
-  padding: 0.9rem 1rem;
-  border: 1px solid #b9d5f1;
-  border-radius: 14px;
-  background: #eaf4ff;
-  color: #173f77;
-}
-
-.exam-total-time span {
-  font-size: 0.72rem;
-  font-weight: 700;
-}
-
-.exam-total-time strong {
-  font-size: 1.35rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.exam-total-time.is-warning {
-  border-color: #f2c46d;
-  background: #fff8e8;
-  color: #8a4c08;
-}
-
-.exam-total-time.is-danger {
-  border-color: #f0a5a5;
-  background: #fff0f0;
-  color: #a82020;
-}
-
-.exam-main-column {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
+/* Two-region exam layout is defined in exam-workspace.css. */
 
 .practice-exam-banner {
   position: relative;
@@ -2308,6 +2181,33 @@ textarea:focus-visible {
   gap: 0.65rem;
   padding: 1.25rem 0 0.75rem;
   text-align: center;
+}
+
+.voice-once-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  width: min(100%, 680px);
+  margin: 0 auto 1.25rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid #f0c36a;
+  border-radius: 12px;
+  background: #fff8e8;
+  color: #714600;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.voice-once-notice-icon {
+  display: inline-grid;
+  flex: 0 0 1.4rem;
+  width: 1.4rem;
+  height: 1.4rem;
+  place-items: center;
+  border-radius: 50%;
+  background: #f3b63f;
+  color: #4d2d00;
+  font-weight: 800;
 }
 
 .practice-mic-orb {
@@ -2963,25 +2863,6 @@ textarea:focus-visible {
     min-height: 0;
   }
 
-  .exam-workspace {
-    grid-template-columns: 1fr;
-  }
-
-  .exam-sidebar {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    border-right: 0;
-    border-bottom: 1px solid rgba(130, 174, 219, 0.45);
-  }
-
-  .exam-sync-state {
-    grid-column: 1 / -1;
-  }
-
-  .exam-sidebar-actions {
-    grid-column: 1 / -1;
-  }
-
   .practice-exam-body {
     padding: 1.15rem 1.15rem 1.5rem;
   }
@@ -3100,4 +2981,12 @@ textarea:focus-visible {
 
 .focus-shield-card span {
   color: #dce7ff;
+}
+
+.recording-evidence-notice {
+  padding: .875rem 1rem;
+  border: 1px solid #bfdbfe;
+  border-radius: .75rem;
+  color: #1e3a8a;
+  background: #eff6ff;
 }

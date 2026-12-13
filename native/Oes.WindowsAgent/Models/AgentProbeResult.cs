@@ -9,4 +9,10 @@ public sealed record AgentProbeResult(
     IReadOnlyList<string> RemoteControlProcesses,
     IReadOnlyList<string> DisallowedProcesses,
     DateTimeOffset ProbedAtUtc
-);
+)
+{
+    public IReadOnlyList<string> BackgroundRemoteProcesses { get; init; } = Array.Empty<string>();
+    public bool KeyboardLockdownRequested { get; init; }
+    public bool KeyboardLockdownActive { get; init; }
+    public string? KeyboardLockdownError { get; init; }
+}

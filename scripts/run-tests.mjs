@@ -7,11 +7,28 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const testDistDir = path.join(rootDir, 'node_modules', '.tmp', 'test-dist')
 const testElectronDistDir = path.join(rootDir, 'node_modules', '.tmp', 'test-dist-electron')
 const tscEntry = path.join(rootDir, 'node_modules', 'typescript', 'bin', 'tsc')
+const viteEntry = path.join(rootDir, 'node_modules', 'vite', 'bin', 'vite.js')
 
 rmSync(testDistDir, { recursive: true, force: true })
 rmSync(testElectronDistDir, { recursive: true, force: true })
 mkdirSync(testDistDir, { recursive: true })
 mkdirSync(testElectronDistDir, { recursive: true })
+
+// Tests exercise the real Electron main bundle. Always rebuild it so a clean checkout and
+// a workspace with stale dist-electron output validate the same source revision.
+const buildElectron = spawnSync(
+  process.execPath,
+  [viteEntry, 'build', '--config', 'vite.electron.config.ts'],
+  {
+    cwd: rootDir,
+    stdio: 'inherit',
+    shell: false,
+  },
+)
+
+if (buildElectron.status !== 0) {
+  process.exit(buildElectron.status ?? 1)
+}
 
 // Compile core TypeScript modules to CommonJS JS so Node unit tests execute real production code.
 const compile = spawnSync(
@@ -43,6 +60,8 @@ const compile = spawnSync(
     'src/utils/formatters.ts',
     'src/services/api.ts',
     'src/services/offline-draft.ts',
+    'src/services/recording-journal.ts',
+    'src/services/evidence-audio-recorder.ts',
     'src/services/turn-sync.ts',
     'src/types/api.types.ts',
     'src/types/auth.types.ts',

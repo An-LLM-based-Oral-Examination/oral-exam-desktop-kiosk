@@ -48,7 +48,7 @@ test('writing and multi-item oral runtime follow V4.1 constraints', () => {
   assert.match(screen, /const currentQuestionCompleted = !activeFollowUp/)
   assert.match(screen, /showWritingSubmitConfirm/)
   assert.match(writingPanel, /'Đã nộp bài viết'/)
-  assert.match(writingPanel, /disabled=\{finalizing \|\| submitted\}/)
+  assert.match(writingPanel, /disabled=\{finalizing \|\| submitted \|\| recovering \|\| recoveryFailed\}/)
   assert.match(screen, /answerInteractionCompleted \? \(/)
   assert.match(screen, /\(busy && !answerInteractionCompleted\)/)
   assert.match(app, /completedMainIdsRef\.current\.includes\(activeQuestion\.questionId\)/)
