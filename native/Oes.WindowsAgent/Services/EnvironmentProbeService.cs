@@ -106,11 +106,47 @@ public sealed class EnvironmentProbeService
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);
 
+    private delegate bool EnumWindowsCallback(IntPtr window, IntPtr parameter);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    private static HashSet<int> GetVisibleWindowProcessIds()
+    {
+        var result = new HashSet<int>();
+        if (!OperatingSystem.IsWindows()) return result;
+        // EnumWindows includes minimized windows; they must not be mistaken for background-only apps.
+        if (!EnumWindows((window, _) =>
+            {
+                if (IsWindowVisible(window))
+                {
+                    GetWindowThreadProcessId(window, out var processId);
+                    result.Add((int)processId);
+                }
+                return true;
+            }, IntPtr.Zero))
+        {
+            throw new InvalidOperationException("Cannot inspect application windows.",
+                new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+        }
+        return result;
+    }
+
     public AgentProbeResult Probe()
     {
         var vmIndicators = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var remoteProcesses = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var disallowedProcesses = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var backgroundRemoteProcesses = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visibleWindowProcesses = GetVisibleWindowProcessIds();
 
         foreach (var process in Process.GetProcesses())
         {
@@ -129,12 +165,16 @@ public sealed class EnvironmentProbeService
 
                 if (RemoteControlProcessNames.Contains(name))
                 {
-                    remoteProcesses.Add(name);
+                    if (ProcessPresencePolicy.IsBackgroundRemoteTool(name, visibleWindowProcesses.Contains(process.Id)))
+                        backgroundRemoteProcesses.Add(name);
+                    else
+                        remoteProcesses.Add(name);
                 }
 
                 if (DisallowedProcessNames.Contains(name))
                 {
-                    disallowedProcesses.Add(name);
+                    if (!ProcessPresencePolicy.IsBackgroundBrowser(name, visibleWindowProcesses.Contains(process.Id)))
+                        disallowedProcesses.Add(name);
                 }
             }
             catch
@@ -168,7 +208,7 @@ public sealed class EnvironmentProbeService
             RemoteControlProcesses: remoteProcesses.ToArray(),
             DisallowedProcesses: disallowedProcesses.ToArray(),
             ProbedAtUtc: DateTimeOffset.UtcNow
-        );
+        ) { BackgroundRemoteProcesses = backgroundRemoteProcesses.ToArray() };
     }
 
     [SupportedOSPlatform("windows")]

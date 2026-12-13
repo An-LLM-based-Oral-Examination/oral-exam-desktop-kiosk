@@ -370,11 +370,14 @@ export interface KioskHeartbeatResponse {
   activeSlotRemainingSeconds?: number | null
   slotStates?: KioskSlotState[]
   allowMultipleDisplays?: boolean
+  enableFocusMonitoring?: boolean
 }
 
 export interface KioskEnvironmentPolicy {
   shiftId: string
   allowMultipleDisplays: boolean
+  enableKeyboardLockdown: boolean
+  enableFocusMonitoring: boolean
 }
 
 export interface CompleteTicketSectionRequest {
@@ -504,7 +507,10 @@ export interface SubmitQuestionAnswerResponse {
   canRequestFollowUp: boolean
 }
 
+export type FollowUpOutcome = 'PROCESSING' | 'GENERATED' | 'NOT_REQUIRED' | 'SYSTEM_ERROR' | 'TIME_EXPIRED'
+
 export interface OfficialExamNextFollowUpResponse {
+  outcome?: FollowUpOutcome | null
   hasMoreFollowUp: boolean
   isProcessing: boolean
   followUpIndex: number

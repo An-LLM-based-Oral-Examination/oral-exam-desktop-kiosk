@@ -4,6 +4,7 @@ import type { AntiCheatSeverity } from '../types/anti-cheat.types'
 interface UseAntiCheatMonitorOptions {
   active: boolean
   reportSecurityEvents?: boolean
+  enforceEnvironment?: boolean
   altTabTestMode: boolean
   platform?: string
   onWindowBlur: (eventType: string) => Promise<void>
@@ -14,6 +15,8 @@ interface UseAntiCheatMonitorOptions {
   onSecuritySnapshot?: (snapshot: KioskSecuritySnapshot | null) => void
   agentPollIntervalMs?: number
   allowMultipleDisplays?: boolean
+  enableKeyboardLockdown?: boolean
+  enableFocusMonitoring?: boolean
 }
 
 const SECURITY_EVENT_DEBOUNCE_MS = 800
@@ -21,6 +24,7 @@ const SECURITY_EVENT_DEBOUNCE_MS = 800
 export function useAntiCheatMonitor({
   active,
   reportSecurityEvents = true,
+  enforceEnvironment = true,
   altTabTestMode,
   platform = 'renderer',
   onWindowBlur,
@@ -31,6 +35,8 @@ export function useAntiCheatMonitor({
   onSecuritySnapshot,
   agentPollIntervalMs = 10_000,
   allowMultipleDisplays = false,
+  enableKeyboardLockdown = true,
+  enableFocusMonitoring = true,
 }: UseAntiCheatMonitorOptions): void {
   const callbacksRef = useRef({ onWindowBlur, onSecurityEvent, onAgentDisconnect, onCriticalEnvironmentViolation, onFocusRestored, onSecuritySnapshot })
   callbacksRef.current = { onWindowBlur, onSecurityEvent, onAgentDisconnect, onCriticalEnvironmentViolation, onFocusRestored, onSecuritySnapshot }
@@ -44,6 +50,9 @@ export function useAntiCheatMonitor({
       return
     }
 
+    // Re-evaluate persistent failures on phase/policy changes. A lobby report
+    // must not consume the first protective action after entering the exam.
+    reportedSignaturesRef.current.clear()
     let cancelled = false
     let scanning = false
 
@@ -64,13 +73,13 @@ export function useAntiCheatMonitor({
     }
 
     const onVisibilityChange = () => {
-      if (!cancelled && !altTabTestMode && document.visibilityState !== 'visible') {
+      if (!cancelled && enableFocusMonitoring && !altTabTestMode && document.visibilityState !== 'visible') {
         void callbacksRef.current.onWindowBlur('WINDOW_BLUR')
       }
     }
 
     const onBlur = () => {
-      if (!cancelled && !altTabTestMode) {
+      if (!cancelled && enableFocusMonitoring && !altTabTestMode) {
         void callbacksRef.current.onWindowBlur('WINDOW_BLUR')
       }
     }
@@ -92,7 +101,7 @@ export function useAntiCheatMonitor({
         (event.ctrlKey && ['tab', 'r', 'l', 'w', 'q'].includes(key)) ||
         ['f5', 'f11', 'escape'].includes(key)
 
-      if (blockedTaskOrNav) {
+      if (enableKeyboardLockdown && blockedTaskOrNav) {
         event.preventDefault()
         if (!event.repeat) {
           emitDebouncedSecurityEvent(
@@ -171,6 +180,8 @@ export function useAntiCheatMonitor({
 
     const unsubscribeMain = window.kioskApi?.onSecurityEvent((securityEvent) => {
       if (cancelled) return
+      if (allowMultipleDisplays && securityEvent.eventType === 'MULTI_MONITOR') return
+      if (!enableFocusMonitoring && ['WINDOW_BLUR', 'FULLSCREEN_EXIT'].includes(securityEvent.eventType)) return
       if (altTabTestMode && securityEvent.eventType === 'TAB_SWITCH') return
       const severity: AntiCheatSeverity =
         securityEvent.eventType === 'DISALLOWED_PROCESS' ? 'MEDIUM' : 'HIGH'
@@ -210,7 +221,7 @@ export function useAntiCheatMonitor({
           if (platform === 'win32') {
             const message = 'Mất kết nối tác nhân giám sát Windows (Oes.WindowsAgent) trong giờ thi.'
             if (reportOnce('WINDOWS_AGENT_DISCONNECTED', 'DEVICE_DISCONNECTION', message, 'CRITICAL')) {
-              callbacksRef.current.onAgentDisconnect?.(message)
+              if (enforceEnvironment) callbacksRef.current.onAgentDisconnect?.(message)
             }
           }
           reportedSignaturesRef.current = activeSignatures
@@ -231,32 +242,50 @@ export function useAntiCheatMonitor({
           if (platform === 'win32') {
             const message = 'Mất kết nối tác nhân giám sát Windows (Oes.WindowsAgent) trong giờ thi.'
             if (reportOnce('WINDOWS_AGENT_DISCONNECTED', 'DEVICE_DISCONNECTION', message, 'CRITICAL')) {
-              callbacksRef.current.onAgentDisconnect?.(message)
+              if (enforceEnvironment) callbacksRef.current.onAgentDisconnect?.(message)
             }
           }
           reportedSignaturesRef.current = activeSignatures
           return
         }
 
+        if (platform === 'win32' && !altTabTestMode && enableKeyboardLockdown &&
+          agent.keyboardLockdownActive !== true) {
+          const message = 'Chưa xác nhận được khóa bàn phím an toàn. Hãy báo Giám thị để kiểm tra thiết bị.'
+          if (reportOnce('KEYBOARD_LOCKDOWN_UNAVAILABLE', 'DEVICE_DISCONNECTION', message, 'CRITICAL')) {
+            if (enforceEnvironment) callbacksRef.current.onAgentDisconnect?.(message)
+          }
+        }
+
         if (agent.vmDetected && agent.vmIndicators.length > 0) {
           const list = agent.vmIndicators.join(', ')
           const message = `Phát hiện tiến trình máy ảo: ${list}`
           if (reportOnce(`VM:${list}`, 'VM_DETECTED', message, 'CRITICAL')) {
-            callbacksRef.current.onCriticalEnvironmentViolation?.(message)
+            if (enforceEnvironment) callbacksRef.current.onCriticalEnvironmentViolation?.(message)
           }
         }
 
         if (agent.remoteControlDetected && agent.remoteControlProcesses.length > 0) {
           const list = agent.remoteControlProcesses.join(', ')
-          const message = `Phát hiện phần mềm điều khiển từ xa: ${list}`
+          const message = `Phát hiện công cụ điều khiển từ xa đang mở hoặc tín hiệu phiên remote: ${list}`
           if (reportOnce(
             `REMOTE:${list}`,
             'REMOTE_CONTROL',
             message,
             'CRITICAL',
           )) {
-            callbacksRef.current.onCriticalEnvironmentViolation?.(message)
+            if (enforceEnvironment) callbacksRef.current.onCriticalEnvironmentViolation?.(message)
           }
+        }
+
+        if (agent.backgroundRemoteProcesses?.length) {
+          const list = agent.backgroundRemoteProcesses.join(', ')
+          reportOnce(
+            `REMOTE_BACKGROUND:${list}`,
+            'REMOTE_TOOL_BACKGROUND',
+            `Công cụ điều khiển từ xa chạy nền: ${list}. Chưa xác nhận có phiên điều khiển; cần Giám thị kiểm tra.`,
+            'LOW',
+          )
         }
 
         if (agent.disallowedProcesses.length > 0) {
@@ -293,5 +322,5 @@ export function useAntiCheatMonitor({
       unsubscribeMain?.()
       window.clearInterval(pollTimer)
     }
-  }, [active, agentPollIntervalMs, allowMultipleDisplays, altTabTestMode, platform, reportSecurityEvents])
+  }, [active, agentPollIntervalMs, allowMultipleDisplays, altTabTestMode, enableKeyboardLockdown, enableFocusMonitoring, platform, reportSecurityEvents, enforceEnvironment])
 }

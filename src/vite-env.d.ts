@@ -20,8 +20,12 @@ declare global {
     vmIndicators: string[]
     remoteControlDetected: boolean
     remoteControlProcesses: string[]
+    backgroundRemoteProcesses?: string[]
     disallowedProcesses: string[]
     probedAtUtc: string
+    keyboardLockdownRequested?: boolean
+    keyboardLockdownActive?: boolean
+    keyboardLockdownError?: string | null
   }
 
   interface KioskSecuritySnapshot {
@@ -84,12 +88,12 @@ declare global {
 
   interface KioskApi {
     getRuntimeInfo: () => Promise<KioskRuntimeInfo | null>
-    getSecuritySnapshot: () => Promise<KioskSecuritySnapshot | null>
+    getSecuritySnapshot: (fresh?: boolean) => Promise<KioskSecuritySnapshot | null>
     checkApiHealth?: () => Promise<KioskApiHealthResponse>
     onSecurityEvent: (listener: (event: KioskSecurityEvent) => void) => () => void
     requestExit: () => Promise<boolean>
     authorizeExitAfterSubmit: () => Promise<boolean>
-    enterAuthenticatedMode?: () => Promise<boolean>
+    enterAuthenticatedMode?: (policy?: { enableKeyboardLockdown?: boolean; enableFocusMonitoring?: boolean }) => Promise<boolean>
     enterSignInMode?: () => Promise<boolean>
     uploadAudioToR2: (request: KioskR2UploadRequest) => Promise<KioskR2UploadResponse>
     downloadMediaFromR2: (downloadUrl: string) => Promise<KioskR2DownloadResponse>

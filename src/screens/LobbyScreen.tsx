@@ -6,6 +6,7 @@ interface LobbyScreenProps {
   offlineDraftAvailable: boolean
   hasCompleteDraft: boolean
   refreshingTicket?: boolean
+  busy?: boolean
   mediaCacheState?: 'idle' | 'caching' | 'ready' | 'error'
   onStart: () => Promise<void>
   onResumeSubmit: () => Promise<void>
@@ -38,6 +39,7 @@ export function LobbyScreen({
   offlineDraftAvailable,
   hasCompleteDraft,
   refreshingTicket = false,
+  busy = false,
   mediaCacheState = 'ready',
   onStart,
   onResumeSubmit,
@@ -54,6 +56,7 @@ export function LobbyScreen({
     normalizedShiftStatus !== 'in_progress' ||
     ticket.isExamPublished === false
   const roomLabel = formatRoomLab(ticket.roomLab)
+  const canReturnToSignIn = !ticket.examStartedAt && !offlineDraftAvailable && !hasCompleteDraft
 
   return (
     <section aria-labelledby="lobby-heading">
@@ -106,8 +109,8 @@ export function LobbyScreen({
         )}
 
         <div className="action-bar">
-          {(isShiftTerminated || mediaCacheState === 'error') && onReturnToSignIn ? (
-            <button className="btn btn-secondary" type="button" onClick={onReturnToSignIn}>
+          {canReturnToSignIn && onReturnToSignIn ? (
+            <button className="btn btn-secondary" type="button" onClick={onReturnToSignIn} disabled={busy}>
               Quay về đăng nhập
             </button>
           ) : null}
@@ -120,7 +123,7 @@ export function LobbyScreen({
             <button
               className="btn btn-secondary"
               type="button"
-              disabled={refreshingTicket}
+              disabled={busy || refreshingTicket}
               onClick={onRefreshTicket}
             >
               {refreshingTicket ? 'Đang kiểm tra đề…' : 'Làm mới trạng thái đề'}
@@ -129,7 +132,7 @@ export function LobbyScreen({
           <button
             className="btn btn-primary"
             type="button"
-            disabled={isWaitingForProctorAttendance || isWaitingForExamPublish || mediaCacheState === 'caching' || mediaCacheState === 'error'}
+            disabled={busy || isWaitingForProctorAttendance || isWaitingForExamPublish || mediaCacheState === 'caching' || mediaCacheState === 'error'}
             onClick={hasCompleteDraft ? onResumeSubmit : onStart}
           >
             {isShiftTerminated

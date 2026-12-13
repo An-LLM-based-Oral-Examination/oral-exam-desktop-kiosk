@@ -30,6 +30,7 @@ type SecuritySnapshot = {
     vmIndicators: string[]
     remoteControlDetected: boolean
     remoteControlProcesses: string[]
+    backgroundRemoteProcesses?: string[]
     disallowedProcesses: string[]
     probedAtUtc: string
   } | null
@@ -95,8 +96,8 @@ contextBridge.exposeInMainWorld('kioskApi', {
       windowsAgentAvailable: info.windowsAgentAvailable ?? false,
     }
   },
-  getSecuritySnapshot: (): Promise<SecuritySnapshot | null> =>
-    ipcRenderer.invoke('security-snapshot') as Promise<SecuritySnapshot | null>,
+  getSecuritySnapshot: (fresh = false): Promise<SecuritySnapshot | null> =>
+    ipcRenderer.invoke('security-snapshot', { fresh }) as Promise<SecuritySnapshot | null>,
   checkApiHealth: (): Promise<ApiHealthResponse> =>
     ipcRenderer.invoke('check-api-health') as Promise<ApiHealthResponse>,
   onSecurityEvent: (listener: (event: SecurityEventPayload) => void): (() => void) => {
@@ -110,7 +111,8 @@ contextBridge.exposeInMainWorld('kioskApi', {
   },
   requestExit: (): Promise<boolean> => ipcRenderer.invoke('request-exit'),
   authorizeExitAfterSubmit: (): Promise<boolean> => ipcRenderer.invoke('authorize-exit-after-submit'),
-  enterAuthenticatedMode: (): Promise<boolean> => ipcRenderer.invoke('enter-authenticated-mode'),
+  enterAuthenticatedMode: (policy?: { enableKeyboardLockdown?: boolean; enableFocusMonitoring?: boolean }): Promise<boolean> =>
+    ipcRenderer.invoke('enter-authenticated-mode', policy),
   enterSignInMode: (): Promise<boolean> => ipcRenderer.invoke('enter-sign-in-mode'),
   uploadAudioToR2: (request: R2UploadRequest): Promise<R2UploadResponse> =>
     ipcRenderer.invoke('upload-audio-to-r2', request) as Promise<R2UploadResponse>,

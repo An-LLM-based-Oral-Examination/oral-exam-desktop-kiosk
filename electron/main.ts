@@ -22,6 +22,7 @@ import {
 import {
   getLatestWindowsAgentSnapshot,
   isWindowsAgentAvailable,
+  probeWindowsAgentFresh,
   startWindowsAgentWatch,
   stopWindowsAgentWatch,
   setWindowsAgentKeyboardLockdown,
@@ -34,6 +35,8 @@ const ALLOWED_UPLOAD_HEADER_NAMES = new Set(['content-type', 'if-none-match'])
 let mainWindow: BrowserWindow | null = null
 let authenticatedWindowMode = false
 let exitAuthorized = false
+let keyboardLockdownEnabled = true
+let focusMonitoringEnabled = true
 let stopDisplayWatcher: (() => void) | null = null
 let localLogger: LocalLogger | null = null
 const PACKAGED_CSP = [
@@ -143,10 +146,12 @@ function configureIpc(): void {
     }
   })
 
-  ipcMain.handle('security-snapshot', async (event) => {
+  ipcMain.handle('security-snapshot', async (event, options?: { fresh?: boolean }) => {
     if (!isTrustedSender(event.sender)) return null
 
-    const windowsAgent = await getLatestWindowsAgentSnapshot(electronDirectory, 5_000)
+    const windowsAgent = options?.fresh
+      ? await probeWindowsAgentFresh(electronDirectory, 5_000)
+      : await getLatestWindowsAgentSnapshot(electronDirectory, 5_000)
     const displayCount = Math.max(getDisplayCount(), windowsAgent?.displayCount ?? 1)
     return {
       deviceId: getOrCreatePersistentDeviceId(windowsAgent?.deviceFingerprint, {
@@ -161,7 +166,7 @@ function configureIpc(): void {
   ipcMain.handle('request-exit', (event) => {
     if (
       !isTrustedSender(event.sender) ||
-      (authenticatedWindowMode && isWindowLockdownEnabled() && !exitAuthorized)
+      (authenticatedWindowMode && isProductionLockdownEnabled() && !exitAuthorized)
     ) return false
     app.quit()
     return true
@@ -173,18 +178,23 @@ function configureIpc(): void {
     return true
   })
 
-  ipcMain.handle('enter-authenticated-mode', (event) => {
+  ipcMain.handle('enter-authenticated-mode', (event, policy?: { enableKeyboardLockdown?: boolean; enableFocusMonitoring?: boolean }) => {
     if (!isTrustedSender(event.sender) || !mainWindow || mainWindow.isDestroyed()) return false
     authenticatedWindowMode = true
+    keyboardLockdownEnabled = policy?.enableKeyboardLockdown !== false
+    focusMonitoringEnabled = policy?.enableFocusMonitoring !== false
     if (isProductionLockdownEnabled()) {
-      setWindowsAgentKeyboardLockdown(electronDirectory, true)
+      setWindowsAgentKeyboardLockdown(electronDirectory, keyboardLockdownEnabled)
     }
-    mainWindow.setFullScreen(true)
     if (isProductionLockdownEnabled()) {
-      mainWindow.setKiosk(true)
-      mainWindow.setAlwaysOnTop(true, 'screen-saver')
+      mainWindow.setKiosk(focusMonitoringEnabled)
+      mainWindow.setAlwaysOnTop(focusMonitoringEnabled, 'screen-saver')
       mainWindow.setContentProtection(true)
     }
+    // DEMO uses a maximized normal window so kiosk/fullscreen transitions cannot trap focus.
+    // Apply layout after setKiosk, which also changes native fullscreen state on Windows.
+    mainWindow.setFullScreen(focusMonitoringEnabled)
+    if (!focusMonitoringEnabled) mainWindow.maximize()
     mainWindow.focus()
     return true
   })
@@ -192,6 +202,8 @@ function configureIpc(): void {
   ipcMain.handle('enter-sign-in-mode', (event) => {
     if (!isTrustedSender(event.sender) || !mainWindow || mainWindow.isDestroyed()) return false
     authenticatedWindowMode = false
+    keyboardLockdownEnabled = true
+    focusMonitoringEnabled = true
     if (app.isPackaged) {
       setWindowsAgentKeyboardLockdown(electronDirectory, false)
     }
@@ -436,6 +448,7 @@ async function createMainWindow(): Promise<void> {
   const kioskMode = isWindowLockdownEnabled()
   exitAuthorized = false
   authenticatedWindowMode = false
+  keyboardLockdownEnabled = true
   const preloadPath = path.join(electronDirectory, 'preload.cjs')
 
   mainWindow = new BrowserWindow({
@@ -493,7 +506,8 @@ async function createMainWindow(): Promise<void> {
     electronDirectory,
     sendSecurityEventToRenderer,
     process.platform,
-    () => authenticatedWindowMode,
+    () => authenticatedWindowMode && focusMonitoringEnabled,
+    () => keyboardLockdownEnabled,
   )
   stopDisplayWatcher?.()
   stopDisplayWatcher = watchDisplayChanges(sendSecurityEventToRenderer)
@@ -504,14 +518,14 @@ async function createMainWindow(): Promise<void> {
   mainWindow.on('close', (event) => {
     if (!authenticatedWindowMode || !isProductionLockdownEnabled() || exitAuthorized) return
     event.preventDefault()
-    if (mainWindow) enforceKioskWindow(mainWindow)
+    if (mainWindow && focusMonitoringEnabled) enforceKioskWindow(mainWindow)
   })
   mainWindow.on('minimize', () => {
-    if (authenticatedWindowMode && isProductionLockdownEnabled() && mainWindow) enforceKioskWindow(mainWindow)
+    if (authenticatedWindowMode && focusMonitoringEnabled && isProductionLockdownEnabled() && mainWindow) enforceKioskWindow(mainWindow)
   })
   mainWindow.on('blur', () => {
-    if (authenticatedWindowMode && isProductionLockdownEnabled() && mainWindow) {
-      setTimeout(() => authenticatedWindowMode && mainWindow && enforceKioskWindow(mainWindow), 0)
+    if (authenticatedWindowMode && focusMonitoringEnabled && isProductionLockdownEnabled() && mainWindow) {
+      setTimeout(() => authenticatedWindowMode && focusMonitoringEnabled && mainWindow && enforceKioskWindow(mainWindow), 0)
     }
   })
   mainWindow.on('closed', () => {
@@ -618,7 +632,7 @@ if (!hasSingleInstanceLock) {
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore()
-      if (authenticatedWindowMode) enforceKioskWindow(mainWindow)
+      if (authenticatedWindowMode && focusMonitoringEnabled) enforceKioskWindow(mainWindow)
       else mainWindow.focus()
     }
   })

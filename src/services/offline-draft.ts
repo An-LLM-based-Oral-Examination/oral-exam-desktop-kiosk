@@ -252,9 +252,13 @@ export async function loadWritingDraft(
     const key = await getEncryptionKey(database)
     const bytes = await decryptBytes(key, record.iv, record.ciphertext)
     const draft = JSON.parse(new TextDecoder().decode(bytes)) as LocalWritingDraft
-    return draft.ticketId === ticketId && draft.questionId === questionId ? draft : null
-  } catch {
-    return null
+    if (draft.ticketId !== ticketId || draft.questionId !== questionId ||
+      (draft.questionItemId ?? null) !== questionItemId ||
+      typeof draft.writtenAnswerText !== 'string' || !Number.isSafeInteger(draft.draftVersion) ||
+      draft.draftVersion < 0) {
+      throw new Error('Bản nháp không khớp câu trả lời đang khôi phục.')
+    }
+    return draft
   } finally {
     database.close()
   }

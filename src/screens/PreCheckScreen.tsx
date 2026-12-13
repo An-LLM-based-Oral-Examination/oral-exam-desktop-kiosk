@@ -12,7 +12,6 @@ interface PreCheckScreenProps {
   recordingFormatSupported: boolean
   audioDevices?: Array<{ deviceId: string; label: string }>
   selectedAudioDeviceId?: string
-  micTestSeconds: number
   micLevel: number
   displayCount: number
   allowMultipleDisplays?: boolean
@@ -21,6 +20,7 @@ interface PreCheckScreenProps {
   platform: string
   securitySnapshot: KioskSecuritySnapshot | null
   scanningEnvironment: boolean
+  onRefreshEnvironment: () => Promise<void>
   testingMic?: boolean
   busy: boolean
   onTest: () => Promise<void>
@@ -30,19 +30,16 @@ interface PreCheckScreenProps {
   checkInPhotoPolicy?: CheckInPhotoPolicy
   directCheckInVerificationStatus?: DirectCheckInVerificationStatus
   onUploadCheckInPhoto?: (photo: Blob) => Promise<TicketCheckInPhotoResponse>
-  onGetCheckInPhotoUrl?: () => Promise<string>
   onCameraUnavailable?: (details: string) => Promise<void>
   onReturnToSignIn?: () => void
 }
 
-const MIC_TEST_DURATION_SECONDS = 3
 const MIC_LEVEL_BAR_COUNT = 16
 export function PreCheckScreen({
   microphoneReady,
   recordingFormatSupported,
   audioDevices = [],
   selectedAudioDeviceId = '',
-  micTestSeconds,
   micLevel,
   displayCount,
   allowMultipleDisplays = false,
@@ -51,6 +48,7 @@ export function PreCheckScreen({
   platform,
   securitySnapshot,
   scanningEnvironment,
+  onRefreshEnvironment,
   testingMic = false,
   busy,
   onTest,
@@ -60,7 +58,6 @@ export function PreCheckScreen({
   checkInPhotoPolicy = 'DISABLED',
   directCheckInVerificationStatus = 'NONE',
   onUploadCheckInPhoto,
-  onGetCheckInPhotoUrl,
   onCameraUnavailable,
   onReturnToSignIn,
 }: PreCheckScreenProps) {
@@ -71,6 +68,7 @@ export function PreCheckScreen({
   const [cameraBusy, setCameraBusy] = useState(false)
   const [cameraError, setCameraError] = useState('')
   const [photoUploadError, setPhotoUploadError] = useState('')
+  const [directVerificationError, setDirectVerificationError] = useState('')
   const [capturedPhoto, setCapturedPhoto] = useState<Blob | null>(null)
   const [previewUrl, setPreviewUrl] = useState('')
   const [showPhotoConfirm, setShowPhotoConfirm] = useState(false)
@@ -94,17 +92,8 @@ export function PreCheckScreen({
   }, [])
 
   useEffect(() => {
-    if (!hasCheckInPhoto || !onGetCheckInPhotoUrl) return
-    let cancelled = false
-    void onGetCheckInPhotoUrl()
-      .then((url) => {
-        if (!cancelled) setPreviewUrl(url)
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [hasCheckInPhoto])
+    setPhotoAccepted(Boolean(hasCheckInPhoto) || !cameraCheckEnabled)
+  }, [cameraCheckEnabled, hasCheckInPhoto])
 
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((track) => track.stop())
@@ -115,6 +104,7 @@ export function PreCheckScreen({
     setCameraBusy(true)
     setCameraError('')
     setPhotoUploadError('')
+    setDirectVerificationError('')
     setPhotoAccepted(false)
     setShowPhotoConfirm(false)
     clearLocalPreview()
@@ -183,6 +173,7 @@ export function PreCheckScreen({
   async function requestDirectVerification(): Promise<void> {
     if (checkInPhotoPolicy !== 'REQUIRED_WITH_PROCTOR_FALLBACK' || cameraBusy || !cameraError) return
     setCameraBusy(true)
+    setDirectVerificationError('')
     try {
       if (!onCameraUnavailable) throw new Error('Không thể ghi nhận trạng thái camera.')
       await onCameraUnavailable(cameraError)
@@ -191,12 +182,13 @@ export function PreCheckScreen({
       setPhotoAccepted(false)
       setPhotoUploadError('')
       setCameraError('')
+    } catch (error) {
+      setDirectVerificationError(describeCheckInPhotoFailure(error))
     } finally {
       setCameraBusy(false)
     }
   }
   const clampedDb = Math.max(0, Math.min(100, micLevel))
-  const timerPercent = Math.max(0, Math.min(100, Math.round((micTestSeconds / MIC_TEST_DURATION_SECONDS) * 100)))
   const selectedMicrophoneName =
     audioDevices.find((device) => device.deviceId === selectedAudioDeviceId)?.label ??
     'Chưa phát hiện microphone'
@@ -223,6 +215,13 @@ export function PreCheckScreen({
   }
   if (agent && agent.disallowedProcesses.length > 0) {
     envIssues.push(`Đang mở ứng dụng không được phép: ${agent.disallowedProcesses.join(', ')}.`)
+  }
+  if (agent?.keyboardLockdownRequested && !agent.keyboardLockdownActive) {
+    envIssues.push(
+      agent.keyboardLockdownError
+        ? `Không thể bật khóa bàn phím an toàn: ${agent.keyboardLockdownError}.`
+        : 'Không thể bật khóa bàn phím an toàn. Hãy báo Giám thị.',
+    )
   }
 
   const enforceStrictEnv = isKioskMode && !altTabTestMode
@@ -271,6 +270,12 @@ export function PreCheckScreen({
           <p className="camera-error" role="alert">
             Chưa thể lưu ảnh. Hãy thử lại hoặc chụp lại.
             <span className="camera-error-detail">{photoUploadError}</span>
+          </p>
+        ) : null}
+        {directVerificationError ? (
+          <p className="camera-error" role="alert">
+            Chưa thể gửi yêu cầu đối chiếu trực tiếp. Hãy thử lại hoặc báo Giám thị.
+            <span className="camera-error-detail">{directVerificationError}</span>
           </p>
         ) : null}
         {directVerificationPending ? <p className="camera-fallback" role="status">Đang chờ Giám thị xác nhận đối chiếu trực tiếp…</p> : null}
@@ -379,7 +384,7 @@ export function PreCheckScreen({
               {microphoneReady
                 ? `${selectedMicrophoneName} · Đã thu được giọng`
                 : testingMic
-                  ? `${micTestSeconds}/${MIC_TEST_DURATION_SECONDS} giây`
+                  ? 'Hãy nói vào microphone khoảng 2 giây để hệ thống kiểm tra âm thanh.'
                   : 'Bấm kiểm tra để bắt đầu.'}
             </p>
           </div>
@@ -404,12 +409,6 @@ export function PreCheckScreen({
           </div>
         ) : null}
 
-        {testingMic ? (
-          <div className="mic-test-progress" aria-hidden="true">
-            <span style={{ width: `${timerPercent}%` }} />
-          </div>
-        ) : null}
-
       </div>
 
       {!recordingFormatSupported ? (
@@ -425,6 +424,17 @@ export function PreCheckScreen({
               ? 'Quay về đăng nhập và tắt các ứng dụng chạy nền.'
               : 'Môi trường thử nghiệm có cảnh báo.'}
           </strong>
+          <ul>
+            {envIssues.map((issue) => <li key={issue}>{issue}</li>)}
+          </ul>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            disabled={busy || scanningEnvironment}
+            onClick={() => void onRefreshEnvironment()}
+          >
+            {scanningEnvironment ? 'Đang quét lại…' : 'Tôi đã đóng ứng dụng — kiểm tra lại'}
+          </button>
         </div>
       ) : null}
 
