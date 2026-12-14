@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
+using Oes.WindowsAgent.Models;
 using Oes.WindowsAgent.Services;
 
 var serializerOptions = new JsonSerializerOptions
@@ -14,11 +15,30 @@ var isWatchMode = args.Any(arg => string.Equals(arg, "--watch", StringComparison
 var keyboardLockdownRequested = args.Any(arg => string.Equals(arg, "--keyboard-lockdown", StringComparison.OrdinalIgnoreCase));
 
 using var keyboardLockdown = keyboardLockdownRequested ? new KeyboardLockdownService() : null;
-keyboardLockdown?.Start();
+string? keyboardLockdownError = null;
+if (keyboardLockdown is not null)
+{
+    try
+    {
+        keyboardLockdown.Start();
+    }
+    catch (Exception ex)
+    {
+        // Keep environment monitoring alive. The Electron client receives this state and fails closed.
+        keyboardLockdownError = ex.GetBaseException().Message;
+    }
+}
+
+AgentProbeResult AddKeyboardLockdownState(AgentProbeResult snapshot) => snapshot with
+{
+    KeyboardLockdownRequested = keyboardLockdownRequested,
+    KeyboardLockdownActive = keyboardLockdown?.IsActive == true,
+    KeyboardLockdownError = keyboardLockdownError
+};
 
 if (!isWatchMode)
 {
-    var snapshot = probeService.Probe();
+    var snapshot = AddKeyboardLockdownState(probeService.Probe());
     Console.WriteLine(JsonSerializer.Serialize(snapshot, serializerOptions));
     return 0;
 }
@@ -103,7 +123,7 @@ try
 {
     while (!cts.IsCancellationRequested && !IsParentProcessExited(parentProcessGuard, parentPid))
     {
-        var snapshot = probeService.Probe();
+        var snapshot = AddKeyboardLockdownState(probeService.Probe());
         if (cts.IsCancellationRequested || IsParentProcessExited(parentProcessGuard, parentPid))
         {
             break;

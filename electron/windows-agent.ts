@@ -11,8 +11,12 @@ export interface WindowsAgentProbe {
   vmIndicators: string[]
   remoteControlDetected: boolean
   remoteControlProcesses: string[]
+  backgroundRemoteProcesses?: string[]
   disallowedProcesses: string[]
   probedAtUtc: string
+  keyboardLockdownRequested?: boolean
+  keyboardLockdownActive?: boolean
+  keyboardLockdownError?: string | null
 }
 
 const DEFAULT_WATCH_INTERVAL_MS = 15_000
@@ -281,4 +285,63 @@ export function probeWindowsAgent(
   timeoutMs = DEFAULT_STARTUP_TIMEOUT_MS,
 ): Promise<WindowsAgentProbe | null> {
   return getLatestWindowsAgentSnapshot(electronDirectory, timeoutMs)
+}
+
+export function probeWindowsAgentFresh(
+  electronDirectory: string,
+  timeoutMs = DEFAULT_STARTUP_TIMEOUT_MS,
+): Promise<WindowsAgentProbe | null> {
+  const executablePath = resolveWindowsAgentExecutable(electronDirectory)
+  if (!executablePath) return Promise.resolve(null)
+
+  return new Promise((resolve) => {
+    let settled = false
+    let output = ''
+    let child: ChildProcessByStdio<null, Readable, Readable>
+
+    const finish = (snapshot: WindowsAgentProbe | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        child?.kill()
+      } catch {
+        // The one-shot process may have already exited after writing its snapshot.
+      }
+      // The one-shot probe never owns the hook. Only the live watch process can
+      // confirm lockdown; a missing/restarting watch must not become a pass.
+      resolve(snapshot ? {
+        ...snapshot,
+        keyboardLockdownRequested,
+        keyboardLockdownActive: keyboardLockdownRequested && watchChild !== null &&
+          latestWatchSnapshot?.keyboardLockdownRequested === true &&
+          latestWatchSnapshot.keyboardLockdownActive === true,
+        keyboardLockdownError: latestWatchSnapshot?.keyboardLockdownError ?? null,
+      } : null)
+    }
+
+    const timer = setTimeout(() => finish(null), timeoutMs)
+    try {
+      child = spawn(executablePath, [], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    } catch {
+      finish(null)
+      return
+    }
+
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      output += chunk
+      const newlineIdx = output.indexOf('\n')
+      if (newlineIdx < 0) return
+      finish(parseWindowsAgentProbeLine(output.slice(0, newlineIdx)))
+    })
+    child.stderr.on('data', () => {
+      // Drain stderr to prevent pipe backpressure.
+    })
+    child.on('error', () => finish(null))
+    child.on('exit', () => finish(parseWindowsAgentProbeLine(output)))
+  })
 }

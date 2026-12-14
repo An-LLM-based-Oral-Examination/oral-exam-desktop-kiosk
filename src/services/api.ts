@@ -3,6 +3,7 @@ import type {
   ExamAntiCheatLogResponse,
 } from '../types/anti-cheat.types'
 import type { ProblemDetails } from '../types/api.types'
+import { parseFollowUpOutcome } from '../utils/follow-up-status'
 import type {
   ChangePasswordResponse,
   LoginResponse,
@@ -534,6 +535,8 @@ export class ApiClient {
     return {
       shiftId: requiredString(record, 'shiftId', 'Chính sách môi trường thi thiếu shiftId.'),
       allowMultipleDisplays: record.allowMultipleDisplays === true,
+      enableKeyboardLockdown: record.enableKeyboardLockdown !== false,
+      enableFocusMonitoring: record.enableFocusMonitoring !== false,
     }
   }
 
@@ -779,8 +782,9 @@ export class ApiClient {
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/submissions/${encodeURIComponent(submissionId)}/next-followup`,
       { method: 'POST', signal },
     )
-    const record = unwrapRecord(payload, 'Phản hồi câu hỏi phụ không hợp lệ.')
-    return {
+      const record = unwrapRecord(payload, 'Phản hồi câu hỏi phụ không hợp lệ.')
+      return {
+        outcome: parseFollowUpOutcome(record.outcome),
       hasMoreFollowUp: record.hasMoreFollowUp === true,
       isProcessing: record.isProcessing === true,
       followUpIndex: typeof record.followUpIndex === 'number' ? record.followUpIndex : 0,
@@ -1449,6 +1453,7 @@ function normalizeHeartbeatResponse(payload: unknown): KioskHeartbeatResponse {
     activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
     slotStates: normalizeSlotStates(record.slotStates),
     allowMultipleDisplays: record.allowMultipleDisplays === true,
+    enableFocusMonitoring: record.enableFocusMonitoring !== false,
   }
 }
 

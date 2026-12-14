@@ -1,3 +1,4 @@
+﻿import { createFakeIndexedDb as createFakeIndexedDbForRuntime } from './helpers/fake-indexeddb.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -17,6 +18,7 @@ import {
 } from '../node_modules/.tmp/test-dist/screens/ExamScreen.js'
 import { LobbyScreen } from '../node_modules/.tmp/test-dist/screens/LobbyScreen.js'
 import { SubmittedScreen } from '../node_modules/.tmp/test-dist/screens/SubmittedScreen.js'
+import { WritingAnswerPanel } from '../node_modules/.tmp/test-dist/components/WritingAnswerPanel.js'
 
 const readSource = (relativePath) => readFileSync(new URL(`../${relativePath}`, import.meta.url), 'utf8')
 
@@ -101,6 +103,44 @@ function makeExamScreenProps(question, overrides = {}) {
   }
 }
 
+test('completed main items keep the recording panel available for an active follow-up', () => {
+  const question = {
+    questionId: 'q-follow-up', orderIndex: 1, title: 'Audio prompt', content: 'Explain your solution',
+    archetypeCode: 'AUDIO_PROMPT_ORAL', inputMode: 'VoiceWithTranscriptEdit',
+    items: [{ id: 'item-1', orderIndex: 1, promptText: 'Main item' }],
+  }
+  const completed = {
+    completedMainCount: 1, completedMainIds: [question.questionId],
+    submittedQuestionItemIds: ['item-1'], activeQuestionItemId: 'item-1',
+  }
+  const render = (state) => renderToStaticMarkup(React.createElement(
+    ExamScreen, makeExamScreenProps(question, { ...completed, ...state }),
+  ))
+  const active = render({ activeFollowUp: { prompt: 'Explain the row lock', followUpIndex: 1 } })
+  assert.match(active, /Explain the row lock/)
+  assert.match(active, /aria-label="Bắt đầu ghi âm"/)
+  assert.doesNotMatch(active, /practice-complete-card/)
+  const pending = render({ generatingFollowUp: true, busy: true })
+  assert.doesNotMatch(pending, /practice-complete-card/)
+  const completedHtml = render({})
+  assert.match(completedHtml, /practice-complete-card/)
+  assert.doesNotMatch(completedHtml, /aria-label="Bắt đầu ghi âm"/)
+})
+
+test('Lobby allows return before exam start but hides return for an active or pending exam', () => {
+  const render = (ticketOverrides = {}, props = {}) => renderToStaticMarkup(React.createElement(
+    LobbyScreen, { ticket: makeTicket(ticketOverrides), offlineDraftAvailable: false,
+      hasCompleteDraft: false, onStart: async () => {}, onResumeSubmit: async () => {},
+      onReturnToSignIn: () => {}, ...props },
+  ))
+  assert.match(render({ status: 'SCHEDULED', examStartedAt: null }), /Quay về đăng nhập/)
+  assert.match(render({ status: 'IN_PROGRESS', examStartedAt: null }), /Quay về đăng nhập/)
+  assert.doesNotMatch(render({ examStartedAt: '2026-12-06T08:00:00Z' }), /Quay về đăng nhập/)
+  assert.doesNotMatch(render({}, { offlineDraftAvailable: true }), /Quay về đăng nhập/)
+  assert.doesNotMatch(render({}, { hasCompleteDraft: true }), /Quay về đăng nhập/)
+  assert.match(render({}, { busy: true }), /disabled=""[^>]*>Quay về đăng nhập/)
+})
+
 test('DK-1: ExamScreen renders Audio and sub-items without exposing an internal draft notepad', () => {
   // 1. AUDIO_PROMPT_ORAL without sub-items: Audio visible, no internal notepad or empty item list
   const audioPromptHtml = renderToStaticMarkup(
@@ -129,7 +169,7 @@ test('DK-1: ExamScreen renders Audio and sub-items without exposing an internal 
   assert.doesNotMatch(audioPromptHtml, /Ghi chú nháp/)
   assert.match(audioPromptHtml, /Nguyễn Văn A/)
   assert.match(audioPromptHtml, /SE180001/)
-  assert.match(audioPromptHtml, /Thời gian toàn bài<\/span><strong>30:00/)
+  assert.match(audioPromptHtml, /aria-label="Tổng thời gian còn lại của bài thi">30:00/)
   assert.doesNotMatch(audioPromptHtml, /Understand|Trung bình|Trọng số|Thi chính thức|SHA-256/)
   assert.doesNotMatch(audioPromptHtml, /v41-item-list/)
 
@@ -233,11 +273,18 @@ test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps texta
     items: [],
   }
 
-  // Even if busy is true while finalizingWriting is false, writing textarea stays enabled
+  // The initial screen must finish reading the local journal before enabling writing.
+  const recoveryHtml = renderToStaticMarkup(React.createElement(
+    ExamScreen, makeExamScreenProps(writingQuestion, { busy: true, finalizingWriting: false }),
+  ))
+  assert.match(recoveryHtml, /Đang khôi phục bài viết/)
+  assert.match(recoveryHtml, /<textarea[^>]*disabled=""/)
+  // Once recovery has finished, background synchronization must not disable editing.
   const editableHtml = renderToStaticMarkup(
     React.createElement(
-      ExamScreen,
-      makeExamScreenProps(writingQuestion, { busy: true, finalizingWriting: false }),
+      WritingAnswerPanel,
+      { value: 'Recovered essay', busy: true, finalizing: false, submitted: false,
+        onChange() {}, onSubmit() {} },
     ),
   )
   const editableTextarea = editableHtml.match(/<textarea[^>]*aria-label="Nội dung bài viết"[^>]*>/)?.[0] ?? ''
@@ -528,97 +575,6 @@ test('Copy & v4.1 compliance: concise section confirmation, BYOD seat/room wordi
   assert.match(intervalEffect, /cancelled = true/)
 })
 
-function createFakeIndexedDbForRuntime() {
-  const databases = new Map()
-  function createStoreWrapper(storeDef) {
-    return {
-      keyPath: storeDef.keyPath,
-      indexNames: { contains: (name) => storeDef.indexes.has(name) },
-      createIndex(name, keyPath) {
-        storeDef.indexes.set(name, keyPath)
-        return { name, keyPath }
-      },
-      put(value) {
-        const req = { result: undefined, error: null, onsuccess: null, onerror: null }
-        queueMicrotask(() => {
-          const key = value[storeDef.keyPath]
-          storeDef.records.set(key, value)
-          req.result = key
-          req.onsuccess?.({ target: req })
-        })
-        return req
-      },
-      get(key) {
-        const req = { result: undefined, error: null, onsuccess: null, onerror: null }
-        queueMicrotask(() => {
-          req.result = storeDef.records.get(key)
-          req.onsuccess?.({ target: req })
-        })
-        return req
-      },
-      delete(key) {
-        const req = { result: undefined, error: null, onsuccess: null, onerror: null }
-        queueMicrotask(() => {
-          storeDef.records.delete(key)
-          req.onsuccess?.({ target: req })
-        })
-        return req
-      },
-      index(name) {
-        const indexKeyPath = storeDef.indexes.get(name)
-        return {
-          getAll(filterValue) {
-            const req = { result: [], error: null, onsuccess: null, onerror: null }
-            queueMicrotask(() => {
-              req.result = Array.from(storeDef.records.values()).filter((item) => item[indexKeyPath] === filterValue)
-              req.onsuccess?.({ target: req })
-            })
-            return req
-          },
-        }
-      },
-    }
-  }
-  return {
-    open(name, version) {
-      const req = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null }
-      queueMicrotask(() => {
-        let dbState = databases.get(name)
-        const isUpgrade = !dbState || dbState.version < version
-        if (!dbState) {
-          dbState = { version, stores: new Map() }
-          databases.set(name, dbState)
-        }
-        req.result = {
-          version,
-          objectStoreNames: { contains: (storeName) => dbState.stores.has(storeName) },
-          createObjectStore(storeName, opts) {
-            const storeDef = { keyPath: opts.keyPath, indexes: new Map(), records: new Map() }
-            dbState.stores.set(storeName, storeDef)
-            return createStoreWrapper(storeDef)
-          },
-          transaction(storeName) {
-            return {
-              objectStore(targetName) {
-                const storeDef = dbState.stores.get(targetName ?? storeName)
-                if (!storeDef) throw new Error(`Missing store: ${targetName ?? storeName}`)
-                return createStoreWrapper(storeDef)
-              },
-            }
-          },
-          close() {},
-        }
-        if (isUpgrade) {
-          dbState.version = version
-          req.onupgradeneeded?.({ target: req })
-        }
-        req.onsuccess?.({ target: req })
-      })
-      return req
-    },
-  }
-}
-
 function createFakeDomForRuntime() {
   class FakeNode {
     constructor(nodeType, nodeName) {
@@ -849,6 +805,8 @@ test('Red-Team fix: early-opened shift before startTime enters ExamScreen and su
           remoteControlDetected: false,
           remoteControlProcesses: [],
           disallowedProcesses: [],
+          keyboardLockdownRequested: true,
+          keyboardLockdownActive: true,
           probedAtUtc: new Date().toISOString(),
         },
       }),
@@ -884,7 +842,7 @@ test('Red-Team fix: early-opened shift before startTime enters ExamScreen and su
     const id = rafId
     const timer = setTimeout(() => {
       rafTimers.delete(id)
-      fakePerfNow += 31_000
+      fakePerfNow += 100
       cb(fakePerfNow)
     }, 1)
     rafTimers.set(id, timer)
@@ -1091,8 +1049,12 @@ test('Red-Team fix: early-opened shift before startTime enters ExamScreen and su
     // Mic check + Check-in
     await act(async () => {
       dom.clickEl(dom.findButton(container, 'Kiểm tra'))
-      await new Promise((r) => setTimeout(r, 20))
     })
+    // Render each fake-clock sampling step before inspecting readiness.
+    for (let frame = 0; frame < 100 && !dom.findButton(container, 'Kiểm tra lại'); frame++) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 5)) })
+    }
+    assert.ok(dom.findButton(container, 'Kiểm tra lại'), 'Microphone must pass after two seconds of sampled sound')
     await act(async () => {
       dom.clickEl(dom.findButton(container, 'Hoàn tất kiểm tra và vào phòng chờ'))
       await new Promise((r) => setTimeout(r, 20))

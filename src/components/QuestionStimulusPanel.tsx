@@ -1,5 +1,6 @@
 import type { KioskQuestionItem } from '../types/official-exam.types'
 import { TtsFormattedText } from './TtsFormattedText'
+import { ExamIcon } from './ExamIcon'
 
 interface QuestionStimulusPanelProps {
   audioObjectKey?: string | null
@@ -24,7 +25,7 @@ export function QuestionStimulusPanel({ audioObjectKey, items = [], activeItemId
       {hasAudio ? (
         <button className="btn btn-secondary" type="button" disabled={playingMedia || interactionBusy}
           onClick={() => void onPlayMedia?.(audioObjectKey as string)}>
-          <span aria-hidden="true">🔊</span> {playingMedia ? 'Đang phát…' : 'Nghe âm thanh'}
+          <ExamIcon name="headphones" size={19} /> {playingMedia ? 'Đang phát…' : 'Nghe âm thanh'}
         </button>
       ) : null}
       {sortedItems.length > 0 ? (
@@ -52,7 +53,7 @@ export function QuestionStimulusPanel({ audioObjectKey, items = [], activeItemId
                 ) : !isActive ? (
                   <button type="button" className="v41-item-select" disabled={interactionBusy}
                     onClick={() => onSelectItem?.(item.id)}>Trả lời câu này</button>
-                ) : <span className="v41-item-active-label">Trả lời ở khung bên dưới</span>}
+                ) : null}
               </article>
             )
           })}

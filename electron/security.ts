@@ -39,6 +39,7 @@ export function configureWindowSecurity(
   emitSecurityEvent: (event: KioskSecurityEvent) => void,
   platform: NodeJS.Platform = process.platform,
   shouldEnforceWindow: () => boolean = () => true,
+  shouldBlockKeyboardShortcuts: () => boolean = () => true,
 ): void {
   const isMac = platform === 'darwin'
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -80,7 +81,7 @@ export function configureWindowSecurity(
       return
     }
 
-    if (isDeveloperOrInspectShortcut || isTaskSwitchShortcut || isNavigationShortcut) {
+    if (isDeveloperOrInspectShortcut || (shouldBlockKeyboardShortcuts() && (isTaskSwitchShortcut || isNavigationShortcut))) {
       event.preventDefault()
       if (input.type === 'keyDown' && !input.isAutoRepeat) {
         emitSecurityEvent({

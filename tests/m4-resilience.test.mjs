@@ -1,3 +1,5 @@
+﻿import { installFocusDom } from './helpers/focus-dom.mjs'
+import { createFakeIndexedDb } from './helpers/fake-indexeddb.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -33,6 +35,7 @@ import { resolveQuestionImageUrl } from '../node_modules/.tmp/test-dist/utils/qu
 import { PreCheckScreen } from '../node_modules/.tmp/test-dist/screens/PreCheckScreen.js'
 import { LobbyScreen } from '../node_modules/.tmp/test-dist/screens/LobbyScreen.js'
 import { ExamScreen } from '../node_modules/.tmp/test-dist/screens/ExamScreen.js'
+import { WritingAnswerPanel } from '../node_modules/.tmp/test-dist/components/WritingAnswerPanel.js'
 import { WaitingTicketScreen } from '../node_modules/.tmp/test-dist/screens/WaitingTicketScreen.js'
 import { BlockedScreen } from '../node_modules/.tmp/test-dist/screens/BlockedScreen.js'
 
@@ -45,112 +48,6 @@ function jsonResponse(body, status = 200) {
     status,
     headers: { 'content-type': 'application/json' },
   })
-}
-
-function createFakeIndexedDb() {
-  const databases = new Map()
-
-  function createObjectStoreWrapper(storeDef) {
-    return {
-      keyPath: storeDef.keyPath,
-      indexNames: {
-        contains: (name) => storeDef.indexes.has(name),
-      },
-      createIndex(name, keyPath) {
-        storeDef.indexes.set(name, keyPath)
-        return { name, keyPath }
-      },
-      put(value) {
-        const req = { result: undefined, error: null, onsuccess: null, onerror: null }
-        queueMicrotask(() => {
-          const key = value[storeDef.keyPath]
-          storeDef.records.set(key, value)
-          req.result = key
-          req.onsuccess?.({ target: req })
-        })
-        return req
-      },
-      get(key) {
-        const req = { result: undefined, error: null, onsuccess: null, onerror: null }
-        queueMicrotask(() => {
-          req.result = storeDef.records.get(key)
-          req.onsuccess?.({ target: req })
-        })
-        return req
-      },
-      delete(key) {
-        const req = { result: undefined, error: null, onsuccess: null, onerror: null }
-        queueMicrotask(() => {
-          storeDef.records.delete(key)
-          req.onsuccess?.({ target: req })
-        })
-        return req
-      },
-      index(name) {
-        const indexKeyPath = storeDef.indexes.get(name)
-        return {
-          getAll(filterValue) {
-            const req = { result: [], error: null, onsuccess: null, onerror: null }
-            queueMicrotask(() => {
-              req.result = Array.from(storeDef.records.values()).filter(
-                (item) => item[indexKeyPath] === filterValue,
-              )
-              req.onsuccess?.({ target: req })
-            })
-            return req
-          },
-        }
-      },
-    }
-  }
-
-  return {
-    open(name, version) {
-      const req = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null }
-      queueMicrotask(() => {
-        let dbState = databases.get(name)
-        const isUpgrade = !dbState || dbState.version < version
-        if (!dbState) {
-          dbState = { version, stores: new Map() }
-          databases.set(name, dbState)
-        }
-
-        const dbWrapper = {
-          version,
-          objectStoreNames: {
-            contains: (storeName) => dbState.stores.has(storeName),
-          },
-          createObjectStore(storeName, opts) {
-            const storeDef = {
-              keyPath: opts.keyPath,
-              indexes: new Map(),
-              records: new Map(),
-            }
-            dbState.stores.set(storeName, storeDef)
-            return createObjectStoreWrapper(storeDef)
-          },
-          transaction(storeName) {
-            return {
-              objectStore(targetName) {
-                const storeDef = dbState.stores.get(targetName ?? storeName)
-                if (!storeDef) throw new Error(`Missing store: ${targetName ?? storeName}`)
-                return createObjectStoreWrapper(storeDef)
-              },
-            }
-          },
-          close() {},
-        }
-
-        req.result = dbWrapper
-        if (isUpgrade) {
-          dbState.version = version
-          req.onupgradeneeded?.({ target: req })
-        }
-        req.onsuccess?.({ target: req })
-      })
-      return req
-    },
-  }
 }
 
 function makeTicket(overrides = {}) {
@@ -198,6 +95,62 @@ test('M4: sha256HexAndBase64 computes matching hex and Base64 digests', async ()
   const result = await sha256HexAndBase64(blob)
   assert.equal(result.hex, expectedHex)
   assert.equal(result.base64, expectedBase64)
+})
+
+test('B01 writing recovery preserves unreadable evidence and rejects a draft copied to another item', async () => {
+  const originalIndexedDb = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  let database
+  try {
+    await saveWritingDraft({
+      ticketId: 'recovery-ticket', questionId: 'q-writing', questionItemId: 'item-a',
+      writtenAnswerText: 'Unsynced essay after restart', draftVersion: 8,
+      timeSpentSeconds: 12, contentHash: 'test-hash', updatedAt: '2026-12-11T12:00:00Z',
+    })
+    assert.equal((await loadWritingDraft('recovery-ticket', 'q-writing', 'item-a'))?.writtenAnswerText,
+      'Unsynced essay after restart')
+    assert.equal(await loadWritingDraft('recovery-ticket', 'q-writing', 'missing-item'), null)
+    database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('oral-exam-desktop-kiosk', 4)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const store = database.transaction('encrypted-writing-drafts', 'readwrite').objectStore('encrypted-writing-drafts')
+    const requestResult = (request) => new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const key = buildWritingDraftKey('recovery-ticket', 'q-writing', 'item-a')
+    const record = await requestResult(store.get(key))
+    const otherKey = buildWritingDraftKey('recovery-ticket', 'q-writing', 'item-b')
+    await requestResult(store.put({ ...record, id: otherKey }))
+    await assert.rejects(loadWritingDraft('recovery-ticket', 'q-writing', 'item-b'), /không khớp/)
+    const damaged = record.ciphertext.slice(0)
+    new Uint8Array(damaged)[0] ^= 1
+    await requestResult(store.put({ ...record, ciphertext: damaged }))
+    await assert.rejects(loadWritingDraft('recovery-ticket', 'q-writing', 'item-a'))
+    assert.ok(await requestResult(store.get(key)), 'Unreadable encrypted evidence must be retained')
+    await requestResult(store.put(record))
+    assert.equal((await loadWritingDraft('recovery-ticket', 'q-writing', 'item-a'))?.draftVersion, 8,
+      'Retry after storage recovery reads the original draft without replacing it')
+  } finally {
+    database?.close()
+    globalThis.indexedDB = originalIndexedDb
+  }
+})
+
+test('B01 writing controls explain recovery and block editing and submission until it finishes', () => {
+  const props = { value: 'Saved essay', busy: false, finalizing: false, submitted: false,
+    onChange() {}, onSubmit() {} }
+  for (const state of [{ recovering: true }, { recoveryFailed: true }]) {
+    const markup = renderToStaticMarkup(React.createElement(WritingAnswerPanel, { ...props, ...state }))
+    assert.match(markup, /<textarea[^>]*disabled=""/)
+    assert.match(markup, /<button[^>]*disabled=""[^>]*>Hoàn thành bài viết/)
+    assert.match(markup, state.recovering ? /role="status"/ : /role="alert"/)
+    if (state.recoveryFailed) assert.match(markup, /Thử khôi phục lại/)
+  }
+  const ready = renderToStaticMarkup(React.createElement(WritingAnswerPanel, props))
+  assert.doesNotMatch(ready, /disabled=""/)
 })
 
 test('MF-04 v4.1 IndexedDB v4 isolates item audio, writing drafts, and encrypted media cache', async () => {
@@ -318,7 +271,7 @@ test('MF-04 v4.1 turn sync forwards questionItemId through authorization, journa
 
 test('M4: saveTurnDraft happens before STT and VoiceOnly skips STT in App.tsx', () => {
   const appSource = read('src/App.tsx')
-  const stopIdx = appSource.indexOf('audio = await stopQuestionRecording()')
+  const stopIdx = appSource.indexOf('audio = await stopQuestionRecording(')
   const saveDraftIdx = appSource.indexOf('await saveTurnDraft(', stopIdx)
   const transcribeIdx = appSource.indexOf('await apiClient.transcribe(', stopIdx)
 
@@ -995,6 +948,8 @@ test('M4: PreCheckScreen is fail-closed on Windows when windowsAgent is null, an
           remoteControlDetected: false,
           remoteControlProcesses: [],
           disallowedProcesses: [],
+          keyboardLockdownRequested: true,
+          keyboardLockdownActive: true,
           probedAtUtc: '2026-11-27T08:00:00Z',
         },
       },
@@ -1200,6 +1155,8 @@ test('M4: Electron shell uses --watch 15000, safeStorage + deviceFingerprint, an
       remoteControlDetected: false,
       remoteControlProcesses: [],
       disallowedProcesses: [],
+      keyboardLockdownRequested: true,
+      keyboardLockdownActive: true,
       probedAtUtc: '2026-11-27T08:00:00Z',
     })
     assert.equal(agentMod.parseWindowsAgentProbeLine(validLine)?.displayCount, 1)
@@ -1642,6 +1599,7 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
       blur() {}
     }
 
+    installFocusDom(FakeElement)
     const doc = new FakeNode(9, '#document')
     doc.visibilityState = 'visible'
     doc.activeElement = null
@@ -1781,6 +1739,8 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
           remoteControlDetected: false,
           remoteControlProcesses: [],
           disallowedProcesses: [],
+          keyboardLockdownRequested: true,
+          keyboardLockdownActive: true,
           probedAtUtc: '2026-11-27T08:00:00Z',
         },
       }),
@@ -1814,7 +1774,7 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
     const id = rafId
     const timer = setTimeout(() => {
       rafTimers.delete(id)
-      fakePerfNow += 31_000
+      fakePerfNow += 100
       cb(fakePerfNow)
     }, 1)
     rafTimers.set(id, timer)
@@ -2069,8 +2029,12 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
     // 2) Pre-check: run the 3s mic test and check in
     await act(async () => {
       clickEl(findButton(container, 'Kiểm tra'))
-      await new Promise((r) => setTimeout(r, 20))
     })
+    // Render each fake-clock sampling step before inspecting readiness.
+    for (let frame = 0; frame < 100 && !findButton(container, 'Kiểm tra lại'); frame++) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 5)) })
+    }
+    assert.ok(findButton(container, 'Kiểm tra lại'), 'Microphone must pass after two seconds of sampled sound')
     await act(async () => {
       clickEl(findButton(container, 'Hoàn tất kiểm tra và vào phòng chờ'))
       await new Promise((r) => setTimeout(r, 20))
@@ -2333,6 +2297,8 @@ test('M4: PreCheckScreen relaxes windowsAgent requirement only in non-strict mod
           remoteControlDetected: false,
           remoteControlProcesses: [],
           disallowedProcesses: [],
+          keyboardLockdownRequested: true,
+          keyboardLockdownActive: true,
           probedAtUtc: '2026-12-01T00:00:00Z',
         },
       },
@@ -2683,6 +2649,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
       focus() {}
       blur() {}
     }
+    installFocusDom(FakeElement)
     const doc = new FakeNode(9, '#document')
     doc.visibilityState = 'visible'
     doc.activeElement = null
@@ -2790,6 +2757,8 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
           remoteControlDetected: false,
           remoteControlProcesses: [],
           disallowedProcesses: [],
+          keyboardLockdownRequested: true,
+          keyboardLockdownActive: true,
           probedAtUtc: '2026-11-27T08:00:00Z',
         },
       }),
@@ -2832,7 +2801,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     const id = rafId
     const timer = setTimeout(() => {
       rafTimers.delete(id)
-      fakePerfNow += 31_000
+      fakePerfNow += 100
       cb(fakePerfNow)
     }, 1)
     rafTimers.set(id, timer)
@@ -3078,8 +3047,12 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     })
     await act(async () => {
       clickEl(findButton(container, 'Kiểm tra'))
-      await new Promise((r) => setTimeout(r, 20))
     })
+    // Render each fake-clock sampling step before inspecting readiness.
+    for (let frame = 0; frame < 100 && !findButton(container, 'Kiểm tra lại'); frame++) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 5)) })
+    }
+    assert.ok(findButton(container, 'Kiểm tra lại'), 'Microphone must pass after two seconds of sampled sound')
     await act(async () => {
       clickEl(findButton(container, 'Hoàn tất kiểm tra và vào phòng chờ'))
       await new Promise((r) => setTimeout(r, 20))
@@ -3115,6 +3088,10 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
       clickEl(findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Dừng ghi âm')[0])
       await new Promise((r) => setTimeout(r, 20))
     })
+    const reviewDeadline = Date.now() + 3000
+    while (!findById(container, 'transcript') && Date.now() < reviewDeadline) {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    }
     assert.ok(findById(container, 'transcript'), 'Transcript review textarea must appear after recording')
 
     // Edit transcript slightly and click Confirm while R2 returns 503 -> review panel MUST remain intact!
@@ -3137,7 +3114,10 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     failR2Upload = false
     await act(async () => {
       clickEl(findButton(container, 'Xác nhận và lưu câu trả lời'))
-      await new Promise((r) => setTimeout(r, 30))
+      const deadline = Date.now() + 3000
+      while (submittedAnswers.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
     })
     assert.equal(submittedAnswers.length, 1)
     assert.equal(submittedAnswers[0].transcriptWhisper, 'initial spoken transcript v2')
@@ -3364,6 +3344,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
       focus() {}
       blur() {}
     }
+    installFocusDom(FakeElement)
     const doc = new FakeNode(9, '#document')
     doc.visibilityState = 'visible'
     doc.activeElement = null
@@ -3474,6 +3455,8 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
             remoteControlDetected: false,
             remoteControlProcesses: [],
             disallowedProcesses: [],
+            keyboardLockdownRequested: true,
+            keyboardLockdownActive: true,
             probedAtUtc: '2026-11-27T08:00:00Z',
           },
         }),
@@ -3506,7 +3489,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
       const id = rafId
       const timer = setTimeout(() => {
         rafTimers.delete(id)
-        fakePerfNow += 31_000
+        fakePerfNow += 100
         cb(fakePerfNow)
       }, 1)
       rafTimers.set(id, timer)
@@ -3742,8 +3725,12 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
       })
       await act(async () => {
         clickEl(findButton(container, 'Kiểm tra'))
-        await new Promise((r) => setTimeout(r, 20))
       })
+      // Render each fake-clock sampling step before inspecting readiness.
+      for (let frame = 0; frame < 100 && !findButton(container, 'Kiểm tra lại'); frame++) {
+        await act(async () => { await new Promise((r) => setTimeout(r, 5)) })
+      }
+      assert.ok(findButton(container, 'Kiểm tra lại'), 'Microphone must pass after two seconds of sampled sound')
       await act(async () => {
         clickEl(findButton(container, 'Hoàn tất kiểm tra và vào phòng chờ'))
         await new Promise((r) => setTimeout(r, 20))
@@ -3961,6 +3948,10 @@ test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste
   let mainSecurityListener = null
   let snapshotDisplayCount = 2
   let windowsAgentPresent = true
+  let backgroundRemoteProcesses = []
+  let remoteControlProcesses = []
+  let keyboardLockdownActive = true
+  const criticalEnvironmentSignals = []
   let deferNextSnapshotResolve = null
   const fakeDoc = {
     visibilityState: 'visible',
@@ -4018,9 +4009,12 @@ test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste
                 displayCount: snapshotDisplayCount,
                 vmDetected: false,
                 vmIndicators: [],
-                remoteControlDetected: false,
-                remoteControlProcesses: [],
+                remoteControlDetected: remoteControlProcesses.length > 0,
+                remoteControlProcesses,
+                backgroundRemoteProcesses,
                 disallowedProcesses: [],
+                keyboardLockdownRequested: true,
+                keyboardLockdownActive,
                 probedAtUtc: new Date().toISOString(),
               }
             : null,
@@ -4037,11 +4031,15 @@ test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste
   const securityEvents = []
   const agentDisconnects = []
 
-  function Harness() {
+  function Harness({ allowMultipleDisplays = false, enableFocusMonitoring = true, enableKeyboardLockdown = true, enforceEnvironment = true }) {
     useAntiCheatMonitor({
       active: true,
       altTabTestMode: false,
       platform: 'win32',
+      allowMultipleDisplays,
+      enableFocusMonitoring,
+      enableKeyboardLockdown,
+      enforceEnvironment,
       onWindowBlur: async (eventType) => {
         blurs.push(eventType)
       },
@@ -4051,6 +4049,7 @@ test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste
       onAgentDisconnect: (msg) => {
         agentDisconnects.push(msg)
       },
+      onCriticalEnvironmentViolation: (msg) => criticalEnvironmentSignals.push(msg),
     })
     return null
   }
@@ -4086,6 +4085,20 @@ test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste
 
     // Initial scan reported MULTI_MONITOR once
     assert.equal(securityEvents.filter((e) => e.eventType === 'MULTI_MONITOR').length, 1)
+
+    backgroundRemoteProcesses = ['UltraViewer_Service']
+    await act(async () => { pollCb(); await new Promise((r) => setTimeout(r, 10)) })
+    assert.equal(securityEvents.filter((e) => e.eventType === 'REMOTE_TOOL_BACKGROUND').length, 1)
+    assert.equal(securityEvents.find((e) => e.eventType === 'REMOTE_TOOL_BACKGROUND').severity, 'LOW')
+    assert.equal(criticalEnvironmentSignals.length, 0, 'background service must never trigger local block')
+    await act(async () => { pollCb(); await new Promise((r) => setTimeout(r, 10)) })
+    assert.equal(securityEvents.filter((e) => e.eventType === 'REMOTE_TOOL_BACKGROUND').length, 1, 'continuous presence must not flood reports')
+    remoteControlProcesses = ['UltraViewer_Desktop']
+    await act(async () => { pollCb(); await new Promise((r) => setTimeout(r, 10)) })
+    assert.equal(criticalEnvironmentSignals.length, 1, 'visible remote tool retains strict policy')
+    assert.equal(securityEvents.find((e) => e.eventType === 'REMOTE_CONTROL').severity, 'CRITICAL')
+    backgroundRemoteProcesses = []
+    remoteControlProcesses = []
 
     // Right-click, copy, cut, paste, Cmd+C are all prevented and emit on independent debounce keys
     let contextPrevented = false
@@ -4154,6 +4167,68 @@ test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste
     })
     assert.equal(securityEvents.filter((e) => e.eventType === 'MULTI_MONITOR').length, 2)
 
+    // Policy changes cover both sources; allowed events must not poison debounce state.
+    await act(async () => {
+      rootInstance.render(React.createElement(Harness, { allowMultipleDisplays: true }))
+    })
+    const displayEvent = { eventType: 'MULTI_MONITOR', details: 'D01 Main display change', timestampUtc: new Date().toISOString() }
+    mainSecurityListener(displayEvent)
+    assert.equal(securityEvents.filter((e) => e.eventType === 'MULTI_MONITOR').length, 2)
+    mainSecurityListener({ ...displayEvent, eventType: 'DISALLOWED_PROCESS', details: 'D01 unrelated process' })
+    assert.equal(securityEvents.filter((e) => e.details === 'D01 unrelated process').length, 1)
+    await act(async () => {
+      rootInstance.render(React.createElement(Harness, { allowMultipleDisplays: false }))
+    })
+    mainSecurityListener(displayEvent)
+    assert.equal(securityEvents.filter((e) => e.eventType === 'MULTI_MONITOR').length, 4)
+
+    // Disabling focus monitoring suppresses DOM and Main focus events, independently of keyboard policy.
+    await act(async () => {
+      rootInstance.render(React.createElement(Harness, { enableFocusMonitoring: false }))
+    })
+    const beforeBlur = blurs.length
+    const beforeEvents = securityEvents.length
+    for (let i = 0; i < 3; i++) {
+      for (const fn of winListeners.get('blur') ?? []) fn()
+      fakeDoc.visibilityState = 'hidden'
+      for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+      fakeDoc.visibilityState = 'visible'
+      mainSecurityListener({ eventType: 'WINDOW_BLUR', details: 'demo focus loss' })
+      mainSecurityListener({ eventType: 'FULLSCREEN_EXIT', details: 'demo fullscreen exit' })
+    }
+    assert.equal(blurs.length, beforeBlur)
+    assert.equal(securityEvents.length, beforeEvents)
+    await act(async () => {
+      rootInstance.render(React.createElement(Harness))
+    })
+    for (const fn of winListeners.get('blur') ?? []) fn()
+    assert.equal(blurs.length, beforeBlur + 1, 'strict policy must resume focus monitoring')
+
+    // Hook loss after entering the exam fails closed once, while demo policy permits it.
+    keyboardLockdownActive = false
+    await act(async () => {
+      rootInstance.render(React.createElement(Harness, { enableKeyboardLockdown: false }))
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    assert.equal(agentDisconnects.length, 0, 'demo policy must permit disabled keyboard lockdown')
+    await act(async () => {
+      rootInstance.render(React.createElement(Harness, { enforceEnvironment: false }))
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    assert.equal(agentDisconnects.length, 0, 'lobby reports must not terminate an exam that has not started')
+    await act(async () => {
+      rootInstance.render(React.createElement(Harness))
+      await new Promise((r) => setTimeout(r, 10))
+      pollCb()
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    assert.equal(agentDisconnects.length, 1)
+    assert.match(agentDisconnects[0], /khóa bàn phím/)
+    assert.equal(securityEvents.filter((e) => e.details.includes('khóa bàn phím')).length, 2,
+      'exam entry must re-evaluate a hook failure already reported in the lobby')
+    keyboardLockdownActive = true
+    await act(async () => { pollCb(); await new Promise((r) => setTimeout(r, 10)) })
+
     // Missing WindowsAgent fires onAgentDisconnect ONCE across repeated scans (no spam)
     windowsAgentPresent = false
     await act(async () => {
@@ -4162,7 +4237,7 @@ test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste
       pollCb()
       await new Promise((r) => setTimeout(r, 10))
     })
-    assert.equal(agentDisconnects.length, 1)
+    assert.equal(agentDisconnects.length, 2)
 
     // Late snapshot resolving AFTER unmount must NOT trigger onAgentDisconnect or onSecurityEvent
     windowsAgentPresent = true
@@ -4180,7 +4255,7 @@ test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste
     })
     resolveLateSnapshot?.(null)
     await new Promise((r) => setTimeout(r, 15))
-    assert.equal(agentDisconnects.length, 1, 'late snapshot after unmount must be ignored')
+    assert.equal(agentDisconnects.length, 2, 'late snapshot after unmount must be ignored')
   } finally {
     globalThis.document = originals.document
     globalThis.window = originals.window
@@ -4316,6 +4391,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
       blur() {}
     }
 
+    installFocusDom(FakeElement)
     const doc = new FakeNode(9, '#document')
     doc.visibilityState = 'visible'
     doc.activeElement = null
@@ -4416,6 +4492,8 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
             remoteControlDetected: false,
             remoteControlProcesses: [],
             disallowedProcesses: [],
+            keyboardLockdownRequested: true,
+            keyboardLockdownActive: true,
             probedAtUtc: '2026-11-27T08:00:00Z',
           },
         }),
@@ -4465,7 +4543,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
       const id = rafId
       const timer = setTimeout(() => {
         rafTimers.delete(id)
-        fakePerfNow += 31_000
+        fakePerfNow += 100
         cb(fakePerfNow)
       }, 1)
       rafTimers.set(id, timer)
@@ -4713,6 +4791,10 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
         assert.equal(loginBtn.disabled, false, 'SignInScreen submit button must NOT be stuck disabled (busy=false)')
         return
       }
+      for (let frame = 0; frame < 100 && !findButton(container, 'Kiểm tra lại'); frame++) {
+        await act(async () => { await new Promise((r) => setTimeout(r, 5)) })
+      }
+      assert.ok(findButton(container, 'Kiểm tra lại'))
       await act(async () => {
         clickEl(findButton(container, 'Hoàn tất kiểm tra và vào phòng chờ'))
         await new Promise((r) => setTimeout(r, 25))

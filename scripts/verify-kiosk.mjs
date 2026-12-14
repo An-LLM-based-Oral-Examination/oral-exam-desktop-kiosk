@@ -52,6 +52,8 @@ if (existsSync(path.join(rootDir, agentProjectRelative))) {
       ['build', agentProjectRelative, '-c', 'Release', '--nologo'],
       { shell: false },
     )
+    runStep('Native process classification regression', 'dotnet',
+      ['run', '--project', 'tests/native/ProcessPresencePolicyTests/ProcessPresencePolicyTests.csproj', '-c', 'Release'])
   } else {
     console.log('\n==> Bỏ qua build native/Oes.WindowsAgent (không có dotnet SDK trong PATH).')
   }

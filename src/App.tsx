@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { followUpCompletionNotice } from './utils/follow-up-status'
+import { createMicrophoneSignalTracker } from './utils/microphone-test'
+import { getSlotRemainingSeconds } from './utils/slot-clock'
 import { useAntiCheatMonitor } from './hooks/useAntiCheatMonitor'
 import { useKioskHeartbeat } from './hooks/useKioskHeartbeat'
 import { useKioskRuntime } from './hooks/useKioskRuntime'
@@ -46,6 +49,9 @@ import {
   flushPendingTurnDraftsQueue,
 } from './services/turn-sync'
 import { createCachedMediaObjectUrl, ensurePrivateMediaCached } from './services/media-cache'
+import { startEvidenceAudioRecorder, recordingAnswerScopeKey, RECORDING_EVIDENCE_FAILURE_MESSAGE } from './services/evidence-audio-recorder'
+import type { EvidenceAudioRecorder } from './services/evidence-audio-recorder'
+import { recordingEvidenceRepository } from './services/recording-journal'
 import type {
   ActiveFollowUpState,
   BlockReason,
@@ -232,12 +238,16 @@ function App() {
   const [audioDevices, setAudioDevices] = useState<Array<{ deviceId: string; label: string }>>([])
   const [selectedAudioDeviceId, setSelectedAudioDeviceId] = useState('')
   const [testingMic, setTestingMic] = useState(false)
-  const [micTestSeconds, setMicTestSeconds] = useState(0)
+  const [, setMicTestSeconds] = useState(0)
   const [micLevel, setMicLevel] = useState(0)
   const [speakerTestSeconds, setSpeakerTestSeconds] = useState(0)
   const [testingSpeaker, setTestingSpeaker] = useState(false)
   const [securitySnapshot, setSecuritySnapshot] = useState<KioskSecuritySnapshot | null>(null)
   const [allowMultipleDisplays, setAllowMultipleDisplays] = useState(false)
+  const [enableKeyboardLockdown, setEnableKeyboardLockdown] = useState(true)
+  const enableKeyboardLockdownRef = useRef(true)
+  const [enableFocusMonitoring, setEnableFocusMonitoring] = useState(true)
+  const enableFocusMonitoringRef = useRef(true)
   const [scanningEnvironment, setScanningEnvironment] = useState(false)
   const [blurCount, setBlurCount] = useState(0)
   const [focusShieldActive, setFocusShieldActive] = useState(false)
@@ -306,8 +316,16 @@ function App() {
 
   const streamRef = useRef<MediaStream | null>(null)
   const micTestRunIdRef = useRef(0)
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const currentChunksRef = useRef<Blob[]>([])
+  const recordingSessionRef = useRef<EvidenceAudioRecorder | null>(null)
+  const recordingStartInFlightRef = useRef(false)
+  const recordingEpochRef = useRef(0)
+  const recordingScopeKeyRef = useRef('')
+  recordingScopeKeyRef.current = recordingAnswerScopeKey({
+    ticketId: ticket?.id ?? '', questionId: ticket?.questions[questionIndex]?.questionId ?? '',
+    questionItemId: activeQuestionItemId, sectionId: ticket?.questions[questionIndex]?.sectionId ?? null,
+    slotId: ticket?.activeSlotId ?? null, followUpIndex: activeFollowUp?.followUpIndex ?? 0,
+  })
+  const [recordingEvidenceNotice, setRecordingEvidenceNotice] = useState('')
   const analyserFrameRef = useRef<number | null>(null)
   const liveAudioContextRef = useRef<AudioContext | null>(null)
   const speakerAudioContextRef = useRef<AudioContext | null>(null)
@@ -324,6 +342,7 @@ function App() {
     'blur' | 'event' | 'heartbeat-mic' | 'heartbeat-other' | 'agent' | null
   >(null)
   const refreshingLobbyRef = useRef(false)
+  const returningFromLobbyRef = useRef(false)
   const blurCountRef = useRef(0)
   const lastBlurAtRef = useRef(0)
   const ticketRef = useRef<StudentWorkstationTicket | null>(null)
@@ -446,12 +465,14 @@ function App() {
 
   const stopMicrophone = useCallback(() => {
     stopLiveLevelMonitor()
+    recordingEpochRef.current += 1
+    recordingSessionRef.current?.interrupt()
+    recordingSessionRef.current = null
     streamRef.current?.getTracks().forEach((track) => {
       track.onended = null
       track.stop()
     })
     streamRef.current = null
-    recorderRef.current = null
     recordingRef.current = false
     recordingStartedAtRef.current = null
     recordingPeakLevelRef.current = null
@@ -570,8 +591,11 @@ function App() {
     micTestRunIdRef.current += 1
     speakerTestRunIdRef.current += 1
     stopMicrophone()
+    setRecordingEvidenceNotice('')
     stopSpeakerTest()
     apiClient.clearSession()
+    enableFocusMonitoringRef.current = true
+    setEnableFocusMonitoring(true)
     ticketRef.current = null
     setTicket(null)
     completedMainIdsRef.current = []
@@ -719,6 +743,7 @@ function App() {
           )
         },
         onBlurCountSync: (serverBlurCount) => {
+          if (!enableFocusMonitoringRef.current) return
           if (serverBlurCount > blurCountRef.current) {
             blurCountRef.current = serverBlurCount
             setBlurCount(serverBlurCount)
@@ -842,15 +867,24 @@ function App() {
       setApiHealth('offline')
       return
     }
-    void checkApiHealth()
-      .then((response) => {
+    let checkInFlight = false
+    const refreshApiHealth = async () => {
+      if (checkInFlight) return
+      checkInFlight = true
+      try {
+        const response = await checkApiHealth()
         if (!cancelled) setApiHealth(response.online ? 'online' : 'offline')
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) setApiHealth('offline')
-      })
+      } finally {
+        checkInFlight = false
+      }
+    }
+    void refreshApiHealth()
+    const intervalId = window.setInterval(() => void refreshApiHealth(), API_HEALTH_RETRY_INTERVAL_MS)
     return () => {
       cancelled = true
+      window.clearInterval(intervalId)
     }
   }, [isOnline, runtimeInfo.apiBaseUrl, runtimeReady, screen])
 
@@ -858,7 +892,7 @@ function App() {
 
   const registerBlur = useCallback(
     async (eventType: string): Promise<void> => {
-      if (examTerminatedRef.current || getActiveScreen() !== 'exam') return
+      if (!enableFocusMonitoringRef.current || examTerminatedRef.current || getActiveScreen() !== 'exam') return
       const now = Date.now()
       if (now - lastBlurAtRef.current < 750) return
       lastBlurAtRef.current = now
@@ -896,9 +930,12 @@ function App() {
   useAntiCheatMonitor({
     active: screen === 'pre-check' || screen === 'lobby' || screen === 'exam',
     reportSecurityEvents: screen === 'lobby' || screen === 'exam',
+    enforceEnvironment: screen === 'exam',
     altTabTestMode: runtimeInfo.altTabTestMode,
     platform: runtimeInfo.platform,
     allowMultipleDisplays,
+    enableKeyboardLockdown,
+    enableFocusMonitoring,
     onWindowBlur: registerBlur,
     onSecurityEvent: appendAntiCheatLog,
     onSecuritySnapshot: setSecuritySnapshot,
@@ -924,6 +961,16 @@ function App() {
     },
     onServerSync: (response: KioskHeartbeatResponse) => {
       setAllowMultipleDisplays(response.allowMultipleDisplays === true)
+      const nextFocusMonitoring = response.enableFocusMonitoring !== false
+      if (enableFocusMonitoringRef.current !== nextFocusMonitoring) {
+        enableFocusMonitoringRef.current = nextFocusMonitoring
+        setEnableFocusMonitoring(nextFocusMonitoring)
+        if (!nextFocusMonitoring) setFocusShieldActive(false)
+        void window.kioskApi?.enterAuthenticatedMode?.({
+          enableKeyboardLockdown: enableKeyboardLockdownRef.current,
+          enableFocusMonitoring: nextFocusMonitoring,
+        })
+      }
       applyServerTime(response.serverUtcNow)
       const currentTicket = ticketRef.current
       if (
@@ -1039,10 +1086,10 @@ function App() {
     },
   })
 
-  const refreshSecuritySnapshot = useCallback(async () => {
+  const refreshSecuritySnapshot = useCallback(async (fresh = false) => {
     setScanningEnvironment(true)
     try {
-      const snapshot = await window.kioskApi?.getSecuritySnapshot()
+      const snapshot = await window.kioskApi?.getSecuritySnapshot(fresh)
       if (snapshot) {
         setSecuritySnapshot(snapshot)
         syncClientDeviceId(snapshot.deviceId)
@@ -1312,7 +1359,6 @@ function App() {
       setPassword('')
       setNewPassword('')
       await continueAfterAuthentication()
-      await window.kioskApi?.enterAuthenticatedMode?.()
     } catch (loginError) {
       if (sessionRevokedRef.current) return
       const conflict = classifyByodConflict(loginError)
@@ -1347,7 +1393,6 @@ function App() {
       setPassword('')
       setNewPassword('')
       await continueAfterAuthentication()
-      await window.kioskApi?.enterAuthenticatedMode?.()
     } catch (passwordError) {
       if (sessionRevokedRef.current) return
       apiClient.clearSession()
@@ -1414,13 +1459,41 @@ function App() {
     const loadedTicket = await apiClient.getCurrentTicket()
     const environmentPolicy = await apiClient
       .getKioskEnvironmentPolicy(loadedTicket.shiftId)
-      .catch(() => ({ shiftId: loadedTicket.shiftId, allowMultipleDisplays: false }))
+      .catch(() => ({
+        shiftId: loadedTicket.shiftId,
+        allowMultipleDisplays: false,
+        enableKeyboardLockdown: true,
+        enableFocusMonitoring: true,
+      }))
     setAllowMultipleDisplays(environmentPolicy.allowMultipleDisplays)
+    enableKeyboardLockdownRef.current = environmentPolicy.enableKeyboardLockdown
+    setEnableKeyboardLockdown(environmentPolicy.enableKeyboardLockdown)
+    enableFocusMonitoringRef.current = environmentPolicy.enableFocusMonitoring
+    setEnableFocusMonitoring(environmentPolicy.enableFocusMonitoring)
+    if (!environmentPolicy.enableFocusMonitoring) {
+      blurCountRef.current = 0
+      lastBlurAtRef.current = 0
+      setBlurCount(0)
+      setFocusShieldActive(false)
+    }
+    await window.kioskApi?.enterAuthenticatedMode?.({
+      enableKeyboardLockdown: enableKeyboardLockdownRef.current,
+      enableFocusMonitoring: enableFocusMonitoringRef.current,
+    })
     setTicket(loadedTicket)
     const serverTime = Date.parse(loadedTicket.serverTimeUtc)
     if (!Number.isFinite(serverTime)) throw new Error('Thời gian máy chủ trong vé thi không hợp lệ.')
     serverClockRef.current.sync(serverTime)
     setClockNow(serverTime)
+    try {
+      const summaries = await recordingEvidenceRepository.listSummaries(loadedTicket.id, apiClient.getDeviceId() ?? '')
+      const interruptedCount = summaries.filter((capture) => capture.state === 'RECORDING').length
+      setRecordingEvidenceNotice(interruptedCount > 0
+        ? `Có ${interruptedCount} bản ghi bị gián đoạn đang được giữ trên máy làm bằng chứng, không tự nộp thành câu trả lời. Hãy báo Giám thị nếu cần hỗ trợ.`
+        : '')
+    } catch {
+      setRecordingEvidenceNotice('Chưa thể kiểm tra bằng chứng ghi âm đã lưu trên máy. Dữ liệu hiện có chưa bị thay đổi; hãy báo Giám thị.')
+    }
     setCompletedMainIds([])
     completedMainIdsRef.current = []
     const initialSubmittedItemIds = loadedTicket.submittedQuestionItemIds ?? []
@@ -1447,7 +1520,8 @@ function App() {
     lastAutoSubmitAttemptRef.current = 0
     sectionTimeoutTriggeredRef.current = null
 
-    const initialBlurCount = typeof loadedTicket.violationCount === 'number' ? loadedTicket.violationCount : 0
+    const initialBlurCount = environmentPolicy.enableFocusMonitoring && typeof loadedTicket.violationCount === 'number'
+      ? loadedTicket.violationCount : 0
     blurCountRef.current = initialBlurCount
     lastBlurAtRef.current = 0
     setBlurCount(initialBlurCount)
@@ -1510,8 +1584,8 @@ function App() {
     const state = await apiClient.getTicketState(currentTicket.id)
     applyServerTime(state.serverUtcNow)
 
-    blurCountRef.current = state.violationCount
-    setBlurCount(state.violationCount)
+    blurCountRef.current = enableFocusMonitoringRef.current ? state.violationCount : 0
+    setBlurCount(blurCountRef.current)
 
     if (state.isKioskLocked) {
       if (submittedStatuses.has(state.status) && state.status !== 'LOCKED') {
@@ -1615,8 +1689,22 @@ function App() {
       audioContext.createMediaStreamSource(acquiredStream).connect(analyser)
       const samples = new Uint8Array(analyser.fftSize)
       const startedAt = performance.now()
-      const decibelSamples: number[] = []
+      const hasEnoughMicrophoneSignal = createMicrophoneSignalTracker()
       const testStream = acquiredStream
+      const finishMicrophoneTest = (isReady: boolean) => {
+        analyserFrameRef.current = null
+        setMicrophoneReady(isReady)
+        setTestingMic(false)
+        if (isReady) {
+          setNotice('Micro đã sẵn sàng · Đã thu được âm thanh.')
+        } else {
+          setError('Chưa thu đủ khoảng 2 giây âm thanh. Hãy nói rõ vào microphone và thử lại.')
+        }
+        if (liveAudioContextRef.current === audioContext) {
+          liveAudioContextRef.current = null
+        }
+        void audioContext.close().catch(() => undefined)
+      }
       const tick = () => {
         if (micTestRunIdRef.current !== runId || screenRef.current !== 'pre-check') {
           analyserFrameRef.current = null
@@ -1640,7 +1728,7 @@ function App() {
           setError('Microphone bị ngắt kết nối trong quá trình kiểm tra.')
           return
         }
-        const elapsed = Math.min(MIC_TEST_DURATION_SECONDS, Math.floor((performance.now() - startedAt) / 1000))
+        const elapsed = Math.min(MIC_TEST_TIMEOUT_SECONDS, Math.floor((performance.now() - startedAt) / 1000))
         analyser.getByteTimeDomainData(samples)
         let sum = 0
         for (const sample of samples) {
@@ -1649,31 +1737,14 @@ function App() {
         }
         const rms = Math.sqrt(sum / samples.length)
         const decibel = rms > 0 ? Math.max(0, Math.min(100, Math.round(20 * Math.log10(rms) + 100))) : 0
-        decibelSamples.push(decibel)
         setMicTestSeconds(elapsed)
         setMicLevel(decibel)
-        if (elapsed < MIC_TEST_DURATION_SECONDS) {
+        if (hasEnoughMicrophoneSignal(decibel, performance.now())) {
+          finishMicrophoneTest(true)
+        } else if (elapsed < MIC_TEST_TIMEOUT_SECONDS) {
           analyserFrameRef.current = requestAnimationFrame(tick)
         } else {
-          analyserFrameRef.current = null
-          const averageDecibel =
-            decibelSamples.length === 0
-              ? 0
-              : decibelSamples.reduce((acc, value) => acc + value, 0) / decibelSamples.length
-          const passingSamples = decibelSamples.filter((value) => value > MIC_TEST_MIN_DECIBELS).length
-          const passingRatio = decibelSamples.length === 0 ? 0 : passingSamples / decibelSamples.length
-          const isReady = averageDecibel > MIC_TEST_MIN_DECIBELS && passingRatio >= 0.6
-          setMicrophoneReady(isReady)
-          setTestingMic(false)
-          if (!isReady) {
-            setError('Không nhận được âm thanh. Hãy chọn microphone khác và thử lại.')
-          } else {
-            setNotice(`Micro đã sẵn sàng · trung bình ${Math.round(averageDecibel)} dB trong ${MIC_TEST_DURATION_SECONDS} giây.`)
-          }
-          if (liveAudioContextRef.current === audioContext) {
-            liveAudioContextRef.current = null
-          }
-          void audioContext.close().catch(() => undefined)
+          finishMicrophoneTest(false)
         }
       }
       if (analyserFrameRef.current !== null) {
@@ -1775,11 +1846,6 @@ function App() {
         }
       : current)
     return response
-  }
-
-  async function handleGetCheckInPhotoUrl(): Promise<string> {
-    if (!ticket) throw new Error('Không tìm thấy vé thi để xem ảnh.')
-    return (await apiClient.getCheckInPhotoUrl(ticket.id)).previewUrl
   }
 
   async function handleCameraUnavailable(details: string): Promise<void> {
@@ -2008,25 +2074,12 @@ function App() {
   function attachTrackDisconnectWatcher(stream: MediaStream): void {
     stream.getAudioTracks().forEach((track) => {
       track.onended = () => {
-        if (streamRef.current === stream) {
-          streamRef.current = null
-        }
+        if (streamRef.current !== stream) return
+        streamRef.current = null
         stopLiveLevelMonitor()
-        const activeRecorder = recorderRef.current
-        if (activeRecorder && activeRecorder.state === 'recording') {
-          if (!activeRecorder.onstop) {
-            activeRecorder.ondataavailable = null
-            activeRecorder.onstop = () => {
-              currentChunksRef.current = []
-            }
-          }
-          try {
-            activeRecorder.stop()
-          } catch {
-            // Ignore recorder stop errors on disconnected hardware.
-          }
-        }
-        recorderRef.current = null
+        recordingEpochRef.current += 1
+        recordingSessionRef.current?.interrupt()
+        recordingSessionRef.current = null
         recordingRef.current = false
         setRecording(false)
         if (ticketRef.current && !submittedStatuses.has(ticketRef.current.status)) {
@@ -2038,29 +2091,56 @@ function App() {
   }
 
   async function beginQuestionRecording(): Promise<void> {
+    if (recordingStartInFlightRef.current || recordingRef.current) return
     if (!supportsRequiredRecordingFormat()) {
       setError('Thiết bị không hỗ trợ định dạng ghi âm WebM bắt buộc. Không thể bắt đầu ghi âm.')
       return
     }
-    let stream = streamRef.current
-    if (!hasLiveAudioTrack(stream)) {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: selectedAudioConstraints() })
-        streamRef.current = stream
-      } catch (micError) {
-        setError(errorMessage(micError))
-        return
-      }
-    }
+    const currentTicket = ticketRef.current
+    const question = currentTicket?.questions[questionIndex]
+    const deviceId = apiClient.getDeviceId()
+    if (!currentTicket || !question || !deviceId) return
+    recordingStartInFlightRef.current = true
+    const epoch = recordingEpochRef.current
+    const answerScopeKey = recordingScopeKeyRef.current
+    const slotId = currentTicket.activeSlotId ?? null
+    const isCurrent = () => recordingEpochRef.current === epoch &&
+      !examTerminatedRef.current && screenRef.current === 'exam' &&
+      !sectionTransitionInFlightRef.current && !submitInFlightRef.current &&
+      recordingScopeKeyRef.current === answerScopeKey &&
+      ticketRef.current?.id === currentTicket.id && (ticketRef.current?.activeSlotId ?? null) === slotId
+    const captureId = crypto.randomUUID()
     try {
-      attachTrackDisconnectWatcher(stream)
-      const recorder = new MediaRecorder(stream, { mimeType: REQUIRED_RECORDING_MIME_TYPE })
-      currentChunksRef.current = []
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) currentChunksRef.current.push(event.data)
+      let stream = streamRef.current
+      if (!hasLiveAudioTrack(stream)) {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: selectedAudioConstraints() })
+        if (!isCurrent()) { stream.getTracks().forEach((track) => track.stop()); return }
+        streamRef.current = stream
       }
-      recorderRef.current = recorder
-      recorder.start(250)
+      attachTrackDisconnectWatcher(stream)
+      const session = await startEvidenceAudioRecorder({
+        stream,
+        repository: recordingEvidenceRepository,
+        metadata: {
+          captureId, ticketId: currentTicket.id, studentId: currentTicket.studentId,
+          shiftId: currentTicket.shiftId, deviceId, questionId: question.questionId,
+          questionItemId: activeQuestionItemId, sectionId: question.sectionId ?? null,
+          slotId, followUpIndex: activeFollowUp?.followUpIndex ?? 0,
+          parentSubmissionId: activeFollowUp?.parentSubmissionId ?? null,
+          followUpPrompt: activeFollowUp?.prompt ?? null,
+          startedAtUtc: new Date(serverNow()).toISOString(), mimeType: REQUIRED_RECORDING_MIME_TYPE,
+        },
+        canStart: isCurrent,
+        onFailure: () => { if (isCurrent()) setError(RECORDING_EVIDENCE_FAILURE_MESSAGE) },
+        onStopped: () => {
+          if (recordingSessionRef.current?.captureId !== captureId) return
+          recordingRef.current = false
+          setRecording(false)
+          stopLiveLevelMonitor()
+        },
+      })
+      if (!isCurrent()) { session.interrupt(); return }
+      recordingSessionRef.current = session
       recordingStartedAtRef.current = performance.now()
       recordingPeakLevelRef.current = null
       startLiveLevelMonitor(stream)
@@ -2068,53 +2148,39 @@ function App() {
       setRecording(true)
       setQuestionStartedAt(serverNow())
     } catch (recordError) {
-      recorderRef.current = null
-      recordingRef.current = false
-      setRecording(false)
-      stopLiveLevelMonitor()
-      setError(errorMessage(recordError))
+      if (isCurrent()) {
+        recordingSessionRef.current = null
+        recordingRef.current = false
+        setRecording(false)
+        stopLiveLevelMonitor()
+        setError(errorMessage(recordError))
+      }
+    } finally {
+      recordingStartInFlightRef.current = false
     }
   }
 
-  function stopQuestionRecording(): Promise<Blob> {
+  async function stopQuestionRecording(expectedScopeKey = recordingScopeKeyRef.current): Promise<Blob> {
     stopLiveLevelMonitor()
-    const recorder = recorderRef.current
-    if (!recorder || recorder.state === 'inactive') {
-      const blob = new Blob(currentChunksRef.current, { type: 'audio/webm' })
-      currentChunksRef.current = []
-      recorderRef.current = null
-      recordingRef.current = false
-      setRecording(false)
-      return Promise.resolve(blob)
-    }
-    return new Promise((resolve) => {
-      let settled = false
-      let fallbackTimer: number | undefined
-      const finalize = () => {
-        if (settled) return
-        settled = true
-        if (fallbackTimer !== undefined) {
-          window.clearTimeout(fallbackTimer)
-        }
-        const blob = new Blob(currentChunksRef.current, { type: 'audio/webm' })
-        currentChunksRef.current = []
-        recorderRef.current = null
+    const session = recordingSessionRef.current
+    if (!session) return new Blob([], { type: REQUIRED_RECORDING_MIME_TYPE })
+    try {
+      if (session.answerScopeKey !== expectedScopeKey) {
+        session.interrupt()
+        throw new Error('Bản ghi thuộc câu khác; chỉ giữ làm bằng chứng. Hãy báo Giám thị.')
+      }
+      return await session.stop()
+    } finally {
+      if (recordingSessionRef.current === session) {
+        recordingSessionRef.current = null
         recordingRef.current = false
         setRecording(false)
-        resolve(blob)
       }
-      recorder.onstop = finalize
-      recorder.onerror = finalize
-      fallbackTimer = window.setTimeout(finalize, 2_000)
-      try {
-        recorder.stop()
-      } catch {
-        finalize()
-      }
-    })
+    }
   }
 
   async function startExam(): Promise<void> {
+    if (returningFromLobbyRef.current) return
     if (!ticket || !microphoneReady) return
     if (!supportsRequiredRecordingFormat()) {
       setMicrophoneReady(false)
@@ -2141,7 +2207,13 @@ function App() {
       setBusy(true)
       try {
         const started = await apiClient.startExam(ticket.id)
-        const refreshedTicket = await apiClient.getCurrentTicket()
+        let refreshedTicket = ticket
+        try {
+          refreshedTicket = await apiClient.getCurrentTicket()
+          applyServerTime(refreshedTicket.serverTimeUtc)
+        } catch {
+          setNotice('Đã bắt đầu bài thi. Kết nối đang được khôi phục; bài làm vẫn tiếp tục trên thiết bị này.')
+        }
         const startedTicket: StudentWorkstationTicket = {
           ...refreshedTicket,
           examStartedAt: started.examStartedAt,
@@ -2150,13 +2222,23 @@ function App() {
           activeSlotId: started.activeSlotId,
           activeSlotDeadlineUtc: started.activeSlotDeadlineUtc,
         }
+        ticketRef.current = startedTicket
         setTicket(startedTicket)
         if (started.autoSubmittedOnTimeout) {
           await transitionToSubmitted(ticket.id)
           return
         }
       } catch (startError) {
-        setError(errorMessage(startError))
+        const conflict = classifyByodConflict(startError)
+        if (conflict) {
+          handleByodConflict(conflict, describeByodConflict(conflict))
+        } else if (isTicketLockedError(startError)) {
+          lockWithReason('SERVER_LOCKED', errorMessage(startError))
+        } else if (isKioskUpgradeRequiredError(startError)) {
+          lockWithReason('SERVER_LOCKED', describeKioskUpgradeRequired(startError, runtimeInfo.kioskVersion))
+        } else {
+          setError(errorMessage(startError))
+        }
         return
       } finally {
         setBusy(false)
@@ -2190,7 +2272,9 @@ function App() {
       generatingFollowUp ||
       transcriptReviewPending ||
       submitInFlightRef.current ||
-      completeQuestionPromiseRef.current
+      completeQuestionPromiseRef.current ||
+      sectionTransitionInFlightRef.current ||
+      recordingStartInFlightRef.current
     ) {
       return
     }
@@ -2226,6 +2310,7 @@ function App() {
   function handleSelectQuestionItem(questionItemId: string): void {
     if (
       busyRef.current ||
+      recordingStartInFlightRef.current ||
       recordingRef.current ||
       transcribing ||
       generatingFollowUp ||
@@ -2298,7 +2383,10 @@ function App() {
           const captureDurationMs =
             recordingStartedAtRef.current === null ? 0 : performance.now() - recordingStartedAtRef.current
           const capturePeakLevel = recordingPeakLevelRef.current
-          audio = await stopQuestionRecording()
+          audio = await stopQuestionRecording(recordingAnswerScopeKey({
+            ticketId: ticket.id, questionId: question.questionId, questionItemId: activeQuestionItemId,
+            sectionId: question.sectionId ?? null, slotId: answerScopeSlotId, followUpIndex: currentFollowUpIndex,
+          }))
           recordingStartedAtRef.current = null
           recordingPeakLevelRef.current = null
           if (!isAutoBufferFinalize) {
@@ -2569,12 +2657,14 @@ function App() {
 
         // Check AI Follow-Up if enabled and allowed
         const scopeHasFollowUpTime = canRequestFollowUpForActiveScope(ticket, serverNow())
+        let followUpWasRequested = false
         if (
           answerScopeIsCurrent() &&
           answerResult.canRequestFollowUp &&
           questionPolicy.hasFollowUp &&
           scopeHasFollowUpTime
         ) {
+          followUpWasRequested = true
           setGeneratingFollowUp(true)
           setNotice('Đang chuẩn bị câu hỏi phụ. Câu trả lời của bạn đã được ghi nhận.')
           followUpAbortControllerRef.current?.abort()
@@ -2665,6 +2755,9 @@ function App() {
                 finalTranscript,
               }
             }
+            if (answerScopeIsCurrent()) {
+              setNotice(followUpCompletionNotice(followUpResponse.outcome))
+            }
           } catch (followUpError) {
             if (followUpError instanceof Error && followUpError.name === 'AbortError') {
               if (answerScopeIsCurrent()) {
@@ -2706,9 +2799,6 @@ function App() {
               finalTranscript,
             }
           }
-          if (answerScopeIsCurrent()) {
-            setNotice('Câu trả lời đã được lưu. Bài này không có thêm câu hỏi phụ; bạn có thể sang Bài tiếp theo.')
-          }
         }
 
         if ((ticketRef.current?.activeSlotId ?? null) !== answerScopeSlotId) {
@@ -2726,7 +2816,7 @@ function App() {
           transcriptDraftRef.current = ''
           setInitialTranscript('')
           setTranscriptDraft('')
-          setNotice(ticket.activeSlotId
+          if (!followUpWasRequested) setNotice(ticket.activeSlotId
             ? 'Câu trả lời đã được lưu. Bạn có thể sang Bài tiếp theo.'
             : ticket.activeSectionId
               ? 'Đã hoàn thành các câu hỏi trong Phần hiện tại. Bạn có thể hoàn thành Phần để tiếp tục.'
@@ -3287,6 +3377,7 @@ function App() {
       (slot) => slot.slotId === currentTicket.activeSlotId || slot.status === 'IN_PROGRESS',
     )
     if (!currentTicket || !activeSlot || sectionTransitionInFlightRef.current) return
+    recordingEpochRef.current += 1
     followUpAbortControllerRef.current?.abort()
     followUpAbortControllerRef.current = null
     followUpScopeRef.current = null
@@ -3383,6 +3474,7 @@ function App() {
     }
     const activeSection = getActiveSectionState(currentTicket)
     if (!activeSection || activeSection.status !== 'IN_PROGRESS') return
+    recordingEpochRef.current += 1
 
     followUpAbortControllerRef.current?.abort()
     followUpAbortControllerRef.current = null
@@ -3474,6 +3566,7 @@ function App() {
       screenRef.current === 'submitted'
 
     submitInFlightRef.current = true
+    recordingEpochRef.current += 1
     setBusy(true)
     setError('')
     setNotice('Đang kiểm tra và nộp bài thi. Vui lòng giữ nguyên màn hình…')
@@ -3583,6 +3676,34 @@ function App() {
       setError(errorMessage(submitError))
     } finally {
       submitInFlightRef.current = false
+      setBusy(false)
+    }
+  }
+
+  async function handleReturnToSignInFromLobby(): Promise<void> {
+    const currentTicket = ticketRef.current
+    if (screenRef.current !== 'lobby' || !currentTicket || busy || returningFromLobbyRef.current) return
+    if (currentTicket.examStartedAt || pendingTurnDraftsCount > 0) return
+    returningFromLobbyRef.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const state = await apiClient.getCurrentTicket()
+      if (screenRef.current !== 'lobby' || ticketRef.current?.id !== currentTicket.id) return
+      if (state.id !== currentTicket.id) {
+        setError('Vé thi đã thay đổi. Hãy làm mới trạng thái hoặc báo Giám thị.')
+        return
+      }
+      if (state.examStartedAt || ticketRef.current.examStartedAt) {
+        setError('Bài thi đã bắt đầu. Hãy tiếp tục làm bài hoặc báo Giám thị để được hỗ trợ.')
+        return
+      }
+      // Clear only the client session. Keep the Server ticket, attendance, device binding and local evidence.
+      handleReturnToSignInFromBlocked()
+    } catch (returnError) {
+      setError(errorMessage(returnError))
+    } finally {
+      returningFromLobbyRef.current = false
       setBusy(false)
     }
   }
@@ -3840,7 +3961,6 @@ function App() {
               recordingFormatSupported={supportsRequiredRecordingFormat()}
               audioDevices={audioDevices}
               selectedAudioDeviceId={selectedAudioDeviceId}
-              micTestSeconds={micTestSeconds}
               micLevel={micLevel}
               displayCount={runtimeInfo.displayCount}
               allowMultipleDisplays={allowMultipleDisplays}
@@ -3849,6 +3969,7 @@ function App() {
               platform={runtimeInfo.platform}
               securitySnapshot={securitySnapshot}
               scanningEnvironment={scanningEnvironment}
+              onRefreshEnvironment={() => refreshSecuritySnapshot(true)}
               testingMic={testingMic}
               busy={busy}
               onTest={startMicrophoneTest}
@@ -3857,7 +3978,6 @@ function App() {
               checkInPhotoPolicy={ticket?.checkInPhotoPolicy}
               directCheckInVerificationStatus={ticket?.directCheckInVerificationStatus}
               onUploadCheckInPhoto={handleUploadCheckInPhoto}
-              onGetCheckInPhotoUrl={handleGetCheckInPhotoUrl}
               onCameraUnavailable={handleCameraUnavailable}
               onCheckIn={handleCheckIn}
               onReturnToSignIn={handleReturnToSignInFromBlocked}
@@ -3875,6 +3995,7 @@ function App() {
                 pendingTurnDraftsCount === 0
               }
               refreshingTicket={refreshingLobbyTicket}
+              busy={busy}
               mediaCacheState={mediaCacheState}
               onStart={startExam}
               onResumeSubmit={() => submitExam(false)}
@@ -3883,12 +4004,13 @@ function App() {
                 setError('')
                 setMediaCacheRetryToken((current) => current + 1)
               }}
-              onReturnToSignIn={handleReturnToSignInFromBlocked}
+              onReturnToSignIn={handleReturnToSignInFromLobby}
             />
           ) : null}
 
           {screen === 'exam' && ticket && currentQuestion ? (
             <ExamScreen
+              recordingEvidenceNotice={recordingEvidenceNotice}
               ticket={ticket}
               studentName={studentName}
               studentCode={studentCode}
@@ -3910,12 +4032,7 @@ function App() {
               remainingSeconds={getExamRemainingSeconds(ticket, clockNow)}
               examRemainingSeconds={getExamRemainingSeconds(ticket, clockNow)}
               sectionRemainingSeconds={getSectionRemainingSeconds(ticket, clockNow)}
-              slotRemainingSeconds={(() => {
-                const slot = ticket.slotStates?.find((item) => item.slotId === ticket.activeSlotId || item.status === 'IN_PROGRESS')
-                if (!slot) return null
-                if (slot.deadlineUtc) return Math.max(0, Math.ceil((Date.parse(slot.deadlineUtc) - clockNow) / 1000))
-                return slot.remainingSeconds ?? null
-              })()}
+              slotRemainingSeconds={getSlotRemainingSeconds(ticket, clockNow, currentQuestion.structureSlotId)}
               isOnline={isOnline}
               pendingTurnDraftsCount={pendingTurnDraftsCount}
               transcriptReviewPending={transcriptReviewPending}
@@ -4006,6 +4123,6 @@ function App() {
 }
 
 export default App
-const MIC_TEST_DURATION_SECONDS = 3
-const MIC_TEST_MIN_DECIBELS = 50
+const MIC_TEST_TIMEOUT_SECONDS = 5
 const SPEAKER_TEST_DURATION_SECONDS = 5
+const API_HEALTH_RETRY_INTERVAL_MS = 5_000

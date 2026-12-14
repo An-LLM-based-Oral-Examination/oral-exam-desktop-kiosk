@@ -19,7 +19,7 @@ test('DK-09 audio guard rejects short, silent, and exact prompt-echo captures co
   assert.match(describeAudioGuardFailure('TOO_SHORT'), /1,5 giây/)
 })
 
-test('DK-09 sign-in hides API/device diagnostics, keeps version, and enters fullscreen after authentication', () => {
+test('DK-09 sign-in hides diagnostics and expands authenticated windows according to focus policy', () => {
   const html = renderToStaticMarkup(React.createElement(SignInScreen, {
     username: '', password: '', newPassword: '', mustChangePassword: false, busy: false,
     runtimeReady: true, appVersion: '0.1.1', isKioskMode: true,
@@ -39,18 +39,19 @@ test('DK-09 sign-in hides API/device diagnostics, keeps version, and enters full
   const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   assert.match(mainSource, /width: 620/)
   assert.match(mainSource, /ipcMain\.handle\('enter-authenticated-mode'/)
-  assert.match(mainSource, /mainWindow\.setFullScreen\(true\)/)
+  assert.match(mainSource, /mainWindow\.setFullScreen\(focusMonitoringEnabled\)/)
+  assert.match(mainSource, /if \(!focusMonitoringEnabled\) mainWindow\.maximize\(\)/)
   assert.match(mainSource, /ipcMain\.handle\('enter-sign-in-mode'/)
   assert.match(mainSource, /authenticatedWindowMode = false/)
   assert.match(mainSource, /mainWindow\.setFullScreen\(false\)/)
   assert.match(mainSource, /mainWindow\.setSize\(620, 760\)/)
-  assert.match(preloadSource, /enterAuthenticatedMode:.*enter-authenticated-mode/)
+  assert.match(preloadSource, /enterAuthenticatedMode:[\s\S]*enter-authenticated-mode/)
   assert.match(preloadSource, /enterSignInMode:.*enter-sign-in-mode/)
-  assert.match(appSource, /await window\.kioskApi\?\.enterAuthenticatedMode\?\.\(\)/)
+  assert.match(appSource, /await window\.kioskApi\?\.enterAuthenticatedMode\?\.\(\{/)
   assert.match(appSource, /screen === 'sign-in'[\s\S]*enterSignInMode/)
   assert.ok(
     appSource.indexOf('await continueAfterAuthentication()') <
-      appSource.indexOf('await window.kioskApi?.enterAuthenticatedMode?.()'),
+      appSource.indexOf('await window.kioskApi?.enterAuthenticatedMode?.({'),
     'window must enter fullscreen only after the ticket is loaded successfully',
   )
   assert.match(appSource, /catch \(loginError\)[\s\S]*enterSignInMode/)
@@ -58,7 +59,8 @@ test('DK-09 sign-in hides API/device diagnostics, keeps version, and enters full
   const examSource = readFileSync(new URL('../src/screens/ExamScreen.tsx', import.meta.url), 'utf8')
   assert.match(examSource, /Nộp bài và khóa phiên thi\?/)
   assert.match(examSource, /pendingTurnDraftsCount > 0/)
-  assert.match(examSource, /Đã kết nối.*Mất kết nối — bài làm vẫn được lưu/s)
+  const sessionInfoSource = readFileSync(new URL('../src/components/ExamSessionInfo.tsx', import.meta.url), 'utf8')
+  assert.match(sessionInfoSource, /Đã kết nối.*Mất kết nối — bài làm vẫn được lưu/s)
 })
 
 test('DK-10 packaged kiosk enables OS content protection, strict CSP, and expanded Windows signals', () => {

@@ -7,7 +7,10 @@ public sealed class KeyboardLockdownService : IDisposable
 {
     private const int WhKeyboardLl = 13;
     private const int WmKeyDown = 0x0100;
+    private const int WmKeyUp = 0x0101;
     private const int WmSysKeyDown = 0x0104;
+    private const int WmSysKeyUp = 0x0105;
+    private const uint LlkhfAltDown = 0x20;
     private const int WmQuit = 0x0012;
     private const int VkTab = 0x09;
     private const int VkEscape = 0x1B;
@@ -54,23 +57,28 @@ public sealed class KeyboardLockdownService : IDisposable
 
     private void RunMessageLoop()
     {
-        _hookThreadId = GetCurrentThreadId();
-        _hookHandle = SetWindowsHookEx(WhKeyboardLl, _hookCallback, GetModuleHandle(null), 0);
-        if (_hookHandle == nint.Zero)
-        {
-            _startupError = new Win32Exception(Marshal.GetLastWin32Error());
-            _started.Set();
-            return;
-        }
-
-        _started.Set();
         try
         {
+            _hookThreadId = GetCurrentThreadId();
+            _hookHandle = SetWindowsHookEx(WhKeyboardLl, _hookCallback, GetModuleHandle(null), 0);
+            if (_hookHandle == nint.Zero)
+            {
+                _startupError = new Win32Exception(Marshal.GetLastWin32Error());
+                _started.Set();
+                return;
+            }
+
+            _started.Set();
             while (GetMessage(out var message, nint.Zero, 0, 0) > 0)
             {
                 TranslateMessage(ref message);
                 DispatchMessage(ref message);
             }
+        }
+        catch (Exception ex)
+        {
+            _startupError = ex;
+            _started.Set();
         }
         finally
         {
@@ -81,10 +89,10 @@ public sealed class KeyboardLockdownService : IDisposable
 
     private nint HandleKeyboardEvent(int code, nint wParam, nint lParam)
     {
-        if (code >= 0 && (wParam == WmKeyDown || wParam == WmSysKeyDown))
+        if (code >= 0 && (wParam == WmKeyDown || wParam == WmKeyUp || wParam == WmSysKeyDown || wParam == WmSysKeyUp))
         {
             var data = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
-            if (ShouldBlock((int)data.VirtualKeyCode)) return 1;
+            if (ShouldBlock((int)data.VirtualKeyCode, (data.Flags & LlkhfAltDown) != 0)) return 1;
         }
         return CallNextHookEx(_hookHandle, code, wParam, lParam);
     }
@@ -93,14 +101,14 @@ public sealed class KeyboardLockdownService : IDisposable
     {
         if (key is VkLWin or VkRWin || winDown) return true;
         if (altDown && key is VkTab or VkEscape or VkF4) return true;
-        if (controlDown && key == VkEscape) return true;
-        return controlDown && shiftDown && key == VkEscape;
+        _ = shiftDown;
+        return controlDown && key == VkEscape;
     }
 
-    private static bool ShouldBlock(int key) => ShouldBlock(
+    private static bool ShouldBlock(int key, bool eventAltDown) => ShouldBlock(
         key,
         IsKeyDown(VkLWin) || IsKeyDown(VkRWin),
-        IsKeyDown(VkMenu),
+        eventAltDown,
         IsKeyDown(VkControl),
         IsKeyDown(VkShift));
 
@@ -153,7 +161,7 @@ public sealed class KeyboardLockdownService : IDisposable
     private static extern nint DispatchMessage(ref NativeMessage message);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PostThreadMessage(uint threadId, uint message, nint wParam, nint lParam);
-    [DllImport("user32.dll")]
+    [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern nint GetModuleHandle(string? moduleName);

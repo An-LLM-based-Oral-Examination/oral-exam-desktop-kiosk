@@ -1,3 +1,4 @@
+import { createFakeIndexedDb } from './helpers/fake-indexeddb.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -16,102 +17,6 @@ function jsonResponse(body, status = 200) {
     status,
     headers: { 'content-type': 'application/json' },
   })
-}
-
-function createFakeIndexedDb() {
-  const databases = new Map()
-
-  function createObjectStoreWrapper(storeDef) {
-    return {
-      keyPath: storeDef.keyPath,
-      indexNames: { contains: (name) => storeDef.indexes.has(name) },
-      createIndex(name, keyPath) {
-        storeDef.indexes.set(name, keyPath)
-        return { name, keyPath }
-      },
-      put(value) {
-        const req = { result: undefined, error: null, onsuccess: null, onerror: null }
-        queueMicrotask(() => {
-          const key = value[storeDef.keyPath]
-          storeDef.records.set(key, value)
-          req.result = key
-          req.onsuccess?.({ target: req })
-        })
-        return req
-      },
-      get(key) {
-        const req = { result: undefined, error: null, onsuccess: null, onerror: null }
-        queueMicrotask(() => {
-          req.result = storeDef.records.get(key)
-          req.onsuccess?.({ target: req })
-        })
-        return req
-      },
-      delete(key) {
-        const req = { result: undefined, error: null, onsuccess: null, onerror: null }
-        queueMicrotask(() => {
-          storeDef.records.delete(key)
-          req.onsuccess?.({ target: req })
-        })
-        return req
-      },
-      index(name) {
-        const indexKeyPath = storeDef.indexes.get(name)
-        return {
-          getAll(filterValue) {
-            const req = { result: [], error: null, onsuccess: null, onerror: null }
-            queueMicrotask(() => {
-              req.result = Array.from(storeDef.records.values()).filter(
-                (item) => item[indexKeyPath] === filterValue,
-              )
-              req.onsuccess?.({ target: req })
-            })
-            return req
-          },
-        }
-      },
-    }
-  }
-
-  return {
-    open(name, version) {
-      const req = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null }
-      queueMicrotask(() => {
-        let dbState = databases.get(name)
-        const isUpgrade = !dbState || dbState.version < version
-        if (!dbState) {
-          dbState = { version, stores: new Map() }
-          databases.set(name, dbState)
-        }
-        const dbWrapper = {
-          version,
-          objectStoreNames: { contains: (storeName) => dbState.stores.has(storeName) },
-          createObjectStore(storeName, opts) {
-            const storeDef = { keyPath: opts.keyPath, indexes: new Map(), records: new Map() }
-            dbState.stores.set(storeName, storeDef)
-            return createObjectStoreWrapper(storeDef)
-          },
-          transaction(storeName) {
-            return {
-              objectStore(targetName) {
-                const storeDef = dbState.stores.get(targetName ?? storeName)
-                if (!storeDef) throw new Error(`Missing store: ${targetName ?? storeName}`)
-                return createObjectStoreWrapper(storeDef)
-              },
-            }
-          },
-          close() {},
-        }
-        req.result = dbWrapper
-        if (isUpgrade) {
-          dbState.version = version
-          req.onupgradeneeded?.({ target: req })
-        }
-        req.onsuccess?.({ target: req })
-      })
-      return req
-    },
-  }
 }
 
 function createFakeDomEnvironment() {
@@ -576,7 +481,7 @@ test('B5: SignInScreen gates login until runtime-info resolves and preserves aut
     const id = rafId
     const timer = setTimeout(() => {
       rafTimers.delete(id)
-      fakePerfNow += 31_000
+      fakePerfNow += 100
       cb(fakePerfNow)
     }, 1)
     rafTimers.set(id, timer)
@@ -759,8 +664,12 @@ test('B5: SignInScreen gates login until runtime-info resolves and preserves aut
     // Run mic test & check-in: auth token MUST still be intact and checkIn MUST send the synced deviceId
     await act(async () => {
       dom.clickEl(dom.findButton(container, 'Kiểm tra'))
-      await new Promise((r) => setTimeout(r, 20))
     })
+    // Render each fake-clock sampling step before inspecting readiness.
+    for (let frame = 0; frame < 100 && !dom.findButton(container, 'Kiểm tra lại'); frame++) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 5)) })
+    }
+    assert.ok(dom.findButton(container, 'Kiểm tra lại'), 'Microphone must pass after two seconds of sampled sound')
     await act(async () => {
       dom.clickEl(dom.findButton(container, 'Hoàn tất kiểm tra và vào phòng chờ'))
       await new Promise((r) => setTimeout(r, 20))
@@ -1247,6 +1156,7 @@ test('M4 Security: upload-audio-to-r2 hardening, single-instance lock, and trust
 
   const setupMain = ({ singleInstanceLockResult = true, isPackaged = true } = {}) => {
     const ipcHandlers = new Map()
+    const windowListeners = new Map()
     const appListeners = new Map()
     const fetchCalls = []
     let quitCount = 0
@@ -1256,13 +1166,14 @@ test('M4 Security: upload-audio-to-r2 hardening, single-instance lock, and trust
     let enforceCount = 0
     let fullScreen = false
     let kiosk = false
+    let maximized = false
     const windowModeCalls = []
     const fakeWindow = {
       isDestroyed: () => false,
       isFullScreen: () => fullScreen,
       isMinimized: () => true,
       isKiosk: () => kiosk,
-      isMaximized: () => false,
+      isMaximized: () => maximized,
       restore: () => {
         enforceCount += 1
       },
@@ -1273,9 +1184,12 @@ test('M4 Security: upload-audio-to-r2 hardening, single-instance lock, and trust
       },
       setKiosk: (value) => {
         kiosk = value
+        // Electron's kiosk transition also changes native fullscreen state.
+        fullScreen = value
         windowModeCalls.push(['kiosk', value])
       },
-      unmaximize: () => windowModeCalls.push(['unmaximize']),
+      maximize: () => { maximized = true; windowModeCalls.push(['maximize']) },
+      unmaximize: () => { maximized = false; windowModeCalls.push(['unmaximize']) },
       setSize: (width, height) => windowModeCalls.push(['size', width, height]),
       center: () => windowModeCalls.push(['center']),
       setContentProtection: () => {},
@@ -1292,7 +1206,7 @@ test('M4 Security: upload-audio-to-r2 hardening, single-instance lock, and trust
         on: () => {},
       },
       once: () => {},
-      on: () => {},
+      on: (event, listener) => { windowListeners.set(event, listener) },
       loadURL: async () => {},
       loadFile: async () => {},
     }
@@ -1366,6 +1280,7 @@ test('M4 Security: upload-audio-to-r2 hardening, single-instance lock, and trust
     require(mainBundlePath)
     return {
       ipcHandlers,
+      windowListeners,
       appListeners,
       fetchCalls,
       fakeWindow,
@@ -1433,9 +1348,29 @@ test('M4 Security: upload-audio-to-r2 hardening, single-instance lock, and trust
       assert.equal(await env.ipcHandlers.get('enter-authenticated-mode')(trustedEvent), true)
       assert.equal(env.isFullScreen(), true)
       assert.equal(env.isKiosk(), true)
+      // DEMO must actually release window focus trapping, independently of keyboard policy.
+      assert.equal(await env.ipcHandlers.get('enter-authenticated-mode')(trustedEvent, {
+        enableFocusMonitoring: false, enableKeyboardLockdown: false,
+      }), true)
+      assert.equal(env.isKiosk(), false)
+      assert.equal(env.fakeWindow.isMaximized(), true, 'DEMO pre-check must expand after kiosk is disabled')
+      assert.equal(env.isFullScreen(), false, 'DEMO uses a normal maximized window')
+      assert.ok(env.getWindowModeCalls().some(call => call[0] === 'alwaysOnTop' && call[1] === false))
+      const beforeDemoBlur = env.getEnforceCount()
+      env.windowListeners.get('blur')?.()
+      env.windowListeners.get('minimize')?.()
+      env.windowListeners.get('leave-full-screen')?.()
+      await new Promise(resolve => setTimeout(resolve, 5))
+      assert.equal(env.getEnforceCount(), beforeDemoBlur, 'DEMO must not reclaim focus after blur/minimize/fullscreen exit')
+      assert.equal(await env.ipcHandlers.get('enter-authenticated-mode')(trustedEvent), true)
+      const beforeStrictBlur = env.getEnforceCount()
+      env.windowListeners.get('blur')?.()
+      await new Promise(resolve => setTimeout(resolve, 5))
+      assert.ok(env.getEnforceCount() > beforeStrictBlur, 'Missing policy restores strict focus enforcement')
       assert.equal(await env.ipcHandlers.get('enter-sign-in-mode')(trustedEvent), true)
       assert.equal(env.isFullScreen(), false)
       assert.equal(env.isKiosk(), false)
+      assert.equal(env.fakeWindow.isMaximized(), false)
       assert.deepEqual(env.getWindowModeCalls().slice(-2), [['center'], ['focus']])
       assert.ok(env.getWindowModeCalls().some((call) => call[0] === 'size' && call[1] === 620 && call[2] === 760))
 
