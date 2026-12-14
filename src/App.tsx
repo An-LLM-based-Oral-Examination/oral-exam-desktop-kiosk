@@ -2977,6 +2977,8 @@ function App() {
     )
     const objectUrl = await createCachedMediaObjectUrl(currentTicket.id, objectKey)
     try {
+      if (examTerminatedRef.current || screenRef.current !== 'exam' || ticketRef.current?.id !== currentTicket.id ||
+          ticketRef.current.activeSlotId !== currentTicket.activeSlotId) return
       const audio = new Audio(objectUrl)
       await new Promise<void>((resolve, reject) => {
         audio.onended = () => resolve()
@@ -4051,7 +4053,17 @@ function App() {
               onSaveWritingLocal={saveWritingLocalDraft}
               onSaveWriting={saveWritingAnswer}
               onWritingTextChange={handleWritingTextChange}
-              onPlayMedia={playCachedExamMedia}
+              onPlayMedia={async (objectKey) => {
+                try {
+                  await playCachedExamMedia(objectKey)
+                } catch (playError) {
+                  if (screenRef.current === 'exam') {
+                    setError(playError instanceof TypeError
+                      ? 'Chưa xác nhận được lượt nghe. Vui lòng kiểm tra kết nối và nhấn nghe lại.'
+                      : toStudentMessage(errorMessage(playError)))
+                  }
+                }
+              }}
               onTranscript={handleTranscriptChange}
               onRestoreOriginalTranscript={handleRestoreOriginalTranscript}
               onComplete={async () => {

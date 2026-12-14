@@ -272,6 +272,7 @@ export class ApiClient {
   private storedUser: LoginResponse['user'] | null = null
   private sessionRevoked = false
   private sessionEpoch = 0
+  private readonly audioAttempts = new Map<string, { id: string; inFlight: boolean }>()
 
   constructor(options: ApiClientOptions) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl)
@@ -332,6 +333,7 @@ export class ApiClient {
 
   clearSession(): void {
     this.sessionEpoch += 1
+    this.audioAttempts.clear()
     this.refreshPromise = null
     this.accessToken = null
     this.refreshTokenValue = null
@@ -355,6 +357,7 @@ export class ApiClient {
       skipRefresh: true,
     })
     this.sessionEpoch += 1
+    this.audioAttempts.clear()
     this.setSession(response)
     this.setUser(response.user)
     return response
@@ -599,11 +602,29 @@ export class ApiClient {
   }
 
   async consumeSlotAudioPlay(ticketId: string, slotId: string, clientAttemptId?: string): Promise<ConsumeSlotAudioPlayResponse> {
-    const payload = await this.request<unknown>(
-      `/official-exams/tickets/${encodeURIComponent(ticketId)}/slots/${encodeURIComponent(slotId)}/consume-audio-play`,
-      { method: 'POST', body: clientAttemptId ? { clientAttemptId } : {} },
-    )
-    return normalizeConsumeSlotAudioPlayResponse(unwrap<unknown>(payload))
+    const path = `/official-exams/tickets/${encodeURIComponent(ticketId)}/slots/${encodeURIComponent(slotId)}/consume-audio-play`
+    const pending = this.audioAttempts.get(path)
+    if (pending?.inFlight) throw new Error('Đang xác nhận lượt nghe âm thanh.')
+    const attempt = { id: pending?.id ?? (clientAttemptId?.trim() || crypto.randomUUID()), inFlight: true }
+    this.audioAttempts.set(path, attempt)
+    try {
+      const payload = await this.request<unknown>(path, { method: 'POST', body: { clientAttemptId: attempt.id } })
+      if (this.audioAttempts.get(path) !== attempt) throw new Error('Phiên thi đã thay đổi.')
+      const counter = normalizeConsumeSlotAudioPlayResponse(unwrap<unknown>(payload))
+      if (counter.ticketId !== ticketId || counter.slotId !== slotId) throw new Error('Lượt nghe không khớp với vé thi hoặc Slot.')
+      this.audioAttempts.delete(path)
+      return counter
+    } catch (error) {
+      // Reuse the ID only while the outcome is unknown and playback has not started.
+      attempt.inFlight = false
+      if (
+        error instanceof ApiProblemError && error.status < 500 &&
+        error.status !== 408 && error.status !== 429 && this.audioAttempts.get(path) === attempt
+      ) {
+        this.audioAttempts.delete(path)
+      }
+      throw error
+    }
   }
 
   async saveWritingDraft(ticketId: string, questionId: string, request: SaveWritingDraftRequest): Promise<SaveWritingDraftResponse> {
