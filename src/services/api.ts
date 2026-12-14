@@ -445,11 +445,15 @@ export class ApiClient {
   }
 
   async checkIn(ticketId: string): Promise<ExamTicketResponse> {
+    const epoch = this.sessionEpoch
     const payload = await this.request<unknown>(`/official-exams/tickets/${encodeURIComponent(ticketId)}/check-in`, {
       method: 'POST',
       body: this.deviceId ? { deviceId: this.deviceId, kioskVersion: this.kioskVersion } : undefined,
     })
     const normalized = normalizeTicketResponse(unwrap<unknown>(payload))
+    if (epoch !== this.sessionEpoch || normalized.id !== ticketId) {
+      throw new Error('Phiên thi đã thay đổi. Vui lòng đăng nhập lại.')
+    }
     if (normalized.activeSessionToken) {
       this.setKioskSessionToken(normalized.activeSessionToken)
     }
@@ -472,14 +476,38 @@ export class ApiClient {
     }
   }
 
-  async uploadCheckInPhoto(ticketId: string, photo: Blob): Promise<TicketCheckInPhotoResponse> {
+  async uploadCheckInPhoto(
+    ticket: StudentWorkstationTicket,
+    photo: Blob,
+  ): Promise<TicketCheckInPhotoResponse> {
+    const ticketId = ticket.id
+    const epoch = this.sessionEpoch
+    if (ticket.examStartedAt || ticket.isKioskLocked || !['SCHEDULED', 'IN_PROGRESS'].includes(ticket.status)) {
+      throw new Error('Không thể đổi ảnh khi bài thi đã bắt đầu hoặc vé thi không còn khả dụng.')
+    }
+    // A restored login has no kiosk token. Only resume an existing binding before a retake.
+    // Never rotate a supplied token in response to a conflict.
+    if (ticket.deviceId && !this.kioskSessionToken) {
+      if (ticket.deviceId !== this.deviceId) {
+        throw new ApiProblemError({ status: 409, title: 'DEVICE_MISMATCH' }, 409)
+      }
+      const resumed = await this.checkIn(ticketId)
+      if (epoch !== this.sessionEpoch || !resumed.activeSessionToken || resumed.examStartedAt ||
+          resumed.autoSubmittedOnTimeout || !['SCHEDULED', 'IN_PROGRESS'].includes(resumed.status)) {
+        throw new Error('Chưa thể xác nhận phiên thi để đổi ảnh. Vui lòng báo Giám thị.')
+      }
+    }
     const formData = new FormData()
     formData.append('photo', photo, 'check-in.jpg')
     const payload = await this.request<unknown>(
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/check-in-photo`,
       { method: 'POST', body: formData, isMultipart: true },
     )
-    return normalizeCheckInPhotoResponse(unwrap<unknown>(payload))
+    const saved = normalizeCheckInPhotoResponse(unwrap<unknown>(payload))
+    if (epoch !== this.sessionEpoch || saved.ticketId !== ticketId || !saved.hasCheckInPhoto) {
+      throw new Error('Chưa xác nhận được ảnh điểm danh cho vé thi này.')
+    }
+    return saved
   }
 
   async getCheckInPhotoUrl(ticketId: string): Promise<CheckInPhotoUrlResponse> {

@@ -1831,8 +1831,13 @@ function App() {
     if (!ticket) throw new Error('Không tìm thấy vé thi để lưu ảnh.')
     let response
     try {
-      response = await apiClient.uploadCheckInPhoto(ticket.id, photo)
+      response = await apiClient.uploadCheckInPhoto(ticket, photo)
     } catch (uploadError) {
+      const conflict = classifyByodConflict(uploadError)
+      if (conflict && screenRef.current === 'pre-check' && ticketRef.current?.id === ticket.id) {
+        handleByodConflict(conflict, describeByodConflict(conflict))
+        throw new Error(describeByodConflict(conflict))
+      }
       if (isKioskUpgradeRequiredError(uploadError)) {
         throw new Error(describeKioskUpgradeRequired(uploadError, runtimeInfo.kioskVersion))
       }
@@ -3977,6 +3982,7 @@ function App() {
               hasCheckInPhoto={ticket?.hasCheckInPhoto === true}
               checkInPhotoPolicy={ticket?.checkInPhotoPolicy}
               directCheckInVerificationStatus={ticket?.directCheckInVerificationStatus}
+              photoSealed={Boolean(ticket?.examStartedAt && ticket.hasCheckInPhoto)}
               onUploadCheckInPhoto={handleUploadCheckInPhoto}
               onCameraUnavailable={handleCameraUnavailable}
               onCheckIn={handleCheckIn}

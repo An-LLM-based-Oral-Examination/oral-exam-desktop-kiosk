@@ -26,6 +26,7 @@ interface PreCheckScreenProps {
   onTest: () => Promise<void>
   onSelectAudioDevice?: (deviceId: string) => void
   onCheckIn: () => Promise<void>
+  photoSealed?: boolean
   hasCheckInPhoto?: boolean
   checkInPhotoPolicy?: CheckInPhotoPolicy
   directCheckInVerificationStatus?: DirectCheckInVerificationStatus
@@ -54,6 +55,7 @@ export function PreCheckScreen({
   onTest,
   onSelectAudioDevice,
   onCheckIn,
+  photoSealed = false,
   hasCheckInPhoto,
   checkInPhotoPolicy = 'DISABLED',
   directCheckInVerificationStatus = 'NONE',
@@ -99,6 +101,16 @@ export function PreCheckScreen({
     streamRef.current?.getTracks().forEach((track) => track.stop())
     if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
   }, [])
+
+  function keepSavedPhoto(): void {
+    stopCamera()
+    clearLocalPreview()
+    setShowPhotoConfirm(false)
+    setCameraError('')
+    setPhotoUploadError('')
+    setDirectVerificationError('')
+    setPhotoAccepted(true)
+  }
 
   async function startCamera(): Promise<void> {
     setCameraBusy(true)
@@ -164,6 +176,7 @@ export function PreCheckScreen({
       objectUrlRef.current = null
       setCapturedPhoto(null)
     } catch (error) {
+      setShowPhotoConfirm(false)
       setPhotoUploadError(describeCheckInPhotoFailure(error))
     } finally {
       setCameraBusy(false)
@@ -282,9 +295,14 @@ export function PreCheckScreen({
         {directVerificationConfirmed ? <p className="camera-fallback" role="status">Giám thị đã xác nhận đối chiếu trực tiếp.</p> : null}
 
         <div className="camera-actions">
-          {!directVerificationConfirmed && !cameraActive && !previewUrl ? (
+          {hasCheckInPhoto && !photoAccepted && !directVerificationConfirmed ? (
+            <button className="btn btn-secondary" type="button" onClick={keepSavedPhoto} disabled={busy || cameraBusy}>
+              Giữ ảnh đã lưu
+            </button>
+          ) : null}
+          {!photoSealed && !directVerificationConfirmed && !cameraActive && !previewUrl ? (
             <button className="btn btn-secondary" type="button" onClick={startCamera} disabled={busy || cameraBusy}>
-              {cameraBusy ? 'Đang mở camera…' : 'Mở camera'}
+              {cameraBusy ? 'Đang mở camera…' : photoAccepted ? 'Chụp lại ảnh điểm danh' : 'Mở camera'}
             </button>
           ) : null}
           {!directVerificationConfirmed && cameraActive ? (
