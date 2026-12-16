@@ -15,10 +15,10 @@
   --border: #e2e8f0;
   --border-strong: #cbd5e1;
 
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
-  --primary-soft: #eff6ff;
-  --primary-border: #bfdbfe;
+  --primary: #1c4d8d;
+  --primary-hover: #184682;
+  --primary-soft: #eaf4fc;
+  --primary-border: #bcd4ef;
 
   --success: #16a34a;
   --success-soft: #f0fdf4;
@@ -299,7 +299,7 @@ textarea:focus-visible {
   height: 34px;
   place-items: center;
   border-radius: 10px;
-  background: linear-gradient(135deg, #2563eb 0%, #1e40af 100%);
+  background: linear-gradient(135deg, #184682, #2463c9);
   color: #ffffff;
   font-size: 0.75rem;
   font-weight: 800;
@@ -803,7 +803,7 @@ textarea:focus-visible {
   place-items: center;
   margin-bottom: 0.9rem;
   border-radius: 14px;
-  background: linear-gradient(135deg, #2563eb 0%, #1e40af 100%);
+  background: linear-gradient(135deg, #184682, #2463c9);
   color: #ffffff;
   font-size: 0.95rem;
   font-weight: 800;
@@ -1209,7 +1209,7 @@ textarea:focus-visible {
 }
 
 .meter-fill.is-timer {
-  background: linear-gradient(90deg, #2563eb, #3b82f6);
+  background: linear-gradient(90deg, #184682, #2463c9);
 }
 
 .meter-threshold {
@@ -1765,7 +1765,7 @@ textarea:focus-visible {
 }
 
 .stage-container.is-wide:has(.practice-exam-shell) {
-  max-width: 1480px;
+  max-width: none;
 }
 
 /* Two-region exam layout is defined in exam-workspace.css. */
@@ -2901,8 +2901,19 @@ textarea:focus-visible {
 }
 
 .v41-item-list { display: grid; gap: .75rem; margin-top: 1rem; }
+.exam-audio-player { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.15rem; border: 1px solid #b9d0ef; border-radius: 14px; background: #f1f7ff; color: #153c70; }
+.exam-audio-toggle { flex: 0 0 46px; width: 46px; height: 46px; border: 0; border-radius: 50%; background: #184a8a; color: white; font-size: 18px; cursor: pointer; }
+.exam-audio-toggle:disabled { opacity: .55; cursor: wait; }
+.exam-audio-toggle:focus-visible { outline: 3px solid #6aa4ec; outline-offset: 3px; }
+.exam-audio-details { flex: 1; min-width: 0; display: grid; gap: .35rem; }
+.exam-audio-details strong { font-size: .9rem; }
+.exam-audio-details small { color: #526f94; }
+.exam-audio-details p { color: #a91d32; margin: 0; }
+.exam-audio-timeline { display: flex; align-items: center; gap: .65rem; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.exam-audio-track { flex: 1; height: 6px; border-radius: 8px; background: #cbdcf1; overflow: hidden; }
+.exam-audio-track > div { height: 100%; background: #1d559a; border-radius: inherit; transition: width .15s linear; }
 .v41-item-card { padding: .9rem 1rem; border: 1px solid #c8d4e5; border-radius: 12px; background: #fff; }
-.v41-item-card.is-active { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37, 99, 235, .1); }
+.v41-item-card.is-active { border-color: #2463c9; box-shadow: 0 0 0 2px rgba(37, 99, 235, .1); }
 .v41-item-card.is-submitted { border-color: #9bd4b2; background: #f2fbf5; }
 .v41-item-card-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .v41-item-card-header strong { color: #102a56; }
@@ -2911,7 +2922,7 @@ textarea:focus-visible {
 .v41-item-card > p { margin: .55rem 0 0; color: #243b5a; line-height: 1.55; }
 .v41-item-select { margin-top: .7rem; border: 1px solid #8fb2e8; border-radius: 9px; padding: .5rem .75rem; color: #174f9d; background: #f7faff; font: inherit; font-weight: 700; cursor: pointer; }
 .v41-item-select:disabled { cursor: not-allowed; opacity: .55; }
-.v41-item-active-label { display: inline-block; margin-top: .7rem; color: #2563eb; font-size: .86rem; font-weight: 700; }
+.v41-item-active-label { display: inline-block; margin-top: .7rem; color: #2463c9; font-size: .86rem; font-weight: 700; }
 .v41-item-saved-answer { margin-top: .7rem; padding: .65rem .75rem; border-radius: 9px; color: #315a45; background: rgba(255, 255, 255, .75); font-size: .9rem; line-height: 1.5; }
 .v41-item-saved-answer summary { cursor: pointer; font-weight: 700; }
 .v41-item-saved-answer p { margin: .55rem 0 0; white-space: pre-wrap; }
@@ -2989,4 +3000,30 @@ textarea:focus-visible {
   border-radius: .75rem;
   color: #1e3a8a;
   background: #eff6ff;
+}
+
+.pen-prep, .pen-hint, .pen-notes summary { color: #194b89; font-weight: 600; }
+.pen-hint { margin-block: 12px; }
+.pen-cloze { font-size: 1.3rem; line-height: 2; white-space: pre-wrap; }
+.pen-cloze mark { white-space: nowrap; border-radius: 6px; background: #dbeafe; color: #163d76; padding: 3px 6px; }
+.pen-notes, .pen-card { background: #fff; border: 1px solid #bed6f2; border-radius: 12px; padding: 16px; margin-block: 16px; }
+.pen-notes summary { cursor: pointer; }
+.pen-notes textarea { width: 100%; min-height: 8rem; resize: vertical; margin-top: 12px; font: inherit; }
+
+.photo-confirm-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 42vh;
+  margin: 16px auto;
+  border-radius: 12px;
+}
+.mic-device-picker > summary::after { transition: transform 180ms ease; }
+.mic-device-picker[open] > summary::after { transform: rotate(180deg); }
+.mic-device-picker::details-content {
+  opacity: 0;
+  transition: opacity 160ms ease, content-visibility 160ms allow-discrete;
+}
+.mic-device-picker[open]::details-content { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .mic-device-picker::details-content { transition: none; }
 }

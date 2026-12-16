@@ -1,3 +1,4 @@
+import { DialogTransition } from '../components/DialogTransition'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   CheckInPhotoPolicy,
@@ -250,7 +251,6 @@ export function PreCheckScreen({
         <div className="camera-check-heading">
           <div>
             <h3 id="camera-check-title">Ảnh điểm danh</h3>
-            <p>Chụp rõ khuôn mặt để Giám thị đối chiếu.</p>
           </div>
           {photoAccepted ? <span className="camera-status is-ready">Đã xác nhận</span> : null}
         </div>
@@ -328,12 +328,12 @@ export function PreCheckScreen({
         </div>
       </div> : null}
 
-      {showPhotoConfirm && capturedPhoto ? (
+      <DialogTransition>{showPhotoConfirm && capturedPhoto ? (
         <div className="section-modal-backdrop" role="presentation">
           <div className="section-modal" role="dialog" aria-modal="true" aria-labelledby="photo-confirm-title">
             <p className="practice-buffer-eyebrow">Xác nhận ảnh điểm danh</p>
             <h2 id="photo-confirm-title">Sử dụng ảnh này?</h2>
-            <p>Hãy kiểm tra khuôn mặt hiển thị rõ trước khi xác nhận.</p>
+            {previewUrl && <img className="photo-confirm-preview" src={previewUrl} alt="Ảnh điểm danh vừa chụp" />}
             <div className="section-modal-actions">
               <button
                 className="btn btn-ghost"
@@ -357,7 +357,7 @@ export function PreCheckScreen({
             </div>
           </div>
         </div>
-      ) : null}
+      ) : null}</DialogTransition>
 
       <div className="mic-panel">
         <div className="field mic-device-field">
@@ -396,14 +396,14 @@ export function PreCheckScreen({
           <div className="mic-check-copy">
             <div className="mic-check-title">
               <span className="mic-status-dot" aria-hidden="true" />
-              <strong>{microphoneReady ? 'Micro đã sẵn sàng' : testingMic ? 'Hãy nói thử một câu' : 'Kiểm tra microphone'}</strong>
+              <strong>{microphoneReady ? 'Micro đã sẵn sàng' : testingMic ? 'Đang kiểm tra tín hiệu' : 'Kiểm tra microphone'}</strong>
             </div>
             <p title={selectedMicrophoneName}>
               {microphoneReady
                 ? `${selectedMicrophoneName} · Đã thu được giọng`
                 : testingMic
-                  ? 'Hãy nói vào microphone khoảng 2 giây để hệ thống kiểm tra âm thanh.'
-                  : 'Bấm kiểm tra để bắt đầu.'}
+                  ? 'Thời lượng nhận diện giọng nói khoảng 2 giây.'
+                  : 'Chưa kiểm tra'}
             </p>
           </div>
           <button className="btn btn-secondary" type="button" onClick={onTest} disabled={busy || testingMic}>

@@ -1143,14 +1143,14 @@ function normalizeFollowUps(rawFollowUps: unknown): WorkstationFollowUpItem[] {
     }))
 }
 
-function normalizeQuestionItems(payload: unknown) {
+function normalizeQuestionItems(payload: unknown, audioOnly: boolean) {
   if (!Array.isArray(payload)) return []
   return payload.map((item) => {
     const record = unwrapRecord(item, 'Câu hỏi con không hợp lệ.')
     return {
       id: requiredString(record, 'id', 'Câu hỏi con thiếu id.'),
       orderIndex: requiredNumber(record, 'orderIndex', 'Câu hỏi con thiếu thứ tự.'),
-      promptText: requiredString(record, 'promptText', 'Câu hỏi con thiếu nội dung.'),
+      promptText: audioOnly ? '' : requiredString(record, 'promptText', 'Câu hỏi con thiếu nội dung.'),
       internalWeight: requiredNumber(record, 'internalWeight', 'Câu hỏi con thiếu trọng số.'),
       promptTtsAudioKey: nullableString(record, 'promptTtsAudioKey'),
       promptTtsPresignedUrl: nullableString(record, 'promptTtsPresignedUrl'),
@@ -1246,11 +1246,14 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
   const questions = Array.isArray(questionsValue)
     ? questionsValue.map((value) => {
         const question = unwrapRecord(value, 'Câu hỏi thi thật không hợp lệ.')
+        const questionTypeCode = nullableString(question, 'questionTypeCode')
+        const audioOnly = questionTypeCode === 'AUDIO_QA'
         return {
+          questionTypeCode,
           questionId: requiredString(question, 'questionId', 'Câu hỏi thiếu mã.'),
           orderIndex: requiredNumber(question, 'orderIndex', 'Câu hỏi thiếu thứ tự.'),
-          title: requiredString(question, 'title', 'Câu hỏi thiếu tiêu đề.'),
-          content: requiredString(question, 'content', 'Câu hỏi thiếu nội dung.'),
+          title: audioOnly ? 'Nghe và trả lời' : requiredString(question, 'title', 'Câu hỏi thiếu tiêu đề.'),
+          content: audioOnly ? '' : requiredString(question, 'content', 'Câu hỏi thiếu nội dung.'),
           bloomLevel: requiredString(question, 'bloomLevel', 'Câu hỏi thiếu Bloom.'),
           difficulty: requiredString(question, 'difficulty', 'Câu hỏi thiếu độ khó.'),
           imageUrl: nullableString(question, 'imageUrl'),
@@ -1276,7 +1279,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
           audioObjectKey: nullableString(question, 'audioObjectKey'), audioPresignedUrl: nullableString(question, 'audioPresignedUrl'),
           audioPresignedExpiresAt: nullableString(question, 'audioPresignedExpiresAt'),
           authoringConfigJson: nullableString(question, 'authoringConfigJson'),
-          items: normalizeQuestionItems(question.items), savedWritingDraft: normalizeWritingDraftState(question.savedWritingDraft),
+          items: normalizeQuestionItems(question.items, audioOnly), savedWritingDraft: normalizeWritingDraftState(question.savedWritingDraft),
           englishStt: question.englishStt === true,
         }
       })
