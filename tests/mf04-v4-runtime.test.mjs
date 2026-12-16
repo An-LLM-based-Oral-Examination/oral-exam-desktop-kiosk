@@ -97,9 +97,9 @@ test('student processing messages explain the wait without exposing internal pro
   const voice = read('src/components/VoiceAnswerPanel.tsx')
   const screen = read('src/screens/ExamScreen.tsx')
 
-  assert.match(voice, /Câu trả lời đang được xử lý\. Vui lòng chờ trong giây lát\./)
+  assert.match(voice, /Đang xử lý câu trả lời/)
   assert.match(voice, /Đang chuẩn bị câu hỏi phụ\. Câu trả lời của bạn đã được ghi nhận\./)
-  assert.match(app, /Câu hỏi phụ .* đã sẵn sàng\. Nhấn Ghi âm khi bạn sẵn sàng trả lời\./)
+  assert.match(app, /Câu hỏi phụ .* đã sẵn sàng\./)
   assert.match(app, /Dịch vụ câu hỏi phụ đang tạm thời gián đoạn\. Câu trả lời đã được lưu/)
   assert.match(app, /Câu hỏi phụ chưa sẵn sàng trong 15 giây\. Câu trả lời đã được lưu/)
   assert.doesNotMatch(voice, /STT|Whisper|Gemini|Cloudflare|upload/i)

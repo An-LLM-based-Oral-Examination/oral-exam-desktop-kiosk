@@ -1205,3 +1205,52 @@ test('ApiClient refresh() discards stale response if clearSession() or new login
     globalThis.fetch = originalFetch
   }
 })
+
+test('photo precheck restores only the same bound device after sign-in, without replaying conflicts', async (t) => {
+  const deviceId = 'oes-win-1234567890abcdef'
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1', deviceId, kioskVersion: 'desktop-kiosk-0.1.1' })
+  const ticket = { id: 't1', status: 'SCHEDULED', deviceId, hasCheckInPhoto: true }
+  const photo = new Blob(['photo'], { type: 'image/jpeg' })
+  const calls = []
+  const now = new Date().toISOString()
+  let conflict = false
+  let token = 'renewed'
+  let logout = false
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  globalThis.fetch = async (url, init) => {
+    calls.push([String(url).split('/').pop(), init.headers['X-Kiosk-Session-Token']])
+    if (conflict) return jsonResponse({ title: 'Conflict', detail: 'ACTIVE_SESSION_CONFLICT' }, 409)
+    if (String(url).endsWith('/check-in')) {
+      if (logout) client.clearSession()
+      return jsonResponse({ ...ticket, studentId: 's', shiftId: 'shift', seatNumber: 1,
+        checkedInAt: now, activeSessionToken: token })
+    }
+    return jsonResponse({ ticketId: 't1', hasCheckInPhoto: true, capturedAtUtc: now,
+      sha256: 'hash', previewUrl: 'preview', previewExpiresAtUtc: now, contentType: photo.type, sizeBytes: photo.size })
+  }
+  await client.uploadCheckInPhoto({ ...ticket, deviceId: null, hasCheckInPhoto: false }, photo)
+  assert.deepEqual(calls.splice(0), [['check-in-photo', undefined]])
+  client.setKioskSessionToken('previous')
+  client.clearSession()
+  await client.uploadCheckInPhoto(ticket, photo)
+  assert.deepEqual(calls.splice(0), [['check-in', undefined], ['check-in-photo', 'renewed']])
+  conflict = true
+  await assert.rejects(client.uploadCheckInPhoto(ticket, photo), e => classifyByodConflict(e) === 'ACTIVE_SESSION_CONFLICT')
+  assert.deepEqual(calls.splice(0), [['check-in-photo', 'renewed']])
+  client.clearSession()
+  await assert.rejects(client.uploadCheckInPhoto(ticket, photo), e => classifyByodConflict(e) === 'ACTIVE_SESSION_CONFLICT')
+  assert.deepEqual(calls.splice(0), [['check-in', undefined]])
+  conflict = false
+  await assert.rejects(client.uploadCheckInPhoto({ ...ticket, deviceId: 'other' }, photo), e => classifyByodConflict(e) === 'DEVICE_MISMATCH')
+  await assert.rejects(client.uploadCheckInPhoto({ ...ticket, examStartedAt: now }, photo))
+  await assert.rejects(client.uploadCheckInPhoto({ ...ticket, status: 'LOCKED' }, photo))
+  assert.deepEqual(calls, [])
+  token = null
+  await assert.rejects(client.uploadCheckInPhoto(ticket, photo))
+  token = 'late'
+  logout = true
+  await assert.rejects(client.uploadCheckInPhoto(ticket, photo))
+  assert.equal(client.getKioskSessionToken(), null)
+  assert.deepEqual(calls, [['check-in', undefined], ['check-in', undefined]])
+})

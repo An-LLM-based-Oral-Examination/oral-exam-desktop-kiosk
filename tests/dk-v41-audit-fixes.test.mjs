@@ -103,6 +103,50 @@ function makeExamScreenProps(question, overrides = {}) {
   }
 }
 
+test('audio player pauses and resumes the same play and stops on unmount', async () => {
+  const require = createRequire(import.meta.url)
+  const { createRoot } = require('react-dom/client')
+  const { act } = require('react')
+  const { QuestionStimulusPanel } = require('../node_modules/.tmp/test-dist/components/QuestionStimulusPanel.js')
+  const dom = createFakeDomForRuntime()
+  const originals = { document: globalThis.document, window: globalThis.window, Audio: globalThis.Audio, act: globalThis.IS_REACT_ACT_ENVIRONMENT }
+  const revoke = URL.revokeObjectURL
+  const fakeWindow = { document: dom.doc, HTMLElement: dom.FakeElement, HTMLIFrameElement: class {}, addEventListener() {}, removeEventListener() {} }
+  dom.doc.defaultView = fakeWindow
+  globalThis.document = dom.doc; globalThis.window = fakeWindow; globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  let audio; let requests = 0; let revoked = 0
+  globalThis.Audio = class {
+    constructor() { audio = this; this.paused = true; this.currentTime = 0; this.duration = 125 }
+    async play() { this.paused = false }
+    pause() { this.paused = true }
+    removeAttribute() {}
+    load() {}
+  }
+  URL.revokeObjectURL = () => { revoked += 1 }
+  const container = dom.doc.createElement('div'); dom.doc.body.appendChild(container)
+  const rootInstance = createRoot(container)
+  try {
+    await act(async () => rootInstance.render(React.createElement(QuestionStimulusPanel, {
+      audioObjectKey: 'audio', submittedItemIds: new Set(), submittedItemAnswers: {}, playingMedia: false,
+      interactionBusy: false, onPlayMedia: async () => { requests += 1; return 'blob:test' },
+    })))
+    const button = () => dom.findAll(container, (node) => node.tagName === 'BUTTON')[0]
+    await act(async () => { await dom.clickEl(button()); await Promise.resolve() })
+    assert.equal(requests, 1); assert.equal(audio.paused, false)
+    await act(async () => { audio.onloadedmetadata(); audio.currentTime = 15; audio.ontimeupdate() })
+    assert.match(container.textContent, /00:15/); assert.match(container.textContent, /02:05/)
+    assert.equal(dom.findAll(container, (node) => node.tagName === 'INPUT').length, 0)
+    await act(async () => dom.clickEl(button())); assert.equal(audio.paused, true)
+    await act(async () => { await dom.clickEl(button()); await Promise.resolve() })
+    assert.equal(audio.paused, false); assert.equal(requests, 1)
+    await act(async () => rootInstance.unmount()); assert.equal(audio.paused, true); assert.equal(revoked, 1)
+  } finally {
+    URL.revokeObjectURL = revoke
+    globalThis.document = originals.document; globalThis.window = originals.window
+    globalThis.Audio = originals.Audio; globalThis.IS_REACT_ACT_ENVIRONMENT = originals.act
+  }
+})
+
 test('completed main items keep the recording panel available for an active follow-up', () => {
   const question = {
     questionId: 'q-follow-up', orderIndex: 1, title: 'Audio prompt', content: 'Explain your solution',

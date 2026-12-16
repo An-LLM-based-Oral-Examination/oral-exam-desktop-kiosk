@@ -133,30 +133,39 @@ export function parseRoleplayCueCardConfig(authoringConfigJson: unknown): Rolepl
     return { studentRole: null, aiRole: null, scenario: null, talkingPoints: [] }
   }
 
+  const presentation = isPlainRecord(config.presentation) ? config.presentation : null
   const nestedCueCard = isPlainRecord(config.cueCard) ? config.cueCard : config
+  const presentationPoints = presentation ? readStringList(presentation, 'cues', 'talkingPoints') : []
   return {
-    studentRole: readOptionalText(
-      nestedCueCard,
-      'studentRole',
-      'candidateRole',
-      'yourRole',
-      'student_role',
-    ),
-    aiRole: readOptionalText(
-      nestedCueCard,
-      'aiRole',
-      'examinerRole',
-      'partnerRole',
-      'ai_role',
-    ),
+    studentRole:
+      (presentation ? readOptionalText(presentation, 'studentRole') : null) ??
+      readOptionalText(
+        nestedCueCard,
+        'studentRole',
+        'candidateRole',
+        'yourRole',
+        'student_role',
+      ),
+    aiRole:
+      (presentation ? readOptionalText(presentation, 'examinerRole', 'aiRole') : null) ??
+      readOptionalText(
+        nestedCueCard,
+        'aiRole',
+        'examinerRole',
+        'partnerRole',
+        'ai_role',
+      ),
     scenario: readOptionalText(nestedCueCard, 'scenario', 'situation', 'context'),
-    talkingPoints: readStringList(
-      nestedCueCard,
-      'talkingPoints',
-      'objectives',
-      'bulletPoints',
-      'cues',
-      'tasks',
-    ),
+    talkingPoints:
+      presentationPoints.length > 0
+        ? presentationPoints
+        : readStringList(
+            nestedCueCard,
+            'talkingPoints',
+            'objectives',
+            'bulletPoints',
+            'cues',
+            'tasks',
+          ),
   }
 }

@@ -307,7 +307,10 @@ test('MF-04 v3 unanswered manual transition requires explicit modal confirmation
   const source = readSource('src/screens/ExamScreen.tsx')
   assert.match(source, /requiresSectionAdvanceConfirmation\(unansweredInCurrentScope\)/)
   assert.match(source, /ticket\.activeSlotId[\s\S]*countUnansweredQuestions\(activeSlotQuestions\)/)
-  assert.match(source, /setShowAdvanceConfirm\(true\)[\s\S]*return[\s\S]*onAdvanceSlot\(false\)[\s\S]*isFinalSection/)
+  const advance = source.slice(source.indexOf('const requestSectionAdvance'), source.indexOf('const showSectionAdvance'))
+  assert.match(advance, /if \(finishesExam\) \{\s*setSubmitConfirmMode\('final-section'\)\s*return/)
+  assert.match(advance, /if \(needsAdvanceWarning\) \{\s*setShowAdvanceConfirm\(true\)\s*return[\s\S]*onAdvanceSlot\(false\)/)
+  assert.match(source, /mode === 'final-section' && finishesExam[\s\S]*onAdvanceSlot\(needsAdvanceWarning\)[\s\S]*onAdvanceSection\?\.\(needsAdvanceWarning\)/)
   assert.match(source, /Xác nhận hoàn thành phần/)
   assert.doesNotMatch(source, /Vẫn còn \{unansweredInSection\} câu chưa trả lời/)
   assert.match(source, /onAdvanceSlot\(true\)[\s\S]*onAdvanceSection\?\.\(true\)/)
@@ -400,4 +403,30 @@ test('MF-04 v3 recovery keeps SECTION_LOCKED local to its draft and honors backe
   const appSource = readSource('src/App.tsx')
   assert.match(appSource, /if \(checkedIn\.autoSubmittedOnTimeout\) \{[\s\S]*transitionToSubmitted\(updatedTicket\.id\)/)
   assert.match(appSource, /mergeSectionRuntime\(currentTicket, state\)/)
+})
+
+test('PEN cloze overrides editable ticket defaults and follow-ups', () => {
+  const policy = resolveQuestionPolicy({ archetypeCode: 'ORAL_CLOZE_READ_ALOUD' },
+    { examInputMode: 'VoiceWithTranscriptEdit', hasFollowUp: true })
+  assert.equal(policy.inputMode, 'VoiceOnly')
+  assert.equal(policy.hasFollowUp, false)
+})
+
+test('PEN presentation isolates notes, hides audio prompts and resumes preparation', () => {
+  function render(questionTypeCode, prepSeconds = 0) {
+    const question = { questionTypeCode, questionId: 'q', structureSlotId: 'slot', title: 'SECRET',
+      content: 'SECRET l____', allowNotepad: true, prepSeconds,
+      items: [{ id: 'a', orderIndex: 1, promptText: 'SECRET', promptTtsAudioKey: 'clip' }] }
+    return renderToStaticMarkup(React.createElement(ExamScreen, {
+      question, questionIndex: 0, ticket: { id: 't', questions: [question], activeSlotId: 'slot',
+        slotStates: [{ slotId: 'slot', startedAt: '2026-01-01T00:00:00Z' }] },
+      serverNowMs: Date.parse('2026-01-01T00:00:12Z'), activeQuestionItemId: 'a',
+      completedMainIds: [], remainingSeconds: 100, initialTranscript: '', transcript: '', onPlayMedia() {},
+    }))
+  }
+  assert.doesNotMatch(render('AUDIO_QA'), /SECRET|Ghi chú cá nhân|Thiếu âm thanh/)
+  assert.match(render('LISTENING_SPEAKING'), /Ghi chú cá nhân/)
+  assert.doesNotMatch(render('READING_MULTI_ORAL'), /Ghi chú cá nhân/)
+  assert.match(render('READ_ALOUD_CLOZE', 30), /Còn 18 giây/)
+  assert.match(render('READ_ALOUD_CLOZE'), /<mark>/)
 })

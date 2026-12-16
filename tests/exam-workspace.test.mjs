@@ -31,7 +31,7 @@ test('untimed Bài exposes shared section timing with collapsible context above 
   assert.match(html, /Thời gian Phần/)
   assert.match(html, /Daily life/)
   assert.match(html, /aria-label="Bắt đầu ghi âm"/)
-  assert.match(html, /Hoàn thành phần cuối/)
+  assert.match(html, /Nộp bài →/)
   assert.match(html, /section-task-summary is-current/)
   assert.doesNotMatch(html, /exam-progress-summary|<progress|aria-label="Tiến độ bài thi"/)
   assert.doesNotMatch(html, /CÂU TRẢ LỜI|SẴN SÀNG TRẢ LỜI|Đến lượt của bạn|Dành một chút|Dừng để kiểm tra nội dung|exam-transition-status/)
@@ -78,9 +78,92 @@ test('timed Bài and follow-up expose one shared Bài countdown; actual expiry r
 test('offline session context explains pending answers without hiding the connection problem', () => {
   const html = renderToStaticMarkup(React.createElement(ExamSessionInfo, { ticket, studentName: 'Test student', studentCode: 'SE01', examRemainingSeconds: 900, sectionRemainingSeconds: 400, hasSections: true, completedMainCount: 0,
     isOnline: false, pendingTurnDraftsCount: 2, onEmergencyExit() {}, children: null }))
-  assert.match(html, /Mất kết nối — bài làm vẫn được lưu/)
-  assert.match(html, /2 câu trả lời đang chờ đồng bộ/)
+  assert.match(html, /Mất kết nối/)
+  assert.match(html, /2 chờ đồng bộ/)
   assert.match(html, /Test student/)
   assert.match(html, /Phòng 101/)
   assert.doesNotMatch(html, /Phòng Phòng/)
+})
+
+test('PEN reading preserves numbered clues without exposing an editable field', () => {
+  const html = renderToStaticMarkup(React.createElement(ExamScreen, {
+    ...props, question: { ...question, archetypeCode: 'READ_ALOUD_CLOZE', content: 'Local (2) cus _ _ _ _ and (3) man____.' }
+  }))
+  assert.match(html, /<mark><sup>2<\/sup> cus____<\/mark>/)
+  assert.match(html, /<mark><sup>3<\/sup> man____<\/mark>/)
+  assert.doesNotMatch(html, /<textarea|<input|Nhấn nút|phím Space/)
+})
+
+test('listening has notes and an audio budget, audio-only tasks conceal written prompts', () => {
+  const render = code => renderToStaticMarkup(React.createElement(ExamScreen, {
+    ...props, ticket: { ...ticket, slotStates: [{ ...ticket.slotStates[0], remainingAudioPlays: 0, maxAudioPlays: 2 }] },
+    question: { ...question, archetypeCode: code, allowNotepad: true, audioObjectKey: 'clip',
+      items: [{ id: 'item-1', orderIndex: 1, promptText: 'Spoken question', promptTtsAudioKey: 'voice' }] },
+    onPlayMedia: async () => 'blob:demo'
+  }))
+  const listening = render('LISTENING_SPEAKING')
+  assert.match(listening, /Ghi chú cá nhân/)
+  assert.match(listening, /Còn 0\/2 lượt nghe/)
+  assert.match(listening, /class="exam-audio-toggle"[^>]*disabled/)
+  assert.match(listening, /Spoken question/)
+  const audio = render('AUDIO_QA')
+  assert.match(audio, /exam-audio-player/)
+  assert.doesNotMatch(audio, /Spoken question|Daily life|Describe your daily routine|Ghi chú cá nhân/)
+})
+
+function renderPenTask(code, options = {}, presentation = {}, overrides = {}) {
+  const task = { ...question, questionTypeCode: code, prepSeconds: 60,
+    authoringConfigJson: JSON.stringify({ presentation: { version: 1, ...presentation } }), ...options }
+  return renderToStaticMarkup(React.createElement(ExamScreen, {
+    ...props, question: task, ticket: { ...ticket, questions: [task],
+      slotStates: [{ ...ticket.slotStates[0], startedAt: '2026-12-15T00:00:00Z' }] },
+    serverNowMs: Date.parse('2026-12-15T00:00:10Z'), ...overrides
+  }))
+}
+
+test('reading and listening expose grouped prompts during prep, with recording and playback locked', () => {
+  const items = [1, 2, 3].map(orderIndex => ({ id: 'i'+orderIndex, orderIndex, promptText: 'Prompt '+orderIndex }))
+  const reading = renderPenTask('READING_MULTI_ORAL', {items})
+  for (const item of items) assert.ok(reading.includes(item.promptText))
+  assert.match(reading, /Còn 50 giây/)
+  assert.match(reading, /class="practice-mic-orb[^>]+disabled/)
+  const listening = renderPenTask('LISTENING_SPEAKING', { items, audioObjectKey: 'listen' },
+    { groups: [{ label: 'Listening', count: 1 }, { label: 'Reading and Listening', count: 2 }] },
+    { onPlayMedia: async () => 'blob:demo' })
+  assert.match(listening, /class="exam-audio-toggle"[^>]+disabled/)
+  assert.match(listening, />Listening<.*Prompt 1.*>Reading and Listening<.*Prompt 2.*Prompt 3/s)
+  assert.doesNotMatch(listening, /section-completion-bar/)
+  assert.match(listening, /Nộp bài →/)
+})
+
+test('only the last slot in the last section offers submission', () => {
+  const render = changes => renderToStaticMarkup(React.createElement(ExamScreen, {
+    ...props, ticket: { ...ticket, ...changes }
+  }))
+  assert.match(render({}), /Nộp bài →/)
+  assert.match(render({sections: [...ticket.sections, {sectionId:'next',orderIndex:2,title:'Writing',slotIds:['next']}] }), /Hoàn thành Phần →/)
+  assert.match(render({slotStates: [...ticket.slotStates, {...ticket.slotStates[0],slotId:'next',slotOrderInSection:2}] }), /Sang Bài kế tiếp →/)
+})
+
+test('invalid group sizes leave every prompt ungrouped and IDs intact', () => {
+  const items = [{ id:'x',orderIndex:1,promptText:'Keep me' }]
+  const html = renderPenTask('LISTENING_SPEAKING', { items }, { groups: [{ label: 'Invalid group', count: 2 }] })
+  assert.match(html, /Keep me/)
+  assert.doesNotMatch(html, /Invalid group/)
+})
+
+test('roleplay shows both roles, the situation and cues alongside AI turns', () => {
+  const html = renderPenTask('AI_ROLEPLAY', {content:'A broken laptop.'},
+    { studentRole: 'Customer', examinerRole: 'Shop assistant', cues: ['Ask about cost','Thank the assistant'], privateNotes:'SECRET' },
+    { activeFollowUp: { followUpIndex:1, prompt:'When do you need it?' } })
+  for (const text of ['Customer','Shop assistant','A broken laptop.','Ask about cost','Thank the assistant','When do you need it?']) assert.ok(html.includes(text), text)
+  assert.doesNotMatch(html,/SECRET/)
+})
+
+test('a visible dialogue belongs only to an explicitly marked reading passage', () => {
+  const text = 'Alex: Hello!\nSam: Good morning.'
+  const html = renderPenTask('READING_MULTI_ORAL', {content:text}, {textFormat:'dialogue'})
+  assert.match(html, /<strong>Alex<\/strong>.*<strong>Sam<\/strong>/s)
+  const audioOnly = renderPenTask('AUDIO_QA', {content:text}, {textFormat:'dialogue'})
+  assert.doesNotMatch(audioOnly, /Good morning/)
 })

@@ -15,13 +15,15 @@ export function clampExamSplitShare(share: number, width: number) {
 }
 
 /** Presentation-only split sizing. Answer state and persistence remain in ExamScreen. */
-export function ExamWorkSurfaces({ resizable, children }: { resizable: boolean; children: readonly [ReactNode, ReactNode] }) {
+export function ExamWorkSurfaces({ resizable, collapsed = false, initialShare = DEFAULT_SHARE, children }: { resizable: boolean; collapsed?: boolean; initialShare?: number; children: readonly [ReactNode, ReactNode] }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const pointerRef = useRef<number | null>(null)
-  const [share, setShare] = useState(DEFAULT_SHARE)
+  const [share, setShare] = useState(initialShare)
   const [width, setWidth] = useState(0)
   const [dragging, setDragging] = useState(false)
   const bounds = getExamSplitBounds(width)
+
+  useEffect(() => setShare(initialShare), [initialShare])
 
   useEffect(() => {
     if (!resizable || !rootRef.current || typeof ResizeObserver === 'undefined') return
@@ -36,13 +38,13 @@ export function ExamWorkSurfaces({ resizable, children }: { resizable: boolean; 
   }, [resizable])
 
   return <div ref={rootRef} className={`exam-work-surfaces ${resizable ? 'has-resizer' : ''} ${dragging ? 'is-resizing' : ''}`}
-    style={resizable ? { gridTemplateColumns: `minmax(260px, ${share}%) ${HANDLE_WIDTH}px minmax(320px, 1fr)` } : undefined}>
+    style={resizable ? { gridTemplateColumns: `minmax(0, ${collapsed ? 0 : share}%) ${collapsed ? 0 : HANDLE_WIDTH}px minmax(320px, 1fr)` } : undefined}>
     {children[0]}
     <div className="exam-pane-resizer" hidden={!resizable} role="separator" aria-orientation="vertical"
-      aria-label="Điều chỉnh độ rộng đề bài và bài viết" aria-controls="exam-question-pane exam-answer-pane"
+      aria-label="Điều chỉnh độ rộng đề bài và câu trả lời" aria-controls="exam-question-pane exam-answer-pane"
       aria-valuemin={Math.floor(bounds.min)} aria-valuemax={Math.ceil(bounds.max)} aria-valuenow={Math.round(share)}
       aria-valuetext={`Độ rộng vùng đề ${Math.round(share)}%`}
-      tabIndex={resizable ? 0 : -1} title="Kéo để đổi độ rộng · Phím ← → · Nhấp đúp để chia đều"
+      tabIndex={resizable ? 0 : -1}
       onDoubleClick={() => setShare(DEFAULT_SHARE)}
       onKeyDown={(event) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return

@@ -272,6 +272,7 @@ export class ApiClient {
   private storedUser: LoginResponse['user'] | null = null
   private sessionRevoked = false
   private sessionEpoch = 0
+  private readonly audioAttempts = new Map<string, { id: string; inFlight: boolean }>()
 
   constructor(options: ApiClientOptions) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl)
@@ -332,6 +333,7 @@ export class ApiClient {
 
   clearSession(): void {
     this.sessionEpoch += 1
+    this.audioAttempts.clear()
     this.refreshPromise = null
     this.accessToken = null
     this.refreshTokenValue = null
@@ -355,6 +357,7 @@ export class ApiClient {
       skipRefresh: true,
     })
     this.sessionEpoch += 1
+    this.audioAttempts.clear()
     this.setSession(response)
     this.setUser(response.user)
     return response
@@ -445,11 +448,15 @@ export class ApiClient {
   }
 
   async checkIn(ticketId: string): Promise<ExamTicketResponse> {
+    const epoch = this.sessionEpoch
     const payload = await this.request<unknown>(`/official-exams/tickets/${encodeURIComponent(ticketId)}/check-in`, {
       method: 'POST',
       body: this.deviceId ? { deviceId: this.deviceId, kioskVersion: this.kioskVersion } : undefined,
     })
     const normalized = normalizeTicketResponse(unwrap<unknown>(payload))
+    if (epoch !== this.sessionEpoch || normalized.id !== ticketId) {
+      throw new Error('Phiên thi đã thay đổi. Vui lòng đăng nhập lại.')
+    }
     if (normalized.activeSessionToken) {
       this.setKioskSessionToken(normalized.activeSessionToken)
     }
@@ -472,14 +479,38 @@ export class ApiClient {
     }
   }
 
-  async uploadCheckInPhoto(ticketId: string, photo: Blob): Promise<TicketCheckInPhotoResponse> {
+  async uploadCheckInPhoto(
+    ticket: StudentWorkstationTicket,
+    photo: Blob,
+  ): Promise<TicketCheckInPhotoResponse> {
+    const ticketId = ticket.id
+    const epoch = this.sessionEpoch
+    if (ticket.examStartedAt || ticket.isKioskLocked || !['SCHEDULED', 'IN_PROGRESS'].includes(ticket.status)) {
+      throw new Error('Không thể đổi ảnh khi bài thi đã bắt đầu hoặc vé thi không còn khả dụng.')
+    }
+    // A restored login has no kiosk token. Only resume an existing binding before a retake.
+    // Never rotate a supplied token in response to a conflict.
+    if (ticket.deviceId && !this.kioskSessionToken) {
+      if (ticket.deviceId !== this.deviceId) {
+        throw new ApiProblemError({ status: 409, title: 'DEVICE_MISMATCH' }, 409)
+      }
+      const resumed = await this.checkIn(ticketId)
+      if (epoch !== this.sessionEpoch || !resumed.activeSessionToken || resumed.examStartedAt ||
+          resumed.autoSubmittedOnTimeout || !['SCHEDULED', 'IN_PROGRESS'].includes(resumed.status)) {
+        throw new Error('Chưa thể xác nhận phiên thi để đổi ảnh. Vui lòng báo Giám thị.')
+      }
+    }
     const formData = new FormData()
     formData.append('photo', photo, 'check-in.jpg')
     const payload = await this.request<unknown>(
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/check-in-photo`,
       { method: 'POST', body: formData, isMultipart: true },
     )
-    return normalizeCheckInPhotoResponse(unwrap<unknown>(payload))
+    const saved = normalizeCheckInPhotoResponse(unwrap<unknown>(payload))
+    if (epoch !== this.sessionEpoch || saved.ticketId !== ticketId || !saved.hasCheckInPhoto) {
+      throw new Error('Chưa xác nhận được ảnh điểm danh cho vé thi này.')
+    }
+    return saved
   }
 
   async getCheckInPhotoUrl(ticketId: string): Promise<CheckInPhotoUrlResponse> {
@@ -576,11 +607,36 @@ export class ApiClient {
     clientAttemptId?: string,
     signal?: AbortSignal,
   ): Promise<ConsumeSlotAudioPlayResponse> {
-    const payload = await this.request<unknown>(
-      `/official-exams/tickets/${encodeURIComponent(ticketId)}/slots/${encodeURIComponent(slotId)}/consume-audio-play`,
-      { method: 'POST', body: clientAttemptId ? { clientAttemptId } : {}, signal },
-    )
-    return normalizeConsumeSlotAudioPlayResponse(unwrap<unknown>(payload))
+    const path = `/official-exams/tickets/${encodeURIComponent(ticketId)}/slots/${encodeURIComponent(slotId)}/consume-audio-play`
+    const pending = this.audioAttempts.get(path)
+    if (pending?.inFlight) throw new Error('Đang xác nhận lượt nghe âm thanh.')
+    const attempt = { id: pending?.id ?? (clientAttemptId?.trim() || crypto.randomUUID()), inFlight: true }
+    this.audioAttempts.set(path, attempt)
+    try {
+      const payload = await this.request<unknown>(path, {
+        method: 'POST',
+        body: { clientAttemptId: attempt.id },
+        signal,
+      })
+      if (this.audioAttempts.get(path) !== attempt) throw new Error('Phiên thi đã thay đổi.')
+      const counter = normalizeConsumeSlotAudioPlayResponse(unwrap<unknown>(payload))
+      if (counter.ticketId !== ticketId || counter.slotId !== slotId) throw new Error('Lượt nghe không khớp với vé thi hoặc Slot.')
+      this.audioAttempts.delete(path)
+      return counter
+    } catch (error) {
+      // Reuse the ID only while the outcome is unknown and playback has not started.
+      attempt.inFlight = false
+      const isAborted = error instanceof Error && error.name === 'AbortError'
+      if (
+        (isAborted ||
+          (error instanceof ApiProblemError && error.status < 500 &&
+            error.status !== 408 && error.status !== 429)) &&
+        this.audioAttempts.get(path) === attempt
+      ) {
+        this.audioAttempts.delete(path)
+      }
+      throw error
+    }
   }
 
   async saveWritingDraft(ticketId: string, questionId: string, request: SaveWritingDraftRequest): Promise<SaveWritingDraftResponse> {
@@ -1178,14 +1234,14 @@ function normalizeFollowUps(rawFollowUps: unknown): WorkstationFollowUpItem[] {
     }))
 }
 
-function normalizeQuestionItems(payload: unknown) {
+function normalizeQuestionItems(payload: unknown, audioOnly: boolean) {
   if (!Array.isArray(payload)) return []
   return payload.map((item) => {
     const record = unwrapRecord(item, 'Câu hỏi con không hợp lệ.')
     return {
       id: requiredString(record, 'id', 'Câu hỏi con thiếu id.'),
       orderIndex: requiredNumber(record, 'orderIndex', 'Câu hỏi con thiếu thứ tự.'),
-      promptText: requiredString(record, 'promptText', 'Câu hỏi con thiếu nội dung.'),
+      promptText: audioOnly ? '' : requiredString(record, 'promptText', 'Câu hỏi con thiếu nội dung.'),
       internalWeight: requiredNumber(record, 'internalWeight', 'Câu hỏi con thiếu trọng số.'),
       promptTtsAudioKey: nullableString(record, 'promptTtsAudioKey'),
       promptTtsPresignedUrl: nullableString(record, 'promptTtsPresignedUrl'),
@@ -1281,15 +1337,19 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
   const questions = Array.isArray(questionsValue)
     ? questionsValue.map((value) => {
         const question = unwrapRecord(value, 'Câu hỏi thi thật không hợp lệ.')
+        const questionTypeCode = nullableString(question, 'questionTypeCode')
+        const archetypeCode = nullableString(question, 'archetypeCode')
+        const audioOnly = questionTypeCode === 'AUDIO_QA' || archetypeCode === 'AUDIO_PROMPT_ORAL'
         return {
+          questionTypeCode,
           questionId: requiredString(question, 'questionId', 'Câu hỏi thiếu mã.'),
           orderIndex: requiredNumber(question, 'orderIndex', 'Câu hỏi thiếu thứ tự.'),
-          title: requiredString(question, 'title', 'Câu hỏi thiếu tiêu đề.'),
-          content: requiredString(question, 'content', 'Câu hỏi thiếu nội dung.'),
+          title: audioOnly ? 'Nghe và trả lời' : requiredString(question, 'title', 'Câu hỏi thiếu tiêu đề.'),
+          content: audioOnly ? '' : requiredString(question, 'content', 'Câu hỏi thiếu nội dung.'),
           bloomLevel: requiredString(question, 'bloomLevel', 'Câu hỏi thiếu Bloom.'),
           difficulty: requiredString(question, 'difficulty', 'Câu hỏi thiếu độ khó.'),
-          imageUrl: nullableString(question, 'imageUrl'),
-          imageDescription: nullableString(question, 'imageDescription'),
+          imageUrl: audioOnly ? null : nullableString(question, 'imageUrl'),
+          imageDescription: audioOnly ? null : nullableString(question, 'imageDescription'),
           structureSlotId: nullableString(question, 'structureSlotId'),
           sectionId: nullableString(question, 'sectionId'),
           sectionOrderIndex: optionalNumber(question, 'sectionOrderIndex'),
@@ -1300,7 +1360,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
           transcriptBufferSeconds: optionalNumber(question, 'transcriptBufferSeconds') ?? null,
           hasFollowUp: typeof question.hasFollowUp === 'boolean' ? question.hasFollowUp : undefined,
           maxFollowUpQuestions: optionalNumber(question, 'maxFollowUpQuestions'),
-          archetypeCode: (nullableString(question, 'archetypeCode') ?? undefined) as WorkstationExamQuestion['archetypeCode'],
+          archetypeCode: (archetypeCode ?? undefined) as WorkstationExamQuestion['archetypeCode'],
           gradingMode: (nullableString(question, 'gradingMode') ?? undefined) as WorkstationExamQuestion['gradingMode'],
           durationSeconds: optionalNumber(question, 'durationSeconds') ?? null,
           prepSeconds: optionalNumber(question, 'prepSeconds') ?? null,
@@ -1311,8 +1371,8 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
           keepStimulusVisible: typeof question.keepStimulusVisible === 'boolean' ? question.keepStimulusVisible : true,
           audioObjectKey: nullableString(question, 'audioObjectKey'), audioPresignedUrl: nullableString(question, 'audioPresignedUrl'),
           audioPresignedExpiresAt: nullableString(question, 'audioPresignedExpiresAt'),
-          authoringConfigJson: nullableString(question, 'authoringConfigJson'),
-          items: normalizeQuestionItems(question.items), savedWritingDraft: normalizeWritingDraftState(question.savedWritingDraft),
+          authoringConfigJson: audioOnly ? null : nullableString(question, 'authoringConfigJson'),
+          items: normalizeQuestionItems(question.items, audioOnly), savedWritingDraft: normalizeWritingDraftState(question.savedWritingDraft),
           englishStt: question.englishStt === true,
         }
       })

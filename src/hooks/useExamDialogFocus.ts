@@ -6,7 +6,8 @@ const FOCUSABLE = 'button:not(:disabled), textarea:not(:disabled), input:not(:di
 export function useExamDialogFocus(root: RefObject<HTMLElement | null>, open: boolean) {
   useEffect(() => {
     if (!open) return
-    const dialog = root.current?.querySelector<HTMLElement>('[role="dialog"]')
+    const dialogs = root.current?.querySelectorAll<HTMLElement>('[role="dialog"]')
+    const dialog = Array.from(dialogs ?? []).find(candidate => !candidate.closest?.('[inert]'))
     const workspace = root.current?.querySelector<HTMLElement>('.exam-workspace')
     if (!dialog) return
     const previousFocus = document.activeElement as HTMLElement | null

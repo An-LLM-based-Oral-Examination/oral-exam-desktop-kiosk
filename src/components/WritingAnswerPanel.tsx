@@ -8,6 +8,9 @@ interface WritingAnswerPanelProps {
   finalizing: boolean
   submitted: boolean
   syncState?: 'local' | 'syncing' | 'synced'
+  saveMessage?: string
+  savingLocal?: boolean
+  onSaveLocal?: () => void
   recovering?: boolean
   recoveryFailed?: boolean
   onRetryRecovery?: () => void
@@ -22,6 +25,9 @@ export function WritingAnswerPanel({
   finalizing,
   submitted,
   syncState = 'local',
+  saveMessage = '',
+  savingLocal = false,
+  onSaveLocal,
   recovering = false,
   recoveryFailed = false,
   onRetryRecovery,
@@ -74,7 +80,14 @@ export function WritingAnswerPanel({
         placeholder="Nhập nội dung bài viết tại đây…"
       />
       <div className="v41-writing-actions">
-        <span>Ctrl+S để lưu bản nháp.</span>
+        <button
+          className="btn btn-secondary"
+          type="button"
+          onClick={onSaveLocal}
+          disabled={!onSaveLocal || savingLocal || busy || finalizing || submitted || recovering || recoveryFailed}
+        >
+          {savingLocal ? 'Đang lưu…' : 'Lưu bản nháp'}
+        </button>
         <button
           className="practice-primary-btn"
           type="button"
@@ -84,7 +97,8 @@ export function WritingAnswerPanel({
           {submitted ? 'Đã nộp bài viết' : finalizing || busy ? 'Đang nộp…' : 'Hoàn thành bài viết →'}
         </button>
       </div>
-      {!recovering && !recoveryFailed && !submitted ? (
+      {saveMessage ? <p role="status" aria-live="polite">{saveMessage}</p> : null}
+      {!recovering && !recoveryFailed && !submitted && (value.trim() || syncState !== 'local') ? (
         <p className={`exam-writing-sync is-${syncState}`} role="status">
           <span aria-hidden="true" />
           {syncState === 'synced'
@@ -93,7 +107,7 @@ export function WritingAnswerPanel({
               ? 'Đang đồng bộ bản nháp…'
               : value.trim()
                 ? 'Bản nháp có thay đổi chưa đồng bộ.'
-                : 'Bắt đầu viết khi bạn sẵn sàng.'}
+                : ''}
         </p>
       ) : null}
     </div>
