@@ -141,8 +141,8 @@ test('Lobby allows return before exam start but hides return for an active or pe
   assert.match(render({}, { busy: true }), /disabled=""[^>]*>Quay về đăng nhập/)
 })
 
-test('DK-1: ExamScreen renders Audio and sub-items without exposing an internal draft notepad', () => {
-  // 1. AUDIO_PROMPT_ORAL without sub-items: Audio visible, no internal notepad or empty item list
+test('DK-1: ExamScreen renders Audio, sub-items, and opt-in allowNotepad scratchpad cleanly', () => {
+  // 1. AUDIO_PROMPT_ORAL without sub-items: Audio visible, opt-in collapsible scratchpad shown when allowNotepad === true
   const audioPromptHtml = renderToStaticMarkup(
     React.createElement(
       ExamScreen,
@@ -166,7 +166,7 @@ test('DK-1: ExamScreen renders Audio and sub-items without exposing an internal 
     ),
   )
   assert.match(audioPromptHtml, /Nghe âm thanh/)
-  assert.doesNotMatch(audioPromptHtml, /Ghi chú nháp/)
+  assert.match(audioPromptHtml, /Bảng ghi chú nháp \(không chấm điểm\)/)
   assert.match(audioPromptHtml, /Nguyễn Văn A/)
   assert.match(audioPromptHtml, /SE180001/)
   assert.match(audioPromptHtml, /aria-label="Tổng thời gian còn lại của bài thi">30:00/)

@@ -231,3 +231,55 @@
 .exam-writing-sync { display: flex; align-items: center; gap: 6px; margin: 12px 0 0; color: #52709c; font-size: 10px; }
 .exam-writing-sync > span { width: 5px; height: 5px; border-radius: 50%; background: #ad8b40; }
 .exam-writing-sync.is-synced > span { background: #26876b; }
+.exam-word-metrics { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.exam-word-target { border: 1px solid #cbd9ea; background: #fff; border-radius: 6px; padding: 4px 8px; color: #416084; font-size: 11px; font-weight: 600; }
+.exam-word-status { border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; }
+.exam-word-status.is-under { background: #fff5df; color: #855a13; border: 1px solid #eedfb8; }
+.exam-word-status.is-met { background: #e7f6ef; color: #23705e; border: 1px solid #b8e3cf; }
+.exam-word-status.is-over { background: #fff2f1; color: #a13c3c; border: 1px solid #f0c2bf; }
+.v41-audio-control-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.v41-audio-play-counter { padding: 5px 10px; border: 1px solid #cbd9ea; border-radius: 7px; background: #fff; color: #416084; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.v41-item-audio-hidden-hint { color: #52709c; font-size: 14px; font-style: italic; margin: 8px 0; }
+.v41-item-audio-controls { display: grid; gap: 8px; margin-top: 10px; }
+.v41-item-audio-btn { display: inline-flex; align-items: center; gap: 8px; width: fit-content; min-height: 38px; padding: 8px 14px; border: 1px solid #cbd9ea; border-radius: 8px; background: #eaf4fc; color: #1c4d8d; font-size: 12px; font-weight: 600; }
+.v41-item-audio-error-box { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid #f0c2bf; border-radius: 8px; background: #fff6f5; }
+.v41-item-audio-error { margin: 0; color: #a13c3c; font-size: 12px; line-height: 1.5; }
+.v41-item-fallback-btn { width: fit-content; color: #1c4d8d; font-size: 12px; font-weight: 600; text-decoration: underline; }
+.v41-item-fallback-badge { display: inline-block; margin-top: 6px; padding: 2px 7px; border-radius: 5px; background: #fff5df; color: #855a13; font-size: 10px; font-weight: 700; }
+.exam-active-audio-prompt { display: grid; gap: 10px; margin-top: 8px; }
+.exam-active-audio-hint { margin: 0; font-size: 14px; color: #1c4d8d; }
+.exam-prep-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; padding: 12px 16px; border: 1px solid #b7d2ef; border-radius: 10px; background: #edf5fd; }
+.exam-prep-copy { display: flex; align-items: baseline; gap: 12px; }
+.exam-prep-label { color: #416084; font-size: 12px; font-weight: 650; }
+.exam-prep-timer { color: #0f2854; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.exam-prep-skip-btn { min-height: 36px; padding: 7px 14px; border: 1px solid #1c4d8d; border-radius: 8px; background: #fff; color: #1c4d8d; font-size: 12px; font-weight: 650; cursor: pointer; }
+.exam-prep-skip-btn:hover { background: #eaf4fc; }
+.exam-archetype-notice { margin-bottom: 16px; padding: 11px 14px; border: 1px solid #cbd9ea; border-radius: 9px; background: #f3f8ff; color: #1c4d8d; font-size: 13px; line-height: 1.6; }
+.exam-archetype-notice.is-reproduction { border-color: #eedfb8; background: #fffaf0; color: #795914; }
+.exam-stimulus-hidden-notice { margin-top: 14px; padding: 14px 16px; border: 1px dashed #9abce0; border-radius: 10px; background: #f3f8ff; color: #416084; font-size: 14px; line-height: 1.6; }
+.exam-cloze-passage { line-height: 2.1; }
+.exam-cloze-chip { display: inline-block; margin: 0 3px; padding: 2px 8px; border: 1px solid #9abce0; border-radius: 6px; background: #eaf4fc; color: #0f2854; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 0.92em; font-weight: 650; letter-spacing: 0.04em; white-space: nowrap; }
+.exam-roleplay-stage { display: grid; gap: 16px; }
+.exam-roleplay-cue-card { padding: 16px 18px; border: 1px solid #b7d2ef; border-radius: 12px; background: #fff; }
+.exam-roleplay-cue-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.exam-roleplay-cue-badge { padding: 3px 8px; border-radius: 6px; background: #eaf4fc; color: #1c4d8d; font-size: 11px; font-weight: 700; }
+.exam-roleplay-turn-badge { padding: 3px 9px; border-radius: 6px; background: #f1f5f9; color: #416084; font-size: 11px; font-weight: 650; }
+.exam-roleplay-roles { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.exam-roleplay-role-chip { padding: 5px 10px; border: 1px solid #d8e7f4; border-radius: 7px; background: #f8fbff; color: #416084; font-size: 12px; }
+.exam-roleplay-points { margin: 12px 0 0; padding-left: 20px; color: #416084; font-size: 14px; line-height: 1.7; }
+.exam-roleplay-conversation { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid #d8e7f4; border-radius: 12px; background: #f5faff; }
+.exam-roleplay-conversation-label { color: #52709c; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+.exam-roleplay-history-turn { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid #d8e7f4; border-radius: 8px; background: #fff; font-size: 13px; line-height: 1.6; color: #416084; }
+.exam-roleplay-history-turn p { margin: 0; }
+.exam-roleplay-active-turn { padding: 12px 14px; border-left: 3px solid #1c4d8d; border-radius: 8px; background: #eaf4fc; }
+.exam-roleplay-active-label { display: block; color: #1c4d8d; font-size: 11px; font-weight: 700; margin-bottom: 4px; }
+.exam-roleplay-active-prompt { margin: 0; color: #0f2854; font-size: 16px; font-weight: 650; line-height: 1.55; }
+.exam-roleplay-pending { margin: 0; color: #52709c; font-size: 13px; font-style: italic; }
+.exam-scratchpad { margin-top: 18px; border: 1px solid #cbd9ea; border-radius: 10px; background: #fff; overflow: hidden; }
+.exam-scratchpad-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 10px 14px; border: 0; background: #f5faff; color: #1c4d8d; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; text-align: left; }
+.exam-scratchpad-toggle:hover { background: #eaf4fc; }
+.exam-scratchpad-state { color: #52709c; font-size: 11px; font-weight: 600; }
+.exam-scratchpad-body { padding: 12px 14px; border-top: 1px solid #d8e7f4; }
+.exam-scratchpad-body[hidden] { display: none; }
+.exam-scratchpad-textarea { width: 100%; min-height: 96px; padding: 10px 12px; border: 1px solid #cbd9ea; border-radius: 8px; background: #fbfdff; color: #0f2854; font-family: inherit; font-size: 13px; line-height: 1.6; resize: vertical; box-sizing: border-box; }
+.exam-scratchpad-textarea:focus { outline: none; border-color: #4988c4; background: #fff; box-shadow: 0 0 0 3px #1c4d8d10; }

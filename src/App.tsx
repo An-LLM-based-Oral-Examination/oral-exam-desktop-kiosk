@@ -19,6 +19,7 @@ import {
   classifyByodConflict,
   describeKioskUpgradeRequired,
   describeByodConflict,
+  isAudioPlayLimitExceededError,
   isSectionLockedError,
   isSlotLockedError,
   isStaleDraftVersionError,
@@ -48,7 +49,7 @@ import {
   flushPendingAntiCheatLogsQueue,
   flushPendingTurnDraftsQueue,
 } from './services/turn-sync'
-import { createCachedMediaObjectUrl, ensurePrivateMediaCached } from './services/media-cache'
+import { createCachedMediaObjectUrl, ensurePrivateMediaCached, loadCachedMediaBlob } from './services/media-cache'
 import { startEvidenceAudioRecorder, recordingAnswerScopeKey, RECORDING_EVIDENCE_FAILURE_MESSAGE } from './services/evidence-audio-recorder'
 import type { EvidenceAudioRecorder } from './services/evidence-audio-recorder'
 import { recordingEvidenceRepository } from './services/recording-journal'
@@ -61,12 +62,18 @@ import type { AntiCheatSeverity } from './types/anti-cheat.types'
 import type {
   ByodConflictCode,
   KioskHeartbeatResponse,
+  KioskQuestionItem,
   OfficialExamTicketStateResponse,
   StudentWorkstationTicket,
 } from './types/official-exam.types'
 import type { SessionRevokedEvent } from './types/auth.types'
 import { describeAudioGuardFailure, evaluateAudioCapture, isPromptEcho } from './utils/audio-guard'
 import { REQUIRED_RECORDING_MIME_TYPE, supportsRequiredRecordingFormat } from './utils/audio-format'
+import {
+  executeSlotAudioPlay,
+  resolveEffectiveSlotMaxAudioPlays,
+  resolveItemPromptAudio,
+} from './utils/audio-playback'
 import { retryOnce, sha256HexAndBase64 } from './utils/crypto'
 import { errorMessage, isStudentRole, normalizeShiftStatus } from './utils/formatters'
 import { resolveQuestionPolicy } from './utils/question-policy'
@@ -373,6 +380,15 @@ function App() {
   const lastSyncedWritingHashByKeyRef = useRef<Map<string, string>>(new Map())
   const lastSyncedWritingVersionByKeyRef = useRef<Map<string, number>>(new Map())
   const latestWritingTextByKeyRef = useRef<Map<string, string>>(new Map())
+  const slotAudioInFlightRef = useRef(false)
+  const itemAudioInFlightRef = useRef(false)
+  const slotPlaybackGenRef = useRef(0)
+  const itemPlaybackGenRef = useRef(0)
+  const slotAudioAbortControllerRef = useRef<AbortController | null>(null)
+  const itemAudioAbortControllerRef = useRef<AbortController | null>(null)
+  const itemAudioBlobCacheRef = useRef<Map<string, Blob>>(new Map())
+  const activePlaybackCleanupRef = useRef<(() => void) | null>(null)
+  const activeObjectUrlsRef = useRef<Set<string>>(new Set())
   const busyRef = useRef(false)
   const sessionRevokedRef = useRef(false)
   const recordingRef = useRef(false)
@@ -587,12 +603,46 @@ function App() {
     setTestingSpeaker(false)
   }, [])
 
+  const stopActiveExamAudio = useCallback((clearCache = false) => {
+    slotPlaybackGenRef.current += 1
+    itemPlaybackGenRef.current += 1
+    slotAudioAbortControllerRef.current?.abort()
+    slotAudioAbortControllerRef.current = null
+    itemAudioAbortControllerRef.current?.abort()
+    itemAudioAbortControllerRef.current = null
+    const stopPlayback = activePlaybackCleanupRef.current
+    activePlaybackCleanupRef.current = null
+    stopPlayback?.()
+    for (const url of activeObjectUrlsRef.current) {
+      URL.revokeObjectURL(url)
+    }
+    activeObjectUrlsRef.current.clear()
+    slotAudioInFlightRef.current = false
+    itemAudioInFlightRef.current = false
+    if (clearCache) {
+      itemAudioBlobCacheRef.current.clear()
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      stopActiveExamAudio(true)
+    }
+  }, [stopActiveExamAudio, ticket?.id])
+
+  useEffect(() => {
+    return () => {
+      stopActiveExamAudio(false)
+    }
+  }, [questionIndex, stopActiveExamAudio, ticket?.activeSlotId])
+
   const resetSessionState = useCallback(() => {
     micTestRunIdRef.current += 1
     speakerTestRunIdRef.current += 1
     stopMicrophone()
     setRecordingEvidenceNotice('')
     stopSpeakerTest()
+    stopActiveExamAudio(true)
     apiClient.clearSession()
     enableFocusMonitoringRef.current = true
     setEnableFocusMonitoring(true)
@@ -644,7 +694,7 @@ function App() {
     setPassword('')
     setNewPassword('')
     updateSecurityWarning('', null)
-  }, [apiClient, stopMicrophone, stopSpeakerTest, updateSecurityWarning])
+  }, [apiClient, stopActiveExamAudio, stopMicrophone, stopSpeakerTest, updateSecurityWarning])
 
   const handleSessionRevoked = useCallback(
     (event: SessionRevokedEvent) => {
@@ -683,6 +733,7 @@ function App() {
     (reason: BlockReason, message: string) => {
       examTerminatedRef.current = true
       stopMicrophone()
+      stopActiveExamAudio(false)
       setBlockReason(reason)
       setBlockDetail(message)
       screenRef.current = 'blocked'
@@ -691,7 +742,7 @@ function App() {
       updateSecurityWarning('', null)
       setError(message)
     },
-    [stopMicrophone, updateSecurityWarning],
+    [stopActiveExamAudio, stopMicrophone, updateSecurityWarning],
   )
 
   const transitionToSubmitted = useCallback(
@@ -703,6 +754,7 @@ function App() {
       screenRef.current = 'submitted'
       setScreen('submitted')
       stopMicrophone()
+      stopActiveExamAudio(true)
       pendingTranscriptAudioRef.current = null
       pendingTimestampsRef.current = null
       setTranscriptReviewPending(false)
@@ -716,7 +768,7 @@ function App() {
       updateSecurityWarning('', null)
       setNotice(noticeText)
     },
-    [apiClient, stopMicrophone, updateSecurityWarning],
+    [apiClient, stopActiveExamAudio, stopMicrophone, updateSecurityWarning],
   )
 
   const handleByodConflict = useCallback(
@@ -2941,45 +2993,204 @@ function App() {
     }
   }
 
+  function revokeTrackedObjectUrl(objectUrl: string): void {
+    activeObjectUrlsRef.current.delete(objectUrl)
+    URL.revokeObjectURL(objectUrl)
+  }
+
+  function playTrackedObjectUrl(objectUrl: string): Promise<void> {
+    activeObjectUrlsRef.current.add(objectUrl)
+    return new Promise<void>((resolve, reject) => {
+      const audio = new Audio(objectUrl)
+      let settled = false
+      const cleanup = () => {
+        audio.onended = null
+        audio.onerror = null
+        if (activePlaybackCleanupRef.current === stopEarly) {
+          activePlaybackCleanupRef.current = null
+        }
+      }
+      const stopEarly = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        try {
+          audio.pause()
+          audio.src = ''
+        } catch {
+          // Ignore pause/reset error during teardown.
+        }
+        resolve()
+      }
+      activePlaybackCleanupRef.current = stopEarly
+      audio.onended = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+      audio.onerror = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new Error('Không phát được dữ liệu âm thanh đã tải.'))
+      }
+      void audio.play().catch((playErr: unknown) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(playErr instanceof Error ? playErr : new Error('Không phát được dữ liệu âm thanh đã tải.'))
+      })
+    })
+  }
+
   async function playCachedExamMedia(objectKey: string): Promise<void> {
     const currentTicket = ticketRef.current
-    if (!currentTicket) throw new Error('Không xác định được vé thi hiện tại.')
+    if (!currentTicket) {
+      setError('Không xác định được vé thi hiện tại.')
+      return
+    }
+    if (slotAudioInFlightRef.current || itemAudioInFlightRef.current) return
+
+    const startTicketId = currentTicket.id
+    const startGen = slotPlaybackGenRef.current
+    const abortController = new AbortController()
+    slotAudioAbortControllerRef.current = abortController
+
     const activeQuestion = currentTicket.questions[questionIndex]
     const targetSlotId =
       activeQuestion?.structureSlotId ??
       currentTicket.activeSlotId ??
       currentTicket.slotStates?.find((slot) => slot.status === 'IN_PROGRESS')?.slotId ??
       null
-    if (!targetSlotId) throw new Error('Không xác định được Slot đang làm.')
-    const counter = await apiClient.consumeSlotAudioPlay(currentTicket.id, targetSlotId)
-    setTicket((current) =>
-      current && current.id === currentTicket.id
-        ? {
-            ...current,
-            slotStates: current.slotStates?.map((slot) =>
-              slot.slotId === targetSlotId
-                ? {
-                    ...slot,
-                    audioPlayCount: counter.audioPlayCount,
-                    remainingAudioPlays: counter.remainingAudioPlays,
-                    maxAudioPlays: counter.maxAudioPlays,
-                    lastAudioPlayedAt: counter.lastAudioPlayedAt,
-                  }
-                : slot,
-            ),
-          }
-        : current,
-    )
-    const objectUrl = await createCachedMediaObjectUrl(currentTicket.id, objectKey)
+    const activeSlotState = targetSlotId
+      ? currentTicket.slotStates?.find((slot) => slot.slotId === targetSlotId)
+      : undefined
+    const effectiveMaxAudioPlays = resolveEffectiveSlotMaxAudioPlays(activeSlotState, activeQuestion)
+    const effectiveRemainingAudioPlays =
+      effectiveMaxAudioPlays !== null
+        ? (activeSlotState?.remainingAudioPlays ??
+            Math.max(0, effectiveMaxAudioPlays - (activeSlotState?.audioPlayCount ?? 0)))
+        : null
+
     try {
-      const audio = new Audio(objectUrl)
-      await new Promise<void>((resolve, reject) => {
-        audio.onended = () => resolve()
-        audio.onerror = () => reject(new Error('Không phát được dữ liệu âm thanh đã tải.'))
-        void audio.play().catch(reject)
+      await executeSlotAudioPlay({
+        ticketId: startTicketId,
+        targetSlotId,
+        objectKey,
+        maxAudioPlays: effectiveMaxAudioPlays,
+        remainingAudioPlays: effectiveRemainingAudioPlays,
+        inFlight: slotAudioInFlightRef,
+        generation: slotPlaybackGenRef,
+        signal: abortController.signal,
+        isStale: () => ticketRef.current?.id !== startTicketId,
+        createClientAttemptId: () =>
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `audio-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        consumeSlotAudioPlay: (ticketId, slotId, clientAttemptId, signal) =>
+          apiClient.consumeSlotAudioPlay(ticketId, slotId, clientAttemptId, signal),
+        onCounterUpdated: (counter) => {
+          setTicket((current) =>
+            current && current.id === startTicketId
+              ? {
+                  ...current,
+                  slotStates: current.slotStates?.map((slot) =>
+                    slot.slotId === counter.slotId
+                      ? {
+                          ...slot,
+                          audioPlayCount: counter.audioPlayCount,
+                          remainingAudioPlays: counter.remainingAudioPlays,
+                          maxAudioPlays: counter.maxAudioPlays,
+                          lastAudioPlayedAt: counter.lastAudioPlayedAt,
+                        }
+                      : slot,
+                  ),
+                }
+              : current,
+          )
+        },
+        createCachedObjectUrl: createCachedMediaObjectUrl,
+        playObjectUrl: playTrackedObjectUrl,
+        revokeObjectUrl: revokeTrackedObjectUrl,
       })
+    } catch (mediaError) {
+      const isStaleError =
+        abortController.signal.aborted ||
+        slotPlaybackGenRef.current !== startGen ||
+        ticketRef.current?.id !== startTicketId ||
+        (mediaError instanceof Error && mediaError.name === 'AbortError')
+      if (isStaleError) return
+
+      if (isAudioPlayLimitExceededError(mediaError) && targetSlotId) {
+        setTicket((current) =>
+          current && current.id === startTicketId
+            ? {
+                ...current,
+                slotStates: current.slotStates?.map((slot) =>
+                  slot.slotId === targetSlotId
+                    ? {
+                        ...slot,
+                        audioPlayCount: effectiveMaxAudioPlays ?? slot.audioPlayCount,
+                        remainingAudioPlays: 0,
+                      }
+                    : slot,
+                ),
+              }
+            : current,
+        )
+        setError('Đã hết lượt nghe âm thanh cho bài này.')
+        return
+      }
+      setError(toStudentMessage(errorMessage(mediaError)) || 'Không thể phát âm thanh của đề thi.')
     } finally {
-      URL.revokeObjectURL(objectUrl)
+      if (slotAudioAbortControllerRef.current === abortController) {
+        slotAudioAbortControllerRef.current = null
+      }
+    }
+  }
+
+  async function playItemPromptAudio(item: KioskQuestionItem): Promise<void> {
+    const currentTicket = ticketRef.current
+    if (!currentTicket) throw new Error('Không xác định được vé thi hiện tại.')
+    if (itemAudioInFlightRef.current || slotAudioInFlightRef.current) return
+
+    const startTicketId = currentTicket.id
+    const startGen = itemPlaybackGenRef.current
+    itemAudioInFlightRef.current = true
+    itemAudioAbortControllerRef.current?.abort()
+    const abortController = new AbortController()
+    itemAudioAbortControllerRef.current = abortController
+    let objectUrl: string | null = null
+
+    try {
+      const resolved = await resolveItemPromptAudio({
+        ticketId: startTicketId,
+        item,
+        memoryCache: itemAudioBlobCacheRef.current,
+        loadPreCachedBlob: loadCachedMediaBlob,
+        synthesizeSpeech: (text, signal) => apiClient.synthesizeSpeech(text, signal),
+        signal: abortController.signal,
+      })
+      if (
+        abortController.signal.aborted ||
+        itemPlaybackGenRef.current !== startGen ||
+        ticketRef.current?.id !== startTicketId
+      ) {
+        return
+      }
+      objectUrl = URL.createObjectURL(resolved.blob)
+      await playTrackedObjectUrl(objectUrl)
+    } finally {
+      if (objectUrl) {
+        revokeTrackedObjectUrl(objectUrl)
+      }
+      if (itemAudioAbortControllerRef.current === abortController) {
+        itemAudioAbortControllerRef.current = null
+      }
+      if (itemPlaybackGenRef.current === startGen) {
+        itemAudioInFlightRef.current = false
+      }
     }
   }
 
@@ -4046,6 +4257,7 @@ function App() {
               onSaveWriting={saveWritingAnswer}
               onWritingTextChange={handleWritingTextChange}
               onPlayMedia={playCachedExamMedia}
+              onPlayItemAudio={playItemPromptAudio}
               onTranscript={handleTranscriptChange}
               onRestoreOriginalTranscript={handleRestoreOriginalTranscript}
               onComplete={async () => {

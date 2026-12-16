@@ -570,10 +570,15 @@ export class ApiClient {
     return normalizeCompleteTicketSlotResponse(unwrap<unknown>(payload))
   }
 
-  async consumeSlotAudioPlay(ticketId: string, slotId: string, clientAttemptId?: string): Promise<ConsumeSlotAudioPlayResponse> {
+  async consumeSlotAudioPlay(
+    ticketId: string,
+    slotId: string,
+    clientAttemptId?: string,
+    signal?: AbortSignal,
+  ): Promise<ConsumeSlotAudioPlayResponse> {
     const payload = await this.request<unknown>(
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/slots/${encodeURIComponent(slotId)}/consume-audio-play`,
-      { method: 'POST', body: clientAttemptId ? { clientAttemptId } : {} },
+      { method: 'POST', body: clientAttemptId ? { clientAttemptId } : {}, signal },
     )
     return normalizeConsumeSlotAudioPlayResponse(unwrap<unknown>(payload))
   }
@@ -630,6 +635,23 @@ export class ApiClient {
       timestampsJson: readString(record, 'timestampsJson', 'TimestampsJson') ?? null,
       confidenceScore: typeof rawConfidence === 'number' && Number.isFinite(rawConfidence) ? rawConfidence : null,
     }
+  }
+
+  async synthesizeSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
+    const trimmed = text.trim()
+    if (!trimmed) {
+      throw new Error('Nội dung văn bản cần đọc không được để trống.')
+    }
+    return this.requestBinary(
+      '/speech/tts',
+      {
+        method: 'POST',
+        body: { text: trimmed },
+        headers: { Accept: 'audio/mpeg, audio/wav, audio/*, application/json' },
+        signal,
+      },
+      false,
+    )
   }
 
   async createAudioUploadAuthorization(ticketId: string): Promise<AudioUploadAuthorization> {
@@ -883,6 +905,68 @@ export class ApiClient {
     }
 
     return payload as T
+  }
+
+  private async requestBinary(path: string, options: RequestOptions = {}, retried = false): Promise<Blob> {
+    if (options.signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError')
+    }
+    const requestHeaders: Record<string, string> = { ...options.headers }
+    const sentSessionEpoch = this.sessionEpoch
+    const sentAccessToken = this.accessToken
+    if (sentAccessToken && !options.skipAuth) requestHeaders.Authorization = `Bearer ${sentAccessToken}`
+    if (this.deviceId) requestHeaders['X-Device-Id'] = this.deviceId
+    if (this.kioskVersion) requestHeaders['X-Kiosk-Version'] = this.kioskVersion
+    if (!options.skipAuth && this.kioskSessionToken) {
+      requestHeaders['X-Kiosk-Session-Token'] = this.kioskSessionToken
+    }
+
+    let body: BodyInit | undefined
+    if (options.body instanceof FormData || options.body instanceof Blob || typeof options.body === 'string') {
+      body = options.body
+    } else if (options.body !== undefined) {
+      body = JSON.stringify(options.body)
+      requestHeaders['Content-Type'] = 'application/json'
+    }
+
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      method: options.method ?? 'GET',
+      headers: requestHeaders,
+      body,
+      signal: options.signal,
+    })
+
+    if (response.status === 401 && !retried && !options.skipRefresh) {
+      if (this.sessionRevoked || this.sessionEpoch !== sentSessionEpoch) {
+        const revokedPayload = await readResponsePayload(response)
+        throw new ApiProblemError(parseProblem(revokedPayload, response.status, response.statusText), response.status)
+      }
+      if (this.accessToken && this.accessToken !== sentAccessToken && !options.skipAuth) {
+        return this.requestBinary(path, options, true)
+      }
+      const refreshed = await this.refresh()
+      if (refreshed) return this.requestBinary(path, options, true)
+    }
+
+    if (!response.ok) {
+      const payload = await readResponsePayload(response)
+      throw new ApiProblemError(parseProblem(payload, response.status, response.statusText), response.status)
+    }
+
+    const rawContentType = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
+    const isAudioBinaryContentType =
+      rawContentType.startsWith('audio/') || rawContentType === 'application/octet-stream'
+    if (!isAudioBinaryContentType) {
+      throw new Error(
+        `Máy chủ trả về định dạng âm thanh không hợp lệ (${rawContentType || 'không xác định'}).`,
+      )
+    }
+
+    const blob = await response.blob()
+    if (blob.size === 0) {
+      throw new Error('Máy chủ không trả về dữ liệu âm thanh hợp lệ.')
+    }
+    return blob
   }
 }
 
@@ -1223,7 +1307,8 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
           minSubItems: optionalNumber(question, 'minSubItems'), maxSubItems: optionalNumber(question, 'maxSubItems'),
           contextSourceSlotId: nullableString(question, 'contextSourceSlotId'),
           maxAudioPlays: optionalNumber(question, 'maxAudioPlays') ?? null,
-          allowNotepad: question.allowNotepad === true, keepStimulusVisible: question.keepStimulusVisible === true,
+          allowNotepad: question.allowNotepad === true,
+          keepStimulusVisible: typeof question.keepStimulusVisible === 'boolean' ? question.keepStimulusVisible : true,
           audioObjectKey: nullableString(question, 'audioObjectKey'), audioPresignedUrl: nullableString(question, 'audioPresignedUrl'),
           audioPresignedExpiresAt: nullableString(question, 'audioPresignedExpiresAt'),
           authoringConfigJson: nullableString(question, 'authoringConfigJson'),
