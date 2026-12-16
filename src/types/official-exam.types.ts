@@ -17,6 +17,7 @@ export interface WorkstationExamQuestion {
   sectionId?: string | null
   sectionOrderIndex?: number
   slotOrderInSection?: number
+  questionTypeCode?: string | null
   questionTypeName?: string | null
   maxPoints?: number
   inputMode?: ExamInputMode | null

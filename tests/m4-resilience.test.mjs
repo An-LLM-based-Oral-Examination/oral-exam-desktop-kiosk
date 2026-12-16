@@ -141,7 +141,7 @@ test('B01 writing recovery preserves unreadable evidence and rejects a draft cop
 
 test('B01 writing controls explain recovery and block editing and submission until it finishes', () => {
   const props = { value: 'Saved essay', busy: false, finalizing: false, submitted: false,
-    onChange() {}, onSubmit() {} }
+    onChange() {}, onSubmit() {}, onSaveLocal() {} }
   for (const state of [{ recovering: true }, { recoveryFailed: true }]) {
     const markup = renderToStaticMarkup(React.createElement(WritingAnswerPanel, { ...props, ...state }))
     assert.match(markup, /<textarea[^>]*disabled=""/)
@@ -151,6 +151,10 @@ test('B01 writing controls explain recovery and block editing and submission unt
   }
   const ready = renderToStaticMarkup(React.createElement(WritingAnswerPanel, props))
   assert.doesNotMatch(ready, /disabled=""/)
+  assert.match(ready, /Lưu bản nháp/)
+  assert.doesNotMatch(ready, /Ctrl\+S/)
+  const saving = renderToStaticMarkup(React.createElement(WritingAnswerPanel, { ...props, savingLocal: true }))
+  assert.match(saving, /disabled=""[^>]*>Đang lưu/)
 })
 
 test('MF-04 v4.1 IndexedDB v4 isolates item audio, writing drafts, and encrypted media cache', async () => {
@@ -736,7 +740,7 @@ test('M4: scheduled check-in transitions cleanly to LobbyScreen with polling and
     }),
   )
   assert.match(scheduledHtml, /Ca thi chưa bắt đầu/)
-  assert.match(scheduledHtml, /Vui lòng chờ Giám thị/)
+  assert.match(scheduledHtml, /role="status">\s*<strong>Ca thi chưa bắt đầu\.<\/strong>/)
   assert.doesNotMatch(scheduledHtml, /<code>scheduled<\/code>/)
   assert.match(scheduledHtml, /Làm mới trạng thái đề/)
   assert.match(scheduledHtml, /disabled=""[^>]*>Đang chờ mở ca &amp; phát đề…/)

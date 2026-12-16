@@ -1,5 +1,8 @@
 # Oral Exam Desktop Kiosk
 
+> **Backend tích hợp đề PEN** — Đọc [hợp đồng Desktop ↔ Backend](docs/PEN_DESKTOP_BACKEND_CONTRACT.md) trước khi sửa API. Mục 1–3 quy định dữ liệu vé, 7 loại câu và lượt nghe. Mục 4 là các ca nghiệm thu còn chờ.
+
+
 Ứng dụng Desktop Kiosk cho luồng thi chính thức **MF-04** (Oral Examination System — FA26SE166), được tổ chức theo kiến trúc 3 tầng tách biệt: **Renderer React 19 (`src/`)**, **Electron Main/Preload (`electron/`)**, và **Native Windows Agent (`native/Oes.WindowsAgent/`)**.
 
 > **Nguồn gốc & Liên kết nền tảng:**

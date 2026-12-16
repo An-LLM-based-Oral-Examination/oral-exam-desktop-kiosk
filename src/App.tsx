@@ -7,6 +7,7 @@ import { useAntiCheatMonitor } from './hooks/useAntiCheatMonitor'
 import { useKioskHeartbeat } from './hooks/useKioskHeartbeat'
 import { useKioskRuntime } from './hooks/useKioskRuntime'
 import { BlockedScreen } from './screens/BlockedScreen'
+import { DialogTransition } from './components/DialogTransition'
 import { ExamScreen } from './screens/ExamScreen'
 import { LobbyScreen } from './screens/LobbyScreen'
 import { PreCheckScreen } from './screens/PreCheckScreen'
@@ -1831,8 +1832,13 @@ function App() {
     if (!ticket) throw new Error('Không tìm thấy vé thi để lưu ảnh.')
     let response
     try {
-      response = await apiClient.uploadCheckInPhoto(ticket.id, photo)
+      response = await apiClient.uploadCheckInPhoto(ticket, photo)
     } catch (uploadError) {
+      const conflict = classifyByodConflict(uploadError)
+      if (conflict && screenRef.current === 'pre-check' && ticketRef.current?.id === ticket.id) {
+        handleByodConflict(conflict, describeByodConflict(conflict))
+        throw new Error(describeByodConflict(conflict))
+      }
       if (isKioskUpgradeRequiredError(uploadError)) {
         throw new Error(describeKioskUpgradeRequired(uploadError, runtimeInfo.kioskVersion))
       }
@@ -2747,7 +2753,7 @@ function App() {
               setInitialTranscript('')
               setTranscriptDraft('')
               lastValidTranscriptRef.current = ''
-              setNotice(`Câu hỏi phụ ${followUpResponse.followUpIndex}/${followUpResponse.maxFollowUpQuestions} đã sẵn sàng. Nhấn Ghi âm khi bạn sẵn sàng trả lời.`)
+              setNotice(`Câu hỏi phụ ${followUpResponse.followUpIndex}/${followUpResponse.maxFollowUpQuestions} đã sẵn sàng.`)
               return {
                 questionId: question.questionId,
                 followUpIndex: currentFollowUpIndex,
@@ -2941,7 +2947,7 @@ function App() {
     }
   }
 
-  async function playCachedExamMedia(objectKey: string): Promise<void> {
+  async function prepareExamMedia(objectKey: string): Promise<string | undefined> {
     const currentTicket = ticketRef.current
     if (!currentTicket) throw new Error('Không xác định được vé thi hiện tại.')
     const activeQuestion = currentTicket.questions[questionIndex]
@@ -2951,35 +2957,54 @@ function App() {
       currentTicket.slotStates?.find((slot) => slot.status === 'IN_PROGRESS')?.slotId ??
       null
     if (!targetSlotId) throw new Error('Không xác định được Slot đang làm.')
-    const counter = await apiClient.consumeSlotAudioPlay(currentTicket.id, targetSlotId)
-    setTicket((current) =>
-      current && current.id === currentTicket.id
-        ? {
-            ...current,
-            slotStates: current.slotStates?.map((slot) =>
-              slot.slotId === targetSlotId
-                ? {
-                    ...slot,
-                    audioPlayCount: counter.audioPlayCount,
-                    remainingAudioPlays: counter.remainingAudioPlays,
-                    maxAudioPlays: counter.maxAudioPlays,
-                    lastAudioPlayedAt: counter.lastAudioPlayedAt,
-                  }
-                : slot,
-            ),
-          }
-        : current,
-    )
-    const objectUrl = await createCachedMediaObjectUrl(currentTicket.id, objectKey)
+    let objectUrl: string
     try {
-      const audio = new Audio(objectUrl)
-      await new Promise<void>((resolve, reject) => {
-        audio.onended = () => resolve()
-        audio.onerror = () => reject(new Error('Không phát được dữ liệu âm thanh đã tải.'))
-        void audio.play().catch(reject)
-      })
-    } finally {
+      objectUrl = await createCachedMediaObjectUrl(currentTicket.id, objectKey)
+    } catch {
+      try {
+        const refreshed = await apiClient.refreshMediaUrls(currentTicket.id)
+        const item = refreshed.mediaPreCache.find((media) => media.objectKey === objectKey)
+        if (!item) throw new Error('Không tìm thấy âm thanh của câu hỏi.')
+        await ensurePrivateMediaCached(currentTicket.id, [item])
+        objectUrl = await createCachedMediaObjectUrl(currentTicket.id, objectKey)
+      } catch {
+        throw new Error('Chưa tải được âm thanh. Hãy kiểm tra kết nối, thử lại hoặc báo Giám thị. Lượt nghe chưa bị trừ.')
+      }
+    }
+    try {
+      if (examTerminatedRef.current || screenRef.current !== 'exam' || ticketRef.current?.id !== currentTicket.id ||
+          ticketRef.current.activeSlotId !== currentTicket.activeSlotId) {
+        URL.revokeObjectURL(objectUrl)
+        return undefined
+      }
+      const counter = await apiClient.consumeSlotAudioPlay(currentTicket.id, targetSlotId)
+      setTicket((current) =>
+        current && current.id === currentTicket.id
+          ? {
+              ...current,
+              slotStates: current.slotStates?.map((slot) =>
+                slot.slotId === targetSlotId
+                  ? {
+                      ...slot,
+                      audioPlayCount: counter.audioPlayCount,
+                      remainingAudioPlays: counter.remainingAudioPlays,
+                      maxAudioPlays: counter.maxAudioPlays,
+                      lastAudioPlayedAt: counter.lastAudioPlayedAt,
+                    }
+                  : slot,
+              ),
+            }
+          : current,
+      )
+      if (examTerminatedRef.current || screenRef.current !== 'exam' || ticketRef.current?.id !== currentTicket.id ||
+          ticketRef.current.activeSlotId !== currentTicket.activeSlotId) {
+        URL.revokeObjectURL(objectUrl)
+        return undefined
+      }
+      return objectUrl
+    } catch (error) {
       URL.revokeObjectURL(objectUrl)
+      throw error
     }
   }
 
@@ -3002,7 +3027,7 @@ function App() {
   async function saveWritingLocalDraft(writtenAnswerText: string): Promise<void> {
     const currentTicket = ticketRef.current
     const question = currentTicket?.questions[questionIndex]
-    if (!currentTicket || !question || !isWritingQuestion(question)) return
+    if (!currentTicket || !question || !isWritingQuestion(question)) throw new Error('Không tìm thấy bài viết đang làm.')
     const text = writtenAnswerText.trimEnd()
     const elapsed = questionStartedAt ? Math.max(1, Math.round((serverNow() - questionStartedAt) / 1000)) : 1
     const digest = await sha256HexAndBase64(new Blob([text], { type: 'text/plain;charset=utf-8' }))
@@ -3398,7 +3423,8 @@ function App() {
           void flushPendingTurnDrafts(currentTicket, false).catch(() => undefined)
         }
       } else if (recordingRef.current || pendingTranscriptAudioRef.current) {
-        await completeQuestion(true)
+        const savedAnswer = await completeQuestion(true)
+        if (!savedAnswer) throw new Error('Chưa thể lưu câu trả lời hiện tại. Hãy thử lại hoặc báo Giám thị.')
       }
       const response = await apiClient.completeSlot(currentTicket.id, activeSlot.slotId, { reason, confirmUnanswered })
       applyServerTime(response.serverUtcNow)
@@ -3489,7 +3515,8 @@ function App() {
       }
       await flushActiveWritingDraftBeforeTransition(currentTicket, true)
       if (recordingRef.current || pendingTranscriptAudioRef.current) {
-        await completeQuestion(true)
+        const savedAnswer = await completeQuestion(true)
+        if (!savedAnswer) throw new Error('Chưa thể lưu câu trả lời hiện tại. Hãy thử lại hoặc báo Giám thị.')
       }
       await flushPendingTurnDrafts(currentTicket, false)
 
@@ -3977,6 +4004,7 @@ function App() {
               hasCheckInPhoto={ticket?.hasCheckInPhoto === true}
               checkInPhotoPolicy={ticket?.checkInPhotoPolicy}
               directCheckInVerificationStatus={ticket?.directCheckInVerificationStatus}
+              photoSealed={Boolean(ticket?.examStartedAt && ticket.hasCheckInPhoto)}
               onUploadCheckInPhoto={handleUploadCheckInPhoto}
               onCameraUnavailable={handleCameraUnavailable}
               onCheckIn={handleCheckIn}
@@ -4032,11 +4060,13 @@ function App() {
               remainingSeconds={getExamRemainingSeconds(ticket, clockNow)}
               examRemainingSeconds={getExamRemainingSeconds(ticket, clockNow)}
               sectionRemainingSeconds={getSectionRemainingSeconds(ticket, clockNow)}
+              serverNowMs={clockNow}
               slotRemainingSeconds={getSlotRemainingSeconds(ticket, clockNow, currentQuestion.structureSlotId)}
               isOnline={isOnline}
               pendingTurnDraftsCount={pendingTurnDraftsCount}
               transcriptReviewPending={transcriptReviewPending}
               transcriptBufferRemaining={transcriptBufferRemaining}
+              recordingStream={recording ? streamRef.current : null}
               onToggleRecording={handleToggleRecording}
               activeQuestionItemId={activeQuestionItemId}
               submittedQuestionItemIds={submittedQuestionItemIds}
@@ -4045,7 +4075,18 @@ function App() {
               onSaveWritingLocal={saveWritingLocalDraft}
               onSaveWriting={saveWritingAnswer}
               onWritingTextChange={handleWritingTextChange}
-              onPlayMedia={playCachedExamMedia}
+              onPlayMedia={async (objectKey) => {
+                try {
+                  return await prepareExamMedia(objectKey)
+                } catch (playError) {
+                  if (screenRef.current === 'exam') {
+                    setError(playError instanceof TypeError
+                      ? 'Chưa xác nhận được lượt nghe. Vui lòng kiểm tra kết nối và nhấn nghe lại.'
+                      : toStudentMessage(errorMessage(playError)))
+                  }
+                  return undefined
+                }
+              }}
               onTranscript={handleTranscriptChange}
               onRestoreOriginalTranscript={handleRestoreOriginalTranscript}
               onComplete={async () => {
@@ -4084,14 +4125,13 @@ function App() {
           </div>
         </div>
       ) : null}
-      {showEmergencyExit ? (
+      <DialogTransition>{showEmergencyExit ? (
         <div className="section-modal-backdrop" role="presentation">
           <form className="section-modal" role="dialog" aria-modal="true" onSubmit={handleEmergencyExit}>
             <span className="practice-buffer-eyebrow">Chỉ dành cho Cán bộ Khảo thí</span>
             <h2>Thoát Kiosk khẩn cấp</h2>
             <p>
-              Chức năng này chỉ dành cho Cán bộ Khảo thí khi xử lý sự cố thiết bị. Nhập mã xác thực dùng một
-              lần do Cán bộ Khảo thí cấp — mọi lần cấp và sử dụng đều được hệ thống ghi kiểm toán.
+              Hệ thống ghi nhận mọi lần cấp và sử dụng mã xác thực.
             </p>
             <label htmlFor="emergency-exit-challenge">Mã xác thực một lần</label>
             <input
@@ -4117,7 +4157,7 @@ function App() {
             </div>
           </form>
         </div>
-      ) : null}
+      ) : null}</DialogTransition>
     </div>
   )
 }

@@ -60,7 +60,9 @@ test('DK-09 sign-in hides diagnostics and expands authenticated windows accordin
   assert.match(examSource, /Nộp bài và khóa phiên thi\?/)
   assert.match(examSource, /pendingTurnDraftsCount > 0/)
   const sessionInfoSource = readFileSync(new URL('../src/components/ExamSessionInfo.tsx', import.meta.url), 'utf8')
-  assert.match(sessionInfoSource, /Đã kết nối.*Mất kết nối — bài làm vẫn được lưu/s)
+  assert.match(sessionInfoSource, /isOnline \? 'Đã kết nối' : 'Mất kết nối'/)
+  assert.match(sessionInfoSource, /pendingTurnDraftsCount} chờ đồng bộ/)
+  assert.doesNotMatch(sessionInfoSource, /Mất kết nối — bài làm vẫn được lưu/)
 })
 
 test('DK-10 packaged kiosk enables OS content protection, strict CSP, and expanded Windows signals', () => {

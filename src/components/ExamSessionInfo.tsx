@@ -1,4 +1,4 @@
-﻿import { useRef, useState, type ReactNode } from 'react'
+﻿import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { StudentWorkstationTicket } from '../types/official-exam.types'
 import { formatDuration, formatRoomLab } from '../utils/formatters'
 import { ExamIcon } from './ExamIcon'
@@ -10,6 +10,8 @@ interface ExamSessionInfoProps {
   examRemainingSeconds: number
   sectionRemainingSeconds: number
   slotRemainingSeconds?: number | null
+  onTextScale?: () => void
+  scale?: number
   workLocation?: ReactNode
   hasSections: boolean
   isOnline: boolean
@@ -20,12 +22,25 @@ interface ExamSessionInfoProps {
 
 export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainingSeconds,
   sectionRemainingSeconds, slotRemainingSeconds = null, workLocation, hasSections,
-  isOnline, pendingTurnDraftsCount, onEmergencyExit, children }: ExamSessionInfoProps) {
+  onTextScale, scale = 100, isOnline, pendingTurnDraftsCount, onEmergencyExit, children }: ExamSessionInfoProps) {
   const [openPanel, setOpenPanel] = useState<'info' | 'outline' | null>(null)
   // Retain the panel content while the closing transition runs.
   const [renderedPanel, setRenderedPanel] = useState<'info' | 'outline' | null>(null)
   const infoToggleRef = useRef<HTMLButtonElement>(null)
   const outlineToggleRef = useRef<HTMLButtonElement>(null)
+  const header = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!openPanel) return
+    const dismiss = (event: Event) => {
+      if (!header.current?.contains(event.target as Node)) setOpenPanel(null)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+    }
+  }, [openPanel])
   const showInfo = openPanel === 'info'
   const showOutline = openPanel === 'outline'
   const togglePanel = (panel: 'info' | 'outline') => {
@@ -35,7 +50,7 @@ export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainin
   const urgency = examRemainingSeconds <= 60 ? 'is-danger' : examRemainingSeconds <= 300 ? 'is-warning' : ''
 
   return (
-    <header className="exam-session-header" aria-label="Thông tin chung" onKeyDown={(event) => {
+    <header ref={header} className="exam-session-header" aria-label="Thông tin chung" onKeyDown={(event) => {
       if (event.key === 'Escape' && openPanel) {
         ;(showInfo ? infoToggleRef : outlineToggleRef).current?.focus()
         setOpenPanel(null)
@@ -45,8 +60,8 @@ export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainin
         <div className="exam-course-summary">
           <span className="exam-brand-mark" aria-hidden="true"><ExamIcon name="book" size={24} /></span>
           <div>
-            <span className="exam-brand-caption">PHÒNG THI CHÍNH THỨC <span> / {ticket.courseCode || 'ORAL EXAM'}</span></span>
-            <h2>{ticket.courseName || ticket.sessionTitle}</h2>
+            <strong>{ticket.courseCode || 'Oral Exam'}</strong>
+            <div className="exam-work-location" aria-label="Vị trí trong đề thi">{workLocation}</div>
           </div>
         </div>
         <div className="exam-clock-group">
@@ -67,31 +82,29 @@ export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainin
         </div>
       </div>
       <div className="exam-header-toolbar">
-        <div className="exam-work-location" aria-label="Vị trí trong đề thi">{workLocation}</div>
         <div className="exam-header-toggles">
-          <button ref={infoToggleRef} className="exam-panel-toggle" type="button" aria-expanded={showInfo}
+          <button type="button" className="exam-panel-toggle exam-font" onClick={onTextScale}
+            aria-label={`Cỡ chữ ${scale}%`}>Aa <small>{scale}%</small></button>
+          <button ref={infoToggleRef} aria-label="Thông tin kỳ thi" title={studentName} className="exam-panel-toggle" type="button" aria-expanded={showInfo}
             aria-controls="exam-general-panel" onClick={() => togglePanel('info')}>
-            Thông tin kỳ thi <span className={`exam-disclosure-icon ${showInfo ? 'is-expanded' : ''}`}><ExamIcon name="chevronDown" size={16} /></span>
+            <span className="exam-student-avatar" aria-hidden="true">{(studentName || "SV").split(/\s+/).slice(-2).map(part => part[0]).join("").toUpperCase()}</span><span className="exam-info-label">Thông tin kỳ thi</span> <span className={`exam-disclosure-icon ${showInfo ? 'is-expanded' : ''}`}><ExamIcon name="chevronDown" size={16} /></span>
           </button>
           {children ? <button ref={outlineToggleRef} className="exam-panel-toggle" type="button" aria-expanded={showOutline}
             aria-controls="exam-outline-panel" onClick={() => togglePanel('outline')}>
-            Cấu trúc đề <small>{ticket.sections?.length ?? 0} phần</small>
+            Cấu trúc đề
             <span className={`exam-disclosure-icon ${showOutline ? 'is-expanded' : ''}`}><ExamIcon name="chevronDown" size={16} /></span>
           </button> : null}
         </div>
-        <div className="exam-student-chip" title={studentCode || undefined}>
-          <span className="exam-student-avatar" aria-hidden="true">{(studentName || 'SV').split(/\s+/).filter(Boolean).slice(-2).map((part) => part[0]).join('').toUpperCase()}</span>
-          <span>{studentName || 'Sinh viên'}{studentCode ? <small>{studentCode}</small> : null}</span>
-        </div>
+
         <div className={`exam-sync-state ${isOnline ? 'is-online' : 'is-offline'}`} role="status">
           <span className="exam-connection-dot" aria-hidden="true" />
-          {isOnline ? 'Đã kết nối' : 'Mất kết nối — bài làm vẫn được lưu'}
-          {pendingTurnDraftsCount > 0 ? <span>{pendingTurnDraftsCount} câu trả lời đang chờ đồng bộ</span> : null}
+          {isOnline ? 'Đã kết nối' : 'Mất kết nối'}
+          {pendingTurnDraftsCount > 0 ? <span>{pendingTurnDraftsCount} chờ đồng bộ</span> : null}
         </div>
         <button className="exam-emergency-exit" type="button"
           title="Chỉ dành cho Cán bộ Khảo thí khi xử lý sự cố thiết bị"
           aria-label="Thoát khẩn cấp — Chỉ dành cho Cán bộ Khảo thí" onClick={onEmergencyExit}>
-          Thoát khẩn cấp
+          <ExamIcon name="shield" size={18} /> <span>Thoát khẩn cấp</span>
         </button>
       </div>
       <div className={`exam-header-panels ${openPanel ? 'is-open' : ''}`} aria-hidden={!openPanel} inert={!openPanel}>

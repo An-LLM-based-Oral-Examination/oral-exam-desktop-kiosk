@@ -95,11 +95,11 @@ export function LobbyScreen({
           </div>
         ) : isWaitingForProctorAttendance ? (
           <div className="rules-note" role="status">
-            <strong>Đã hoàn tất kiểm tra thiết bị.</strong> Vui lòng chờ Giám thị điểm danh.
+            <strong>Đã hoàn tất kiểm tra thiết bị.</strong>
           </div>
         ) : isWaitingForExamPublish ? (
           <div className="rules-note" role="status">
-            <strong>Ca thi chưa bắt đầu.</strong> Vui lòng chờ Giám thị.
+            <strong>Ca thi chưa bắt đầu.</strong>
           </div>
         ) : (
           <div className="rules-note">

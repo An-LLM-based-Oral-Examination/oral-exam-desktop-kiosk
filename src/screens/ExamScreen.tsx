@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { DialogTransition } from '../components/DialogTransition'
+import { ItemSelector } from '../components/ItemSelector'
 import { QuestionStimulusPanel } from '../components/QuestionStimulusPanel'
 import { TtsFormattedText } from '../components/TtsFormattedText'
 import { QuestionMediaPanel } from '../components/QuestionMediaPanel'
@@ -12,7 +14,10 @@ import { ExamSessionInfo } from '../components/ExamSessionInfo'
 import { ExamWorkSurfaces } from '../components/ExamWorkSurfaces'
 import { useExamDialogFocus } from '../hooks/useExamDialogFocus'
 import { resolveQuestionImageUrl } from '../utils/question-image'
-import { resolveQuestionPolicy } from '../utils/question-policy'
+import { RoleplayCard } from '../components/RoleplayCard'
+import { questionPresentation } from '../utils/question-presentation'
+import { PenPrompt } from '../components/PenPrompt'
+import { presentationKind, prepRemaining, resolveQuestionPolicy } from '../utils/question-policy'
 import { requiresSectionAdvanceConfirmation } from '../utils/section-runtime'
 import { evaluateTranscriptEdit } from '../utils/transcript-diff'
 
@@ -20,6 +25,9 @@ export const WRITING_LOCAL_DEBOUNCE_MS = 3_000
 export const WRITING_SERVER_SYNC_INTERVAL_MS = 45_000
 const EMPTY_SUBMITTED_ITEM_IDS: string[] = []
 const QUESTION_KIND_LABELS: Record<string, string> = {
+  STANDARD: 'Vấn đáp',
+  CUE_CARD_MULTI: 'Thẻ câu hỏi',
+  EXTENDED_DISCUSSION: 'Thảo luận mở rộng',
   ORAL_STANDARD: 'Vấn đáp',
   STIMULUS_MULTI_ORAL: 'Phân tích ngữ liệu',
   ORAL_CLOZE_READ_ALOUD: 'Đọc và hoàn thành',
@@ -41,6 +49,7 @@ interface ExamScreenProps {
   generatingFollowUp: boolean
   initialTranscript: string
   transcript: string
+  recordingStream?: MediaStream | null
   recording: boolean
   recordingElapsedSeconds: number
   transcribing: boolean
@@ -50,6 +59,7 @@ interface ExamScreenProps {
   remainingSeconds: number
   examRemainingSeconds?: number
   sectionRemainingSeconds?: number
+  serverNowMs?: number
   slotRemainingSeconds?: number | null
   isOnline?: boolean
   pendingTurnDraftsCount?: number
@@ -69,7 +79,7 @@ interface ExamScreenProps {
   onSaveWritingLocal?: (text: string) => Promise<void>
   onSaveWriting?: (text: string, finalize: boolean) => Promise<boolean | void>
   onWritingTextChange?: (text: string) => void
-  onPlayMedia?: (objectKey: string) => Promise<void>
+  onPlayMedia?: (objectKey: string) => Promise<string | undefined>
   onAdvanceSlot?: (confirmUnanswered: boolean) => Promise<void>
   onEmergencyExit: () => void
 }
@@ -95,6 +105,7 @@ export function ExamScreen({
   initialTranscript,
   transcript,
   recording,
+  recordingStream,
   recordingElapsedSeconds,
   transcribing,
   busy,
@@ -102,6 +113,7 @@ export function ExamScreen({
   remainingSeconds,
   examRemainingSeconds = remainingSeconds,
   sectionRemainingSeconds = remainingSeconds,
+  serverNowMs = Date.now(),
   slotRemainingSeconds = null,
   isOnline = true,
   pendingTurnDraftsCount = 0,
@@ -129,7 +141,23 @@ export function ExamScreen({
   const allMainCompleted = completedMainCount >= totalQuestions && !activeFollowUp && !generatingFollowUp
   const questionPolicy = resolveQuestionPolicy(question, ticket)
   const isWriting = question.gradingMode === 'TEXT_RUBRIC' || question.archetypeCode === 'TEXT_WRITING'
-  const hasAudioPrompt = Boolean(question.audioObjectKey && onPlayMedia)
+  const kind = presentationKind(question)
+  const [scale, setScale] = useState(100)
+  const [collapsed, setCollapsed] = useState(false)
+  useEffect(() => setCollapsed(false), [question.questionId])
+  const reading = kind === 'READING_MULTI_ORAL'
+  const listening = kind === 'LISTENING_SPEAKING'
+  const roleplay = kind === 'AI_ROLEPLAY' || question.archetypeCode === 'AI_ROLEPLAY'
+  const presentation = useMemo(
+    () => questionPresentation(question.authoringConfigJson, question.items?.length ?? 0),
+    [question.authoringConfigJson, question.items?.length],
+  )
+  const audioOnly = kind === 'AUDIO_QA'
+  const specializedItems = reading || listening || audioOnly || kind === 'CUE_CARD_MULTI'
+  const centered = !transcriptReviewPending && (audioOnly || kind === 'READ_ALOUD_CLOZE' || kind === 'ORAL_REPRODUCTION')
+  const hasAudioPrompt = Boolean((question.audioObjectKey || audioOnly) && onPlayMedia)
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const noteKey = [ticket.id, question.structureSlotId, question.questionId].join(':')
   const hasSubItems = Boolean(question.items?.length)
   const hasStimulusPanel =
     question.archetypeCode === 'STIMULUS_MULTI_ORAL' ||
@@ -162,6 +190,10 @@ export function ExamScreen({
   const [writingStatus, setWritingStatus] = useState<'local' | 'syncing' | 'synced'>(
     question.savedWritingDraft ? 'synced' : 'local',
   )
+  const [writingSaveMessage, setWritingSaveMessage] = useState('')
+  const [savingWritingLocal, setSavingWritingLocal] = useState(false)
+  const writingSaveScopeRef = useRef('')
+  writingSaveScopeRef.current = writingRecoveryKey
   const writingTextRef = useRef(writingText)
   const lastLocalSavedTextRef = useRef(question.savedWritingDraft?.writtenAnswerText ?? '')
   const lastServerSyncedTextRef = useRef(question.savedWritingDraft?.writtenAnswerText ?? '')
@@ -221,22 +253,26 @@ export function ExamScreen({
   )
   const sectionTransitionBusy =
     writingRecoveryBlocked ||
-    recording ||
     transcribing ||
     generatingFollowUp ||
-    transcriptReviewPending ||
     (busy && !answerInteractionCompleted)
   const configuredSlotIndex = activeSectionDefinition?.slotIds?.indexOf(question.structureSlotId ?? '') ?? -1
-  const slotOrder = ticket.slotStates?.find(
+  const currentSlot = ticket.slotStates?.find(
     (slot) => slot.slotId === (ticket.activeSlotId ?? question.structureSlotId),
-  )?.slotOrderInSection ?? (configuredSlotIndex >= 0 ? configuredSlotIndex + 1 : undefined)
+  )
+  const preparation = activeFollowUp || isWriting || recording || answerInteractionCompleted ? 0 :
+    prepRemaining(currentSlot?.startedAt, question.prepSeconds, serverNowMs)
+  const audioKey = audioOnly && hasSubItems ? activeSubItem?.promptTtsAudioKey : question.audioObjectKey
+  const slotOrder = currentSlot?.slotOrderInSection ?? (configuredSlotIndex >= 0 ? configuredSlotIndex + 1 : undefined)
   const activeSectionSlots = ticket.slotStates?.filter(
     (slot) => slot.sectionId === ticket.activeSectionId,
   ) ?? []
   const isLastSlotInSection = Boolean(
     slotOrder && activeSectionSlots.length > 0 && slotOrder === Math.max(...activeSectionSlots.map((slot) => slot.slotOrderInSection)),
   )
-  const advanceSlotLabel = isLastSlotInSection ? 'Hoàn thành Phần →' : 'Sang Bài kế tiếp →'
+  const finishesExam = isFinalSection && (!ticket.activeSlotId || isLastSlotInSection)
+  const advanceSlotLabel = finishesExam ? 'Nộp bài →' : isLastSlotInSection ? 'Hoàn thành Phần →' : 'Sang Bài kế tiếp →'
+  const needsAdvanceWarning = recording || transcriptReviewPending || requiresSectionAdvanceConfirmation(unansweredInCurrentScope)
 
   const editEval =
     allowsTranscriptEdit && transcriptReviewPending
@@ -248,6 +284,8 @@ export function ExamScreen({
   const bufferProgressPercent = Math.max(0, Math.min(100, (transcriptBufferRemaining / safeBufferTotal) * 100))
 
   const canUseSpaceShortcut =
+    !preparation && !playingMedia &&
+    !((reading || listening) && !hasSubItems) &&
     !confirmationOpen &&
     !isWriting &&
     !allMainCompleted &&
@@ -270,6 +308,7 @@ export function ExamScreen({
     lastLocalSavedTextRef.current = serverText
     lastServerSyncedTextRef.current = serverText
     setWritingText(serverText)
+    setWritingSaveMessage('')
     setWritingStatus(hasSavedWritingDraft ? 'synced' : 'local')
     if (!isWriting) return
     setWritingRecovery({ key: writingRecoveryKey, status: 'loading' })
@@ -307,9 +346,12 @@ export function ExamScreen({
         .then(() => {
           if (cancelled) return
           lastLocalSavedTextRef.current = snapshot
+          setWritingSaveMessage('Đã lưu trên máy · ' + new Date().toLocaleTimeString('vi-VN'))
           setWritingStatus((current) => (current === 'syncing' ? current : 'local'))
         })
-        .catch(() => undefined)
+        .catch(() => {
+          if (!cancelled) setWritingSaveMessage('Lưu trên máy thất bại.')
+        })
     }, WRITING_LOCAL_DEBOUNCE_MS)
     return () => {
       cancelled = true
@@ -346,48 +388,27 @@ export function ExamScreen({
     }
   }, [hasSavedWritingDraft, isOnline, isWriting, question.questionId, writingRecoveryBlocked, currentQuestionCompleted])
 
-  useEffect(() => {
-    if (!isWriting || writingRecoveryBlocked || currentQuestionCompleted) return
-    let cancelled = false
-    const save = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-        event.preventDefault()
-        const snapshot = writingTextRef.current
-        if (!isOnline) {
-          void onSaveWritingLocalRef.current?.(snapshot)
-            .then(() => {
-              if (cancelled) return
-              lastLocalSavedTextRef.current = snapshot
-              setWritingStatus('local')
-            })
-            .catch(() => {
-              if (!cancelled) setWritingStatus('local')
-            })
-          return
-        }
-        setWritingStatus('syncing')
-        void onSaveWritingRef.current?.(snapshot, false)
-          .then((synced) => {
-            if (cancelled) return
-            lastLocalSavedTextRef.current = snapshot
-            if (synced !== false) {
-              lastServerSyncedTextRef.current = snapshot
-              setWritingStatus('synced')
-            } else {
-              setWritingStatus('local')
-            }
-          })
-          .catch(() => {
-            if (!cancelled) setWritingStatus('local')
-          })
-      }
+  async function saveWritingDraftOnRequest(): Promise<void> {
+    if (!isWriting || writingRecoveryBlocked || currentQuestionCompleted || savingWritingLocal) return
+    const scope = writingRecoveryKey
+    const snapshot = writingTextRef.current
+    setSavingWritingLocal(true)
+    setWritingSaveMessage('Đang lưu bản nháp trên máy…')
+    try {
+      if (!onSaveWritingLocalRef.current) throw new Error('Không thể lưu bản nháp trên máy.')
+      await onSaveWritingLocalRef.current(snapshot)
+      if (writingSaveScopeRef.current !== scope) return
+      lastLocalSavedTextRef.current = snapshot
+      setWritingStatus(snapshot === lastServerSyncedTextRef.current ? 'synced' : 'local')
+      setWritingSaveMessage(snapshot === writingTextRef.current
+        ? 'Đã lưu bản nháp trên máy. ' + new Date().toLocaleTimeString('vi-VN')
+        : 'Đã lưu bản trước trên máy. Nội dung mới tiếp tục được lưu tự động.')
+    } catch {
+      if (writingSaveScopeRef.current === scope) setWritingSaveMessage('Chưa lưu được bản nháp trên máy.')
+    } finally {
+      setSavingWritingLocal(false)
     }
-    window.addEventListener('keydown', save)
-    return () => {
-      cancelled = true
-      window.removeEventListener('keydown', save)
-    }
-  }, [isOnline, isWriting, question.questionId, writingRecoveryBlocked, currentQuestionCompleted])
+  }
 
   useEffect(() => {
     if (!canUseSpaceShortcut) return
@@ -425,13 +446,15 @@ export function ExamScreen({
   }, [displayedImageQuestion?.questionId, resolvedImageUrl])
 
   useEffect(() => {
-    if (!showAdvanceConfirm) return
+    if (!showAdvanceConfirm && !submitConfirmMode) return
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !sectionTransitionBusy) setShowAdvanceConfirm(false)
+      if (event.key !== 'Escape' || sectionTransitionBusy) return
+      setShowAdvanceConfirm(false)
+      setSubmitConfirmMode(null)
     }
     window.addEventListener('keydown', handleEscape)
     return () => window.removeEventListener('keydown', handleEscape)
-  }, [sectionTransitionBusy, showAdvanceConfirm])
+  }, [sectionTransitionBusy, showAdvanceConfirm, submitConfirmMode])
 
   useEffect(() => {
     if (!showWritingSubmitConfirm) return
@@ -448,7 +471,11 @@ export function ExamScreen({
 
   const requestSectionAdvance = () => {
     if (!onAdvanceSection || sectionTransitionBusy) return
-    if (requiresSectionAdvanceConfirmation(unansweredInCurrentScope)) {
+    if (finishesExam) {
+      setSubmitConfirmMode('final-section')
+      return
+    }
+    if (needsAdvanceWarning) {
       setShowAdvanceConfirm(true)
       return
     }
@@ -456,18 +483,33 @@ export function ExamScreen({
       void onAdvanceSlot(false)
       return
     }
-    if (isFinalSection) {
-      setSubmitConfirmMode('final-section')
-      return
-    }
     void onAdvanceSection(false)
   }
 
+  const showSectionAdvance = hasSections && activeSectionState?.status === 'IN_PROGRESS' && onAdvanceSection
+  const showSlotAdvance = !hasSections && ticket.activeSlotId && onAdvanceSlot
+  const advanceControls = (showSectionAdvance || showSlotAdvance) && (
+    <div className={listening ? 'listening-advance' : 'section-completion-bar'}>
+      {!listening && (
+        <div>
+          <strong>{showSectionAdvance ? activeSectionDefinition?.title ?? `Phần ${activeSectionState?.sectionOrderIndex}` : 'Bài hiện tại'}</strong>
+          {sectionTransitionBusy && <span role="status">{writingRecoveryBlocked ? 'Đang khôi phục bài viết.' : generatingFollowUp ? 'Đang chuẩn bị câu hỏi phụ.' : 'Đang xử lý câu trả lời…'}</span>}
+        </div>
+      )}
+      <button className="section-advance-btn" type="button" disabled={sectionTransitionBusy}
+        onClick={showSectionAdvance ? requestSectionAdvance : () => void onAdvanceSlot?.(false)}>
+        {ticket.activeSlotId || finishesExam ? advanceSlotLabel : 'Hoàn thành và sang phần tiếp →'}
+      </button>
+    </div>
+  )
+
   return (
-    <section ref={screenRef} className={`practice-exam-shell ${isWriting ? 'is-writing-exam' : 'is-speaking-exam'}`} aria-label="Bài thi">
+    <section data-kind={kind} data-centered={centered} data-scale={scale} data-collapsed={isWriting && collapsed} ref={screenRef} className={`practice-exam-shell ${isWriting ? 'is-writing-exam' : 'is-speaking-exam'}`} aria-label="Bài thi">
       <div className="exam-workspace">
         <ExamSessionInfo
           ticket={ticket}
+          scale={scale}
+          onTextScale={() => setScale(value => value === 100 ? 115 : value === 115 ? 130 : 100)}
           studentName={studentName}
           studentCode={studentCode}
           examRemainingSeconds={examRemainingSeconds}
@@ -491,16 +533,18 @@ export function ExamScreen({
       {/* ─── Clean White Main Stage ─── */}
       <div className="practice-exam-body">
         {recordingEvidenceNotice ? <p className="recording-evidence-notice" role="status">{recordingEvidenceNotice}</p> : null}
-        <ExamWorkSurfaces resizable={isWriting}>
+        <ExamWorkSurfaces collapsed={isWriting && collapsed} resizable={isWriting || reading || listening}
+          initialShare={isWriting ? 31 : reading ? 58 : listening ? 51 : 50}>
         {/* Question Block */}
-        <article id="exam-question-pane" className={`practice-question-section ${hasQuestionImage ? 'has-image' : ''}`}>
+        <article key={question.questionId} id="exam-question-pane" className={`practice-question-section ${hasQuestionImage ? 'has-image' : ''}`}>
           <div className="exam-card-heading">
-            <span className="exam-card-label"><span>01</span> ĐỀ BÀI</span>
+
             <span className={`exam-question-kind ${activeFollowUp ? 'is-followup' : ''}`}>
-              {activeFollowUp ? 'Câu hỏi phụ' : QUESTION_KIND_LABELS[question.archetypeCode ?? ''] ?? (isWriting ? 'Bài viết' : 'Trả lời bằng giọng nói')}
+              {roleplay ? 'Thẻ tình huống' : reading ? 'Bài đọc' : listening ? 'Bài nghe' : isWriting ? 'Đề bài' : activeFollowUp ? 'Câu hỏi phụ' : QUESTION_KIND_LABELS[kind ?? ''] ?? QUESTION_KIND_LABELS[question.archetypeCode ?? ''] ?? 'Trả lời bằng giọng nói'}
             </span>
+            {preparation > 0 && <strong className="pen-prep" role="timer">Chuẩn bị · Còn {preparation} giây</strong>}
           </div>
-          {hasQuestionImage && resolvedImageUrl ? (
+          {!audioOnly && hasQuestionImage && resolvedImageUrl ? (
             <QuestionMediaPanel
               imageKey={`${displayedImageQuestion?.questionId ?? question.questionId}:${resolvedImageUrl}`}
               imageUrl={resolvedImageUrl}
@@ -511,11 +555,12 @@ export function ExamScreen({
             />
           ) : null}
 
+
           <div
             className="practice-question-content-wrap question-content-transition"
-            key={`${question.questionId}:${activeFollowUp?.followUpIndex ?? 0}:${activeQuestionItemId ?? ''}`}
+            key={question.questionId}
           >
-            {activeFollowUp ? (
+            {activeFollowUp && !audioOnly && !roleplay ? (
               <div className="practice-parent-context">
                 <span className="practice-parent-context-label">
                   Ngữ cảnh câu hỏi chính #{questionIndex + 1}
@@ -525,7 +570,7 @@ export function ExamScreen({
               </div>
             ) : null}
 
-            {activeFollowUp ? (
+            {activeFollowUp && !audioOnly && !roleplay ? (
               <>
                 <div className="practice-question-heading-row">
                   <h2 className="practice-question-heading"><TtsFormattedText text={activeFollowUp.prompt} /></h2>
@@ -534,30 +579,33 @@ export function ExamScreen({
             ) : (
               <>
                 <div className="practice-question-heading-row">
-                  <h2 className="practice-question-heading"><TtsFormattedText text={question.title} /></h2>
+                  <h2 className="practice-question-heading">{audioOnly ? (activeSubItem ? `Câu ${activeSubItem.orderIndex}` : 'Câu hỏi âm thanh') : <TtsFormattedText text={question.title} />}</h2>
                 </div>
-                <p className="practice-question-prompt"><TtsFormattedText text={question.content} /></p>
+
+                {audioOnly && !audioKey && <p role="alert">Thiếu âm thanh câu hỏi.</p>}
                 {hasStimulusPanel ? (
                   <QuestionStimulusPanel
-                    audioObjectKey={question.audioObjectKey}
-                    items={question.items}
+                    key={audioKey}
+                    remainingPlays={currentSlot?.remainingAudioPlays}
+                    maxPlays={currentSlot?.maxAudioPlays}
+                    audioObjectKey={audioKey}
+                    audioOnly={audioOnly}
+                    items={specializedItems || preparation > 0 ? [] : question.items}
                     activeItemId={activeSubItem?.id}
                     submittedItemIds={submittedItemIds}
                     submittedItemAnswers={submittedItemAnswers}
                     playingMedia={playingMedia}
                     interactionBusy={itemSelectionBusy || playingMedia || busy}
-                    onPlayMedia={onPlayMedia ? async (objectKey) => {
-                      setPlayingMedia(true)
-                      try {
-                        await onPlayMedia(objectKey)
-                      } finally {
-                        setPlayingMedia(false)
-                      }
-                    } : undefined}
+                    audioBusy={preparation > 0 || recording || transcribing || generatingFollowUp || busy}
+                    onPlayMedia={onPlayMedia}
+                    onPlayingChange={setPlayingMedia}
                     onSelectItem={onSelectQuestionItem}
                   />
                 ) : null}
-                {!question.imageUrl && question.imageDescription ? (
+                {roleplay
+                  ? <RoleplayCard content={question.content} presentation={presentation} />
+                  : <PenPrompt kind={kind} content={question.content} dialogue={reading && presentation.textFormat === 'dialogue'} />}
+                {!audioOnly && !question.imageUrl && question.imageDescription ? (
                   <p className="field-hint" style={{ marginTop: '0.6rem' }}>
                     Mô tả hình: <TtsFormattedText text={question.imageDescription} />
                   </p>
@@ -568,11 +616,32 @@ export function ExamScreen({
         </article>
 
         {/* ─── Answer Interaction Area ─── */}
+        <div className={listening ? 'listening-column' : 'answer-column'}>
         <div id="exam-answer-pane" className="practice-answer-stage">
-          {activeSubItem && !activeFollowUp && !answerInteractionCompleted ? <div className="exam-active-prompt">
-            <span>Đang trả lời · Câu {activeSubItem.orderIndex}</span>
-            <p><TtsFormattedText text={activeSubItem.promptText} /></p>
-          </div> : null}
+          {isWriting && <button type="button" className="writing-collapse" aria-expanded={!collapsed}
+            aria-controls="exam-question-pane" onClick={() => setCollapsed(value => !value)}>
+            {collapsed ? 'Hiện đề' : 'Ẩn đề'}
+          </button>}
+          {roleplay && activeFollowUp && <div className="role-turn" key={activeFollowUp.followUpIndex}>
+            <strong>{presentation.examinerRole ?? 'Giám khảo AI'} · Lượt {activeFollowUp.followUpIndex}</strong>
+            <p><TtsFormattedText text={activeFollowUp.prompt} /></p>
+          </div>}
+          {specializedItems && activeSubItem && !activeFollowUp && (!answerInteractionCompleted || reading || listening) &&
+            <ItemSelector key={question.questionId} items={question.items ?? []} active={activeSubItem}
+              groups={presentation.groups} audioOnly={audioOnly} saved={submittedItemIds}
+              disabled={itemSelectionBusy || playingMedia || answerInteractionCompleted} onSelect={onSelectQuestionItem} />}
+          {(reading || listening) && !hasSubItems &&
+            <p role="alert" className="missing-items">Đề chưa có câu hỏi con.</p>}
+          {listening && question.allowNotepad && (
+            <details key={noteKey} className="pen-notes">
+              <summary>Ghi chú cá nhân</summary>
+              <textarea aria-label="Ghi chú cá nhân" maxLength={5000} spellCheck={false}
+                value={notes[noteKey] ?? ''} onChange={event => {
+                  const value = event.currentTarget.value
+                  setNotes(previous => ({ ...previous, [noteKey]: value }))
+                }} />
+            </details>
+          )}
           {isWriting ? (
             <WritingAnswerPanel
               value={writingText}
@@ -580,6 +649,9 @@ export function ExamScreen({
               finalizing={finalizingWriting}
               submitted={currentQuestionCompleted}
               syncState={writingStatus === 'synced' && writingText !== lastServerSyncedTextRef.current ? 'local' : writingStatus}
+              saveMessage={writingSaveMessage}
+              savingLocal={savingWritingLocal}
+              onSaveLocal={() => void saveWritingDraftOnRequest()}
               recovering={writingRecoveryPending}
               recoveryFailed={writingRecoveryFailed}
               onRetryRecovery={() => setWritingRecoveryAttempt((attempt) => attempt + 1)}
@@ -587,6 +659,7 @@ export function ExamScreen({
                 writingTextRef.current = nextValue
                 setWritingText(nextValue)
                 setWritingStatus('local')
+                setWritingSaveMessage('')
                 onWritingTextChange?.(nextValue)
               }}
               onSubmit={() => setShowWritingSubmitConfirm(true)}
@@ -597,7 +670,7 @@ export function ExamScreen({
                 ✓
               </div>
               <h3>Đã hoàn thành toàn bộ {totalQuestions} câu hỏi</h3>
-              <p>Kiểm tra lại trước khi nộp bài. Sau khi nộp, bạn không thể thay đổi câu trả lời.</p>
+              <p>Câu trả lời sẽ được khóa sau khi nộp.</p>
               <button
                 className="practice-primary-btn"
                 type="button"
@@ -621,7 +694,7 @@ export function ExamScreen({
                 <div>
                   <h3>Kiểm tra câu trả lời</h3>
                   <p className="practice-buffer-desc">
-                    Kiểm tra và chỉnh sửa thuật ngữ kỹ thuật (tối đa 35%). Hệ thống sẽ tự động niêm phong khi hết giờ.
+                    Tự động lưu khi hết giờ.
                   </p>
                 </div>
                 <div
@@ -674,8 +747,7 @@ export function ExamScreen({
                     !
                   </span>
                   <span>
-                    Mức chỉnh sửa ({editEval.percent.toFixed(1)}%) vượt giới hạn tối đa 35.0%. Vui lòng giảm chỉnh sửa
-                    hoặc bấm &ldquo;Khôi phục bản gốc&rdquo;.
+                    Mức chỉnh sửa ({editEval.percent.toFixed(1)}%) vượt giới hạn tối đa 35.0%.
                   </span>
                 </div>
               ) : null}
@@ -692,7 +764,7 @@ export function ExamScreen({
               />
 
               <div className="practice-buffer-footer">
-                <span className="practice-buffer-hint">Kiểm tra nội dung trước khi lưu câu trả lời.</span>
+
                 <button
                   className="practice-primary-btn"
                   type="button"
@@ -706,6 +778,8 @@ export function ExamScreen({
           ) : (
             <VoiceAnswerPanel
               recording={recording}
+              stream={recordingStream}
+              pausedByTask={playingMedia || preparation > 0 || ((reading || listening) && !hasSubItems)}
               busy={busy}
               transcribing={transcribing}
               generatingFollowUp={generatingFollowUp}
@@ -715,41 +789,16 @@ export function ExamScreen({
             />
           )}
         </div>
-
+        {listening && advanceControls}
+        </div>
         </ExamWorkSurfaces>
-        {hasSections && activeSectionState?.status === 'IN_PROGRESS' && onAdvanceSection ? (
-          <div className="section-completion-bar">
-            <div>
-              <span className="exam-overline">TIẾN TRÌNH BÀI THI</span>
-              <strong>{activeSectionDefinition?.title ?? `Phần ${activeSectionState.sectionOrderIndex}`}</strong>
-            </div>
-            <button
-              className="section-advance-btn"
-              type="button"
-              disabled={sectionTransitionBusy}
-              onClick={requestSectionAdvance}
-              >
-                  {ticket.activeSlotId
-                      ? advanceSlotLabel
-                : isFinalSection
-                  ? 'Hoàn thành phần cuối →'
-                  : 'Hoàn thành và sang phần tiếp →'}
-            </button>
-          </div>
-        ) : null}
-        {!hasSections && ticket.activeSlotId && onAdvanceSlot ? (
-          <div className="section-completion-bar">
-            <div><strong>Bài hiện tại</strong><span>Câu trả lời sẽ được lưu trước khi chuyển sang Bài tiếp theo.</span></div>
-            <button className="section-advance-btn" type="button" disabled={sectionTransitionBusy}
-              onClick={() => void onAdvanceSlot(false)}>{advanceSlotLabel}</button>
-          </div>
-        ) : null}
+        {!listening && advanceControls}
       </div>
         </div>
 
       </div>
 
-      {showAdvanceConfirm ? (
+      <DialogTransition>{showAdvanceConfirm ? (
         <div className="section-modal-backdrop" role="presentation">
           <div
             className="section-modal"
@@ -766,6 +815,7 @@ export function ExamScreen({
             {isWriting && ticket.activeSlotId ? (
               <p>Nội dung bài viết hiện tại sẽ được lưu và nộp trước khi hoàn thành Phần. Nếu chưa lưu được, hệ thống sẽ giữ bạn ở màn hình này.</p>
             ) : null}
+            {recording || transcriptReviewPending ? <p>Câu trả lời đang làm sẽ được lưu trước khi chuyển. Các câu chưa trả lời sẽ được bỏ qua.</p> : <p>Các câu chưa trả lời sẽ được bỏ qua khi bạn xác nhận.</p>}
             <div className="section-modal-actions">
               <button
                 className="btn btn-ghost"
@@ -795,8 +845,8 @@ export function ExamScreen({
             </div>
           </div>
         </div>
-      ) : null}
-      {showWritingSubmitConfirm ? (
+      ) : null}</DialogTransition>
+      <DialogTransition>{showWritingSubmitConfirm ? (
         <div className="section-modal-backdrop" role="presentation">
           <div
             className="section-modal"
@@ -831,12 +881,23 @@ export function ExamScreen({
             </div>
           </div>
         </div>
-      ) : null}
-      {submitConfirmMode ? (
+      ) : null}</DialogTransition>
+      <DialogTransition>{submitConfirmMode ? (
         <div className="section-modal-backdrop" role="presentation">
           <div className="section-modal" role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby="submit-confirm-title">
             <p className="practice-buffer-eyebrow">Xác nhận nộp bài</p>
             <h2 id="submit-confirm-title">Nộp bài và khóa phiên thi?</h2>
+            <ul className="submission-breakdown">
+              {(ticket.sections ?? []).map(section => {
+                const questions = ticket.questions.filter(q => q.sectionId === section.sectionId)
+                const total = questions.reduce((sum, q) => sum + (q.items?.length || 1), 0)
+                return <li key={section.sectionId}>{section.title}<strong>{total - countUnansweredQuestions(questions)}/{total}</strong></li>
+              })}
+            </ul>
+            {pendingTurnDraftsCount > 0 && <p role="status">{pendingTurnDraftsCount} câu đang chờ đồng bộ</p>}
+            {submitConfirmMode === 'final-section' && needsAdvanceWarning && (
+              <p>Nội dung đang làm sẽ được lưu trước khi nộp. Các câu bỏ trống sẽ không có điểm.</p>
+            )}
             <p>Sau khi máy chủ xác nhận, bạn không thể sửa hoặc ghi âm lại câu trả lời.</p>
             <div className="section-modal-actions">
               <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => setSubmitConfirmMode(null)}>
@@ -849,8 +910,11 @@ export function ExamScreen({
                 onClick={() => {
                   const mode = submitConfirmMode
                   setSubmitConfirmMode(null)
-                  if (mode === 'final-section') void onAdvanceSection?.(false)
-                  else void onSubmit(false)
+                  if (mode === 'submit') void onSubmit(false)
+                  else if (mode === 'final-section' && finishesExam) {
+                    if (ticket.activeSlotId && onAdvanceSlot) void onAdvanceSlot(needsAdvanceWarning)
+                    else void onAdvanceSection?.(needsAdvanceWarning)
+                  }
                 }}
               >
                 Xác nhận nộp bài
@@ -858,7 +922,7 @@ export function ExamScreen({
             </div>
           </div>
         </div>
-      ) : null}
+      ) : null}</DialogTransition>
     </section>
   )
 }
