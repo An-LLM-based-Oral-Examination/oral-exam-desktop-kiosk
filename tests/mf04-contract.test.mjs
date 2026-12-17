@@ -113,11 +113,11 @@ test('MF-04 recovery syncs ticket state from server and clears local evidence af
   assert.match(source, /clearTicketDrafts\(ticket\.id\)/)
 })
 
-test('MF-04 anti-cheat shields the first focus loss and locks the session on the second', async () => {
+test('MF-04 anti-cheat shields focus loss and applies the ticket threshold', async () => {
   const source = await read('src/App.tsx')
   assert.match(source, /blurCountRef\.current \+= 1/)
   assert.match(source, /setFocusShieldActive\(true\)/)
-  assert.match(source, /nextCount >= 2/)
+  assert.match(source, /nextCount >= lockThreshold/)
   assert.match(source, /onFocusRestored:[\s\S]*setFocusShieldActive\(false\)/)
   assert.match(source, /onCriticalEnvironmentViolation:[\s\S]*lockWithReason/)
   assert.match(source, /onAgentDisconnect:[\s\S]*lockWithReason/)

@@ -107,7 +107,7 @@ test('audio player pauses and resumes the same play and stops on unmount', async
   const require = createRequire(import.meta.url)
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
-  const { QuestionStimulusPanel } = require('../node_modules/.tmp/test-dist/components/QuestionStimulusPanel.js')
+  const { QuestionStimulusPanel, PausedPlaybackContext, releaseAudio } = require('../node_modules/.tmp/test-dist/components/QuestionStimulusPanel.js')
   const dom = createFakeDomForRuntime()
   const originals = { document: globalThis.document, window: globalThis.window, Audio: globalThis.Audio, act: globalThis.IS_REACT_ACT_ENVIRONMENT }
   const revoke = URL.revokeObjectURL
@@ -126,10 +126,14 @@ test('audio player pauses and resumes the same play and stops on unmount', async
   const container = dom.doc.createElement('div'); dom.doc.body.appendChild(container)
   const rootInstance = createRoot(container)
   try {
-    await act(async () => rootInstance.render(React.createElement(QuestionStimulusPanel, {
-      audioObjectKey: 'audio', submittedItemIds: new Set(), submittedItemAnswers: {}, playingMedia: false,
-      interactionBusy: false, onPlayMedia: async () => { requests += 1; return 'blob:test' },
-    })))
+    const paused = new Map()
+    const showPlayer = () => rootInstance.render(React.createElement(React.StrictMode, null,
+      React.createElement(PausedPlaybackContext.Provider, { value: paused },
+        React.createElement(QuestionStimulusPanel, {
+          playbackId: 'listening', audioObjectKey: 'audio', submittedItemIds: new Set(), submittedItemAnswers: {}, playingMedia: false,
+          interactionBusy: false, onPlayMedia: async () => { requests += 1; return 'blob:test' },
+        }))))
+    await act(async () => showPlayer())
     const button = () => dom.findAll(container, (node) => node.tagName === 'BUTTON')[0]
     await act(async () => { await dom.clickEl(button()); await Promise.resolve() })
     assert.equal(requests, 1); assert.equal(audio.paused, false)
@@ -137,9 +141,16 @@ test('audio player pauses and resumes the same play and stops on unmount', async
     assert.match(container.textContent, /00:15/); assert.match(container.textContent, /02:05/)
     assert.equal(dom.findAll(container, (node) => node.tagName === 'INPUT').length, 0)
     await act(async () => dom.clickEl(button())); assert.equal(audio.paused, true)
+    await act(async () => rootInstance.render(null))
+    assert.equal(paused.size, 1)
+    await act(async () => showPlayer())
+    assert.match(container.textContent, /00:15/)
+    assert.equal(paused.size, 0)
     await act(async () => { await dom.clickEl(button()); await Promise.resolve() })
     assert.equal(audio.paused, false); assert.equal(requests, 1)
-    await act(async () => rootInstance.unmount()); assert.equal(audio.paused, true); assert.equal(revoked, 1)
+    await act(async () => rootInstance.unmount())
+    paused.forEach(releaseAudio)
+    assert.equal(audio.paused, true); assert.equal(revoked, 1)
   } finally {
     URL.revokeObjectURL = revoke
     globalThis.document = originals.document; globalThis.window = originals.window
@@ -334,6 +345,12 @@ test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps texta
   const editableTextarea = editableHtml.match(/<textarea[^>]*aria-label="Nội dung bài viết"[^>]*>/)?.[0] ?? ''
   assert.ok(editableTextarea.length > 0, 'Writing textarea must render')
   assert.doesNotMatch(editableTextarea, /\bdisabled\b/, 'Textarea must NOT be disabled during background sync or non-finalizing busy state')
+
+  const switchingHtml = renderToStaticMarkup(React.createElement(WritingAnswerPanel, {
+    value: 'During navigation', transitioning: true, busy: true, finalizing: false,
+    submitted: false, onChange() {}, onSubmit() {},
+  }))
+  assert.match(switchingHtml, /<textarea[^>]*disabled=""/)
 
   // When finalizingWriting is true, textarea IS disabled
   const finalizingHtml = renderToStaticMarkup(

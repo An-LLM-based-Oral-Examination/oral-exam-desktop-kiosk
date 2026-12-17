@@ -4267,12 +4267,12 @@ test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste
   }
 })
 
-test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur 2 without overwriting SERVER_LOCKED, and handles Lobby LOCKED/cancelled', async () => {
+test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 without overwriting SERVER_LOCKED, and handles Lobby LOCKED/cancelled', async () => {
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
   const App = require('../node_modules/.tmp/test-dist/App.js').default
 
-  async function runAuditScenario(mode) {
+  async function runAuditScenario(mode, threshold = 2) {
     const originals = {
       document: globalThis.document,
       window: globalThis.window,
@@ -4447,7 +4447,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
     let currentTicketCallCount = 0
     let blurApiCount = 0
     let disallowedApiCount = 0
-    let resolveDelayedBlur2 = null
+    let resolveDelayedLock = null
     let antiCheatOffline = mode === 'offline-blur-lock-no-bypass'
 
     const fakeWindow = {
@@ -4638,6 +4638,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
           maxFollowUpQuestions: 0,
           serverNowUtc: nowIso,
           examStartedAt: nowIso,
+          lockThreshold: threshold,
           questions: makeTicket().questions,
         })
       }
@@ -4662,8 +4663,8 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
           isKioskLocked: lockedByServerBlur,
           violationCount: blurApiCount,
           maxViolations: 1,
-          lockThreshold: 2,
-          remainingStrikes: Math.max(0, 2 - blurApiCount),
+          lockThreshold: threshold,
+          remainingStrikes: Math.max(0, threshold - blurApiCount),
           serverNowUtc: nowIso,
           deviceId: 'oes-win-1234567890abcdef',
           deviceUnlockCount: 0,
@@ -4692,7 +4693,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
         if (body.eventType === 'WINDOW_BLUR') {
           blurApiCount += 1
           const currentBlur = blurApiCount
-          if (currentBlur >= 2) {
+          if (currentBlur >= threshold) {
             const lockedResponse = jsonResponse({
               id: 'log-blur-2',
               clientEventId: body.clientEventId,
@@ -4705,7 +4706,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
               violationCount: currentBlur,
               isLocked: true,
               maxViolations: 1,
-              lockThreshold: 2,
+              lockThreshold: threshold,
               remainingStrikes: 0,
               occurredAt: nowIso,
             })
@@ -4713,7 +4714,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
               return lockedResponse
             }
             return new Promise((resolve) => {
-              resolveDelayedBlur2 = () => resolve(lockedResponse)
+              resolveDelayedLock = () => resolve(lockedResponse)
             })
           }
           return jsonResponse({
@@ -4723,13 +4724,13 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
             shiftId: body.shiftId,
             studentId: body.studentId,
             eventType: 'WINDOW_BLUR',
-            severity: currentBlur >= 2 ? 'critical' : 'high',
+            severity: currentBlur >= threshold ? 'critical' : 'high',
             details: body.details,
             violationCount: currentBlur,
             isLocked: false,
             maxViolations: 1,
-            lockThreshold: 2,
-            remainingStrikes: Math.max(0, 2 - currentBlur),
+            lockThreshold: threshold,
+            remainingStrikes: Math.max(0, threshold - currentBlur),
             occurredAt: nowIso,
           })
         }
@@ -4746,8 +4747,8 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
           violationCount: 6, // Simulate 6 right-click/copy logs while blurCount is still 0
           isLocked: false,
           maxViolations: 1,
-          lockThreshold: 2,
-          remainingStrikes: Math.max(0, 2 - blurApiCount),
+          lockThreshold: threshold,
+          remainingStrikes: Math.max(0, threshold - blurApiCount),
           occurredAt: nowIso,
         })
       }
@@ -4822,8 +4823,8 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
       })
 
       if (mode === 'offline-blur-lock-no-bypass') {
-        // Trigger 2 blurs while offline -> queued in IndexedDB (after retryOnce backoff), locally locked to BlockedScreen (ANTI_CHEAT)
-        for (let step = 1; step <= 2; step += 1) {
+        // Queue each offline blur in IndexedDB and lock only at the ticket threshold.
+        for (let step = 1; step <= threshold; step += 1) {
           virtualNow += 1_000
           await act(async () => {
             for (const fn of winListeners.get('blur') ?? []) fn()
@@ -4839,13 +4840,13 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
         assert.equal(blurApiCount, 0, 'offline blurs must be queued locally rather than reaching server')
         assert.match(container.textContent, /Phiên thi đã bị tạm khóa/)
 
-        // Reconnect network and click "Kiểm tra lại trạng thái vé" -> MUST flush both blurs to server and remain locked (NO bypass)
+        // Reconnect and flush every blur before checking the lock.
         antiCheatOffline = false
         await act(async () => {
           clickEl(findButton(container, 'Kiểm tra lại trạng thái vé'))
           await new Promise((r) => setTimeout(r, 60))
         })
-        assert.equal(blurApiCount, 2, 'both queued offline WINDOW_BLUR logs must be flushed to server without wiping')
+        assert.equal(blurApiCount, threshold, 'all queued offline WINDOW_BLUR logs must be flushed to server without wiping')
         assert.match(container.textContent, /Phiên thi đã tạm dừng/)
         assert.doesNotMatch(container.textContent, /Kiểm tra microphone/)
         return
@@ -4864,32 +4865,35 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
       assert.match(warnBannersAfterRightClick[0].textContent, /Giám thị đã nhận được cảnh báo/)
       assert.doesNotMatch(container.textContent, /Mất tiêu điểm: 0\/3/)
 
-      // 2. Blur #1 hides exam content and renders the final warning until focus returns.
-      virtualNow += 1_000
-      await act(async () => {
-        for (const fn of winListeners.get('blur') ?? []) fn()
-        await new Promise((r) => setTimeout(r, 25))
-      })
-      const banners = findAll(
-        container,
-        (n) => n.tagName === 'DIV' && n.className.includes('banner-warning'),
-      )
-      assert.equal(banners.length, 1, 'blur #1 must render banner-warning')
-      assert.match(banners[0].textContent, /Cảnh báo mất tiêu điểm cuối cùng \(1\/1\)/)
-      assert.match(container.textContent, /Nội dung bài thi đang được bảo vệ/)
-      await act(async () => {
-        for (const fn of winListeners.get('focus') ?? []) fn()
-        await new Promise((r) => setTimeout(r, 10))
-      })
-      assert.doesNotMatch(container.textContent, /Nội dung bài thi đang được bảo vệ/)
+      for (let count = 1; count < threshold; count++) {
+        virtualNow += 1_000
+        await act(async () => {
+          for (const fn of winListeners.get('blur') ?? []) fn()
+          await new Promise((r) => setTimeout(r, 25))
+        })
+        const banners = findAll(
+          container,
+          (n) => n.tagName === 'DIV' && n.className.includes('banner-warning'),
+        )
+        assert.equal(banners.length, 1, 'each warning must render banner-warning')
+        assert.ok(banners[0].textContent.includes('(' + count + '/' + (threshold - 1) + ')'))
+        assert.equal(banners[0].textContent.includes('cuối cùng'), count === threshold - 1)
+        assert.equal(blurApiCount, count)
+        assert.match(container.textContent, /Nội dung bài thi đang được bảo vệ/)
+        await act(async () => {
+          for (const fn of winListeners.get('focus') ?? []) fn()
+          await new Promise((r) => setTimeout(r, 10))
+        })
+        assert.doesNotMatch(container.textContent, /Nội dung bài thi đang được bảo vệ/)
+      }
 
-      // 3. Blur #2 immediately halts recording (even while server response is pending) and settles cleanly as SERVER_LOCKED.
+      // 3. Reaching the threshold immediately halts recording (even while server response is pending) and settles cleanly as SERVER_LOCKED.
       virtualNow += 1_000
       await act(async () => {
         for (const fn of winListeners.get('blur') ?? []) fn()
         await new Promise((r) => setTimeout(r, 15))
       })
-      // Clicking Ghi âm while blur #2 log is still in flight must NOT start recording
+      // Clicking Ghi âm while threshold blur log is still in flight must NOT start recording
       const recBtn = findButton(container, 'Ghi âm')
       if (recBtn) {
         await act(async () => {
@@ -4899,18 +4903,18 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
         assert.equal(
           findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Dừng ghi âm').length,
           0,
-          'recording must be blocked immediately once blur #2 triggers',
+          'recording must be blocked immediately once threshold blur triggers',
         )
       }
 
-      assert.equal(typeof resolveDelayedBlur2, 'function', 'blur #2 anti-cheat request must be in flight')
+      assert.equal(typeof resolveDelayedLock, 'function', 'threshold blur anti-cheat request must be in flight')
       await act(async () => {
-        resolveDelayedBlur2()
+        resolveDelayedLock()
         await new Promise((r) => setTimeout(r, 30))
       })
       // Must preserve SERVER_LOCKED heading ("Phiên thi đã tạm dừng") and NOT overwrite to ANTI_CHEAT ("Phiên thi đã bị tạm khóa")
       assert.match(container.textContent, /Phiên thi đã tạm dừng/)
-      assert.match(container.textContent, /rời cửa sổ làm bài lần thứ hai/)
+      assert.match(container.textContent, /rời cửa sổ làm bài quá số lần cho phép/)
       assert.doesNotMatch(container.textContent, /Phiên thi đã bị tạm khóa/)
     } finally {
       for (const timer of rafTimers.values()) clearTimeout(timer)
@@ -4936,7 +4940,9 @@ test('M4 Anti-Cheat Audit Runtime: App shields blur 1, locks immediately on blur
   }
 
   await runAuditScenario('exam-anticheat')
+  await runAuditScenario('exam-anticheat', 4)
   await runAuditScenario('lobby-locked')
   await runAuditScenario('precheck-cancel-mic')
   await runAuditScenario('offline-blur-lock-no-bypass')
+  await runAuditScenario('offline-blur-lock-no-bypass', 4)
 })

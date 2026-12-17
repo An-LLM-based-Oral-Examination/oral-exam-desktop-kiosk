@@ -1,0 +1,63 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { ExamScreen } from '../node_modules/.tmp/test-dist/screens/ExamScreen.js'
+import { SectionReview, sectionEntries } from '../node_modules/.tmp/test-dist/components/SectionNavigation.js'
+
+const question = { questionId: 'q', sectionId: 'part', structureSlotId: 'reading', orderIndex: 1,
+  questionTypeCode: 'READING_MULTI_ORAL', title: 'Read', content: 'Text', items: [
+    { id: 'a', orderIndex: 1, promptText: 'First' }, { id: 'b', orderIndex: 2, promptText: 'Second' },
+  ] }
+const another = { questionId: 'next', sectionId: 'part', structureSlotId: 'listening', orderIndex: 2 }
+const ticket = { id: 't', activeSectionId: 'part',
+  sections: [{ sectionId: 'part', orderIndex: 1, slotIds: ['reading', 'listening'] }],
+  sectionStates: [{ sectionId: 'part', sectionOrderIndex: 1, status: 'IN_PROGRESS' }],
+  questions: [question, another, { ...another, sectionId: 'locked', questionId: 'other' }] }
+
+function render(extra) {
+  return renderToStaticMarkup(createElement(ExamScreen, {
+    ticket, question, questionIndex: 0, completedMainIds: [], remainingSeconds: 300, initialTranscript: '', transcript: '',
+    activeQuestionItemId: 'a', submittedQuestionItemIds: ['a'], onSelectQuestion() {}, onAdvanceSection() {}, ...extra,
+  }))
+}
+
+test('shared clock offers only active section entries, with read-only review of saved items', () => {
+  const html = render()
+  assert.match(html, /class="exam-navigation"[\s\S]*class="task-tabs"[\s\S]*class="section-clock"/)
+  assert.match(html, /aria-expanded="false" aria-label="Hiện tất cả câu hỏi"/)
+  assert.doesNotMatch(html, /section-completion-bar|>Second</)
+  assert.match(html, /Bài 2, 0\/1 câu đã lưu/)
+  assert.doesNotMatch(html, /Bài 3,|Thời gian Bài|Sang Bài kế tiếp/)
+  assert.match(html, /aria-label="Câu 1, đã lưu"/)
+  assert.match(html, /aria-label="Câu 2"/)
+  assert.doesNotMatch(render({ question: another, questionIndex: 1, activeQuestionItemId: null }), /class="task-questions"/)
+  assert.doesNotMatch(html, /<button[^>]+aria-label="Bài 2, 0\/1 câu đã lưu"[^>]*disabled/)
+  for (const state of ['recording', 'transcribing', 'generatingFollowUp']) {
+    const blocked = render({ [state]: true })
+    assert.match(blocked, /<button[^>]+aria-label="Bài 2, 0\/1 câu đã lưu"[^>]*disabled/)
+    assert.match(blocked, /class="section-advance-btn"[^>]*disabled/)
+  }
+})
+
+test('confirmation counts unanswered item numbers in the same order as navigation', () => {
+  const entries = sectionEntries([another, question], [], new Set(['a']))
+  const html = renderToStaticMarkup(createElement(SectionReview, { entries }))
+  assert.match(html, /Bài 1<\/span> Câu 2/)
+  assert.match(html, /Bài 2<\/span> Câu 1/)
+  assert.match(html, /Khi hoàn thành, bạn sẽ không thể quay lại\./)
+  assert.doesNotMatch(html, /Đã trả lời|ghi chú/)
+  const done = renderToStaticMarkup(createElement(SectionReview, { entries: entries.map(entry => ({ ...entry, saved: true })) }))
+  assert.doesNotMatch(done, /Câu chưa trả lời/)
+})
+
+test('saving the third item first keeps its local number and leaves the first two unanswered', () => {
+  const reading = { ...question, items: [...question.items, { id: 'c', orderIndex: 3, promptText: 'Third' }] }
+  const html = render({ question: reading, ticket: { ...ticket, questions: [reading, another] },
+    activeQuestionItemId: 'c', submittedQuestionItemIds: ['c'] })
+  assert.match(html, /Bài 1, 1\/3 câu đã lưu/)
+  assert.match(html, /aria-label="Câu 3, đã lưu" aria-current="step"/)
+  const entries = sectionEntries([reading, another], [], new Set(['c']))
+  const review = renderToStaticMarkup(createElement(SectionReview, { entries }))
+  assert.match(review, /Bài 1<\/span> Câu 1, 2<\/div>/)
+})

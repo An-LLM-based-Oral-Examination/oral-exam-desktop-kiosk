@@ -412,7 +412,7 @@ test('PEN cloze overrides editable ticket defaults and follow-ups', () => {
   assert.equal(policy.hasFollowUp, false)
 })
 
-test('PEN presentation isolates notes, hides audio prompts and resumes preparation', () => {
+test('PEN presentation isolates notes, hides audio prompts and ignores legacy preparation', () => {
   function render(questionTypeCode, prepSeconds = 0) {
     const question = { questionTypeCode, questionId: 'q', structureSlotId: 'slot', title: 'SECRET',
       content: 'SECRET l____', allowNotepad: true, prepSeconds,
@@ -427,6 +427,6 @@ test('PEN presentation isolates notes, hides audio prompts and resumes preparati
   assert.doesNotMatch(render('AUDIO_QA'), /SECRET|Ghi chú cá nhân|Thiếu âm thanh/)
   assert.match(render('LISTENING_SPEAKING'), /Ghi chú cá nhân/)
   assert.doesNotMatch(render('READING_MULTI_ORAL'), /Ghi chú cá nhân/)
-  assert.match(render('READ_ALOUD_CLOZE', 30), /Còn 18 giây/)
+  assert.doesNotMatch(render('READ_ALOUD_CLOZE', 30), /Còn 18 giây/)
   assert.match(render('READ_ALOUD_CLOZE'), /<mark>/)
 })

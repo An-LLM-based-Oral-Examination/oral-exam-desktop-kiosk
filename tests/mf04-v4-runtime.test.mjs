@@ -48,7 +48,7 @@ test('writing and multi-item oral runtime follow V4.1 constraints', () => {
   assert.match(screen, /const currentQuestionCompleted = !activeFollowUp/)
   assert.match(screen, /showWritingSubmitConfirm/)
   assert.match(writingPanel, /'Đã nộp bài viết'/)
-  assert.match(writingPanel, /disabled=\{finalizing \|\| submitted \|\| recovering \|\| recoveryFailed\}/)
+  assert.match(writingPanel, /disabled=\{transitioning \|\| finalizing \|\| submitted \|\| recovering \|\| recoveryFailed\}/)
   assert.match(screen, /answerInteractionCompleted \? \(/)
   assert.match(screen, /\(busy && !answerInteractionCompleted\)/)
   assert.match(app, /completedMainIdsRef\.current\.includes\(activeQuestion\.questionId\)/)
@@ -124,7 +124,8 @@ test('slot timeout seals local audio and advances without waiting for STT or upl
   assert.match(app, /recordingLeaseToken: existingDraft\?\.metadata\.recordingLeaseToken/)
   assert.match(app, /void flushPendingTurnDrafts\(currentTicket, false\)\.catch\(\(\) => undefined\)/)
   assert.match(app, /apiClient\.completeSlot\(currentTicket\.id, activeSlot\.slotId/)
-  assert.match(app, /ticketRef\.current\?\.activeSlotId \?\? null\) !== answerScopeSlotId/)
+  assert.match(app, /ticketRef\.current\?\.id === ticket\.id &&\s+ticketRef\.current\.activeSectionId === ticket\.activeSectionId &&\s+\(ticketRef\.current\.activeSlotId \?\? null\) === answerScopeSlotId/)
+  assert.match(app, /if \(!answerScopeIsCurrent\(\)\) \{/)
   assert.doesNotMatch(
     app,
     /if \(recordingRef\.current \|\| pendingTranscriptAudioRef\.current\) await completeQuestion\(true\)/,

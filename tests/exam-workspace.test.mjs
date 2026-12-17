@@ -102,7 +102,7 @@ test('listening has notes and an audio budget, audio-only tasks conceal written 
     onPlayMedia: async () => 'blob:demo'
   }))
   const listening = render('LISTENING_SPEAKING')
-  assert.match(listening, /Ghi chú cá nhân/)
+  assert.match(listening, /<article[^>]*>[\s\S]*Ghi chú cá nhân[\s\S]*<\/article>/)
   assert.match(listening, /Còn 0\/2 lượt nghe/)
   assert.match(listening, /class="exam-audio-toggle"[^>]*disabled/)
   assert.match(listening, /Spoken question/)
@@ -121,17 +121,26 @@ function renderPenTask(code, options = {}, presentation = {}, overrides = {}) {
   }))
 }
 
-test('reading and listening expose grouped prompts during prep, with recording and playback locked', () => {
+test('reading and listening expose grouped prompts without any preparation gate', () => {
   const items = [1, 2, 3].map(orderIndex => ({ id: 'i'+orderIndex, orderIndex, promptText: 'Prompt '+orderIndex }))
   const reading = renderPenTask('READING_MULTI_ORAL', {items})
-  for (const item of items) assert.ok(reading.includes(item.promptText))
-  assert.match(reading, /Còn 50 giây/)
-  assert.match(reading, /class="practice-mic-orb[^>]+disabled/)
+  for (const item of items) {
+    const selected = renderPenTask('READING_MULTI_ORAL', { items }, {}, { activeQuestionItemId: item.id })
+    assert.ok(selected.includes(item.promptText))
+    assert.equal(selected.match(/Prompt [123]/g)?.length, 1)
+  }
+  assert.doesNotMatch(reading, /Còn 50 giây/)
+  assert.doesNotMatch(reading, /class="practice-mic-orb[^>]+disabled/)
   const listening = renderPenTask('LISTENING_SPEAKING', { items, audioObjectKey: 'listen' },
     { groups: [{ label: 'Listening', count: 1 }, { label: 'Reading and Listening', count: 2 }] },
     { onPlayMedia: async () => 'blob:demo' })
-  assert.match(listening, /class="exam-audio-toggle"[^>]+disabled/)
-  assert.match(listening, />Listening<.*Prompt 1.*>Reading and Listening<.*Prompt 2.*Prompt 3/s)
+  assert.doesNotMatch(listening, /class="exam-audio-toggle"[^>]+disabled/)
+  assert.match(listening, />Listening<.*Prompt 1/s)
+  const integrated = renderPenTask('LISTENING_SPEAKING', { items, audioObjectKey: 'listen' },
+    { groups: [{ label: 'Listening', count: 1 }, { label: 'Reading and Listening', count: 2 }] },
+    { activeQuestionItemId: 'i3' })
+  assert.match(integrated, />Reading and Listening<.*Prompt 3/s)
+  assert.doesNotMatch(integrated, /Prompt [12]/)
   assert.doesNotMatch(listening, /section-completion-bar/)
   assert.match(listening, /Nộp bài →/)
 })
@@ -166,4 +175,43 @@ test('a visible dialogue belongs only to an explicitly marked reading passage', 
   assert.match(html, /<strong>Alex<\/strong>.*<strong>Sam<\/strong>/s)
   const audioOnly = renderPenTask('AUDIO_QA', {content:text}, {textFormat:'dialogue'})
   assert.doesNotMatch(audioOnly, /Good morning/)
+})
+
+test('public word list uses one voice turn and never renders the source passage', () => {
+  const words = ['customs', 'must', 'respect', 'local', 'culture']
+  const q = { ...question, questionTypeCode: 'READ_ALOUD_CLOZE', readingWords: words, inputMode: 'VoiceWithTranscriptEdit' }
+  const render = extra => renderToStaticMarkup(React.createElement(ExamScreen, {
+    ...props, ticket: { ...ticket, activeSlotId: null, questions: [q] }, question: q,
+    onSelectQuestion() {}, ...extra,
+  }))
+  const html = render({})
+  assert.ok(words.every((word, i) => html.indexOf('>' + word + '<') > (i ? html.indexOf('>' + words[i - 1] + '<') : 0)))
+  assert.equal(html.match(/aria-label="Bắt đầu ghi âm"/g)?.length, 1)
+  assert.match(html, /Ghi âm một lần cho cả 5 từ/)
+  assert.doesNotMatch(html, /Describe your daily routine|Chuẩn bị ·|<textarea|Thời gian Bài/)
+  assert.doesNotMatch(render({ completedMainIds: [q.questionId], completedMainCount: 1 }), /Bắt đầu ghi âm/)
+  assert.match(render({question: {...q, readingWords: undefined, content: '(1) c______'}}), /pen-cloze/)
+})
+
+const { examLanguage, ExamLanguageContext } = require('../node_modules/.tmp/test-dist/i18n/exam.js')
+const { translateExamMessage } = require('../node_modules/.tmp/test-dist/i18n/messages.js')
+
+test('course language applies to exam controls and preserves authored text', () => {
+  for (const code of ['ENT001', ' ent503 ', 'PEN401', 'PRN231', 'SWD392', null]) {
+    const en = ['ENT001', ' ent503 ', 'PEN401'].includes(code)
+    const language = examLanguage(code)
+    assert.equal(language, en ? 'en' : 'vi')
+    const html = renderToStaticMarkup(React.createElement(ExamLanguageContext.Provider, { value: language },
+      React.createElement(ExamScreen, { ...props, ticket: { ...ticket, courseCode: code } })))
+    assert.match(html, /Describe your daily routine/)
+    assert.match(html, en ? /Start recording/ : /Bắt đầu ghi âm/)
+    assert.match(html, en ? /Exam details/ : /Thông tin kỳ thi/)
+    if (en) assert.doesNotMatch(html, /Ghi âm|Thời gian toàn bài|Thoát khẩn cấp/)
+  }
+})
+
+test('English alerts preserve diagnostic codes and distinguish saved from pending', () => {
+  assert.match(translateExamMessage('ACTIVE_SESSION_CONFLICT · HTTP 409 · Phiên đã thay đổi.'), /^ACTIVE_SESSION_CONFLICT · HTTP 409 · A newer/)
+  assert.match(translateExamMessage('Bài viết đã được lưu.'), /Writing saved/)
+  assert.match(translateExamMessage('Một số câu trả lời đang chờ gửi. Bài làm vẫn được giữ trên máy và hệ thống sẽ tự thử lại.'), /waiting to sync/)
 })
