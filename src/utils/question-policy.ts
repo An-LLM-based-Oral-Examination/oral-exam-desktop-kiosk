@@ -9,12 +9,6 @@ export function presentationKind(q: { questionTypeCode?: string | null; archetyp
   return q.questionTypeCode ?? q.archetypeCode
 }
 
-export function prepRemaining(start: string | null | undefined, seconds: number | null | undefined, now: number) {
-  const started = Date.parse(start ?? '')
-  if (!Number.isFinite(started) || !seconds || seconds <= 0) return 0
-  return Math.max(0, seconds - Math.floor(Math.max(0, now - started) / 1000))
-}
-
 export interface ResolvedQuestionPolicy {
   inputMode: ExamInputMode
   allowsTranscriptEdit: boolean
