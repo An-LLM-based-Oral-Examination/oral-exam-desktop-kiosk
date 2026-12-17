@@ -57,11 +57,11 @@ test('DK-09 sign-in hides diagnostics and expands authenticated windows accordin
   assert.match(appSource, /catch \(loginError\)[\s\S]*enterSignInMode/)
 
   const examSource = readFileSync(new URL('../src/screens/ExamScreen.tsx', import.meta.url), 'utf8')
-  assert.match(examSource, /Nộp bài và khóa phiên thi\?/)
+  assert.match(examSource, /Xác nhận nộp bài\?/)
   assert.match(examSource, /pendingTurnDraftsCount > 0/)
   const sessionInfoSource = readFileSync(new URL('../src/components/ExamSessionInfo.tsx', import.meta.url), 'utf8')
-  assert.match(sessionInfoSource, /isOnline \? 'Đã kết nối' : 'Mất kết nối'/)
-  assert.match(sessionInfoSource, /pendingTurnDraftsCount} chờ đồng bộ/)
+  assert.match(sessionInfoSource, /isOnline \? t\('Đã kết nối', 'Connected'\) : t\('Mất kết nối', 'Offline'\)/)
+  assert.match(sessionInfoSource, /pendingTurnDraftsCount} \{t\('chờ đồng bộ', 'pending sync'\)/)
   assert.doesNotMatch(sessionInfoSource, /Mất kết nối — bài làm vẫn được lưu/)
 })
 

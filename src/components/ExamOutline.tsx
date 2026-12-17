@@ -1,3 +1,4 @@
+import { useExamText } from '../i18n/exam'
 import { useEffect, useState } from 'react'
 import type { StudentWorkstationTicket } from '../types/official-exam.types'
 import { formatDuration } from '../utils/formatters'
@@ -15,14 +16,15 @@ function countDisplayedQuestions(question: StudentWorkstationTicket['questions']
   return question.items?.length || 1
 }
 
-function formatConfiguredDuration(seconds: number | null | undefined): string | null {
+function formatConfiguredDuration(t: ReturnType<typeof useExamText>, seconds: number | null | undefined): string | null {
   if (!seconds || seconds <= 0) return null
-  if (seconds % 60 === 0) return `${seconds / 60} phút`
-  return `${Math.floor(seconds / 60)} phút ${seconds % 60} giây`
+  if (seconds % 60 === 0) return t(`${seconds / 60} phút`, `${seconds / 60} min`)
+  return t(`${Math.floor(seconds / 60)} phút ${seconds % 60} giây`, `${Math.floor(seconds / 60)} min ${seconds % 60} sec`)
 }
 
 
 export function ExamOutline({ ticket, question, questionIndex, activeQuestionItemId, sectionRemainingSeconds }: ExamOutlineProps) {
+  const t = useExamText()
   const activeSectionState = ticket.sectionStates?.find((state) => state.sectionId === ticket.activeSectionId)
     ?? ticket.sectionStates?.find((state) => state.status === 'IN_PROGRESS')
   const [expandedSectionId, setExpandedSectionId] = useState<string | null>(activeSectionState?.sectionId ?? null)
@@ -31,7 +33,7 @@ export function ExamOutline({ ticket, question, questionIndex, activeQuestionIte
   }, [activeSectionState?.sectionId])
 
   return (
-        <nav className="section-stepper" aria-label={`Cấu trúc đề thi gồm ${ticket.sections?.length ?? 0} phần`}>
+        <nav className="section-stepper" aria-label={t(`Cấu trúc đề thi gồm ${ticket.sections?.length ?? 0} phần`, `Exam Structurer, ${ticket.sections?.length ?? 0} parts`)}>
           {ticket.sections?.map((section) => {
             const state = ticket.sectionStates?.find((candidate) => candidate.sectionId === section.sectionId)
             const status = state?.status ?? 'NOT_STARTED'
@@ -68,7 +70,7 @@ export function ExamOutline({ ticket, question, questionIndex, activeQuestionIte
                 taskIndex,
                 questionCount,
                 followUpCount,
-                durationLabel: formatConfiguredDuration(slotState?.allocatedSeconds),
+                durationLabel: formatConfiguredDuration(t, slotState?.allocatedSeconds),
                 isCurrent: status === 'IN_PROGRESS' && (ticket.activeSlotId ?? question.structureSlotId) === slotId,
                 currentQuestionNumber,
               }
@@ -97,12 +99,12 @@ export function ExamOutline({ ticket, question, questionIndex, activeQuestionIte
             const isExpanded = expandedSectionId === section.sectionId
             const statusLabel =
               status === 'COMPLETED'
-                ? 'Đã hoàn thành'
+                ? t('Đã hoàn thành', 'Completed')
                 : status === 'TIMED_OUT'
-                  ? 'Hết giờ'
+                  ? t('Hết giờ', 'Time up')
                   : status === 'IN_PROGRESS'
-                    ? 'Đang làm'
-                    : 'Chưa mở'
+                    ? t('Đang làm', 'In progress')
+                    : t('Chưa mở', 'Locked')
             return (
               <section
                 key={section.sectionId}
@@ -116,16 +118,16 @@ export function ExamOutline({ ticket, question, questionIndex, activeQuestionIte
                     type="button"
                     aria-expanded={isExpanded}
                     aria-controls={`section-outline-${section.sectionId}`}
-                    title={`${isExpanded ? 'Thu gọn' : 'Mở rộng'} Phần ${section.orderIndex}`}
+                    title={`${isExpanded ? t('Thu gọn', 'Collapse') : t('Mở rộng', 'Expand')} ${t('Phần', 'part')} ${section.orderIndex}`}
                     onClick={() => setExpandedSectionId(isExpanded ? null : section.sectionId)}
                   >
                     <span className="section-step-heading">
-                      <strong>Phần {section.orderIndex}/{ticket.sections?.length} · {section.title}</strong>
+                      <strong>{t('Phần', 'Part')} {section.orderIndex}/{ticket.sections?.length} · {section.title}</strong>
                       <small>
-                        {section.durationMinutes > 0 ? `${section.durationMinutes} phút · ` : ''}
-                        {status === 'IN_PROGRESS' ? `Còn ${formatDuration(sectionRemainingSeconds)}` : statusLabel}
+                        {section.durationMinutes > 0 ? t(`${section.durationMinutes} phút · `, `${section.durationMinutes} min · `) : ''}
+                        {status === 'IN_PROGRESS' ? t(`Còn ${formatDuration(sectionRemainingSeconds)}`, `${formatDuration(sectionRemainingSeconds)} left`) : statusLabel}
                       </small>
-                      <span className="section-step-summary">{tasks.length} bài · {totalQuestionCount} câu</span>
+                      <span className="section-step-summary">{tasks.length} {t('bài', tasks.length === 1 ? 'task' : 'tasks')} · {totalQuestionCount} {t('câu', totalQuestionCount === 1 ? 'question' : 'questions')}</span>
                     </span>
                     <span className={`section-status is-${status.toLowerCase().replace('_', '-')}`}>{statusLabel}</span>
                     <span className={`section-chevron ${isExpanded ? 'is-expanded' : ''}`}><ExamIcon name="chevronDown" size={19} /></span>
@@ -141,12 +143,12 @@ export function ExamOutline({ ticket, question, questionIndex, activeQuestionIte
                           className={`section-task-summary ${task.isCurrent ? 'is-current' : ''}`}
                           key={task.slotId}
                         >
-                          <b>Bài {task.taskIndex + 1}</b>
-                          <span>{task.questionCount} câu</span>
+                          <b>{t('Bài', 'Task')} {task.taskIndex + 1}</b>
+                          <span>{task.questionCount} {t('câu', task.questionCount === 1 ? 'question' : 'questions')}</span>
                           {task.durationLabel ? <span>{task.durationLabel}</span> : null}
-                          {task.followUpCount > 0 ? <small>Có thể có {task.followUpCount} câu hỏi phụ</small> : null}
+                          {task.followUpCount > 0 ? <small>{t(`Có thể có ${task.followUpCount} câu hỏi phụ`, `Up to ${task.followUpCount} follow-up ${task.followUpCount === 1 ? 'question' : 'questions'}`)}</small> : null}
                           {task.isCurrent && task.currentQuestionNumber ? (
-                            <em>Câu {task.currentQuestionNumber}/{task.questionCount}</em>
+                            <em>{t('Câu', 'Question')} {task.currentQuestionNumber}/{task.questionCount}</em>
                           ) : null}
                         </span>
                       ))}

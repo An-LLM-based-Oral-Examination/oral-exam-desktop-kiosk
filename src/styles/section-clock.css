@@ -1,0 +1,86 @@
+.practice-exam-shell[data-scale="80"] { --reading: .736; }
+.practice-exam-shell[data-scale="90"] { --reading: .828; }
+.practice-exam-shell[data-scale="100"] { --reading: .92; }
+.practice-exam-shell[data-scale="110"] { --reading: 1.012; }
+.practice-exam-shell[data-scale="120"] { --reading: 1.104; }
+
+.exam-navigation {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: #e7effa;
+  border-bottom: 1px solid var(--exam-line);
+}
+.section-clock {
+  grid-area: 1 / 2;
+  min-width: 0;
+  --clock-fill: #2463c9;
+  --clock-ink: #164d99;
+  display: flex;
+  align-items: center;
+  flex: none;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 9px clamp(14px, 2vw, 40px);
+  background: transparent;
+  font-size: 15px;
+  font-weight: 600;
+}
+.section-clock[data-tone=warning] { --clock-fill: #de8107; --clock-ink: #995005; }
+.section-clock[data-tone=urgent] { --clock-fill: #d03443; --clock-ink: #b52131; }
+
+.section-clock strong { color: var(--clock-ink); font-size: 19px; font-variant-numeric: tabular-nums; }
+.section-clock [role=progressbar] {
+  flex: 1;
+  overflow: hidden;
+  height: 8px;
+  background: #cbdcf1;
+  border-radius: 8px;
+}
+.section-clock [role=progressbar] > div {
+  height: 100%;
+  transform-origin: left;
+  border-radius: inherit;
+  background: var(--clock-fill);
+}
+.exam-scale { position: relative; }
+.exam-font-options {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  border: 1px solid var(--exam-line);
+  background: #fff;
+  color: var(--exam-ink);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: 0 10px 32px #0f285428;
+  font-size: 15px;
+}
+.exam-font-options[aria-hidden=true] {
+  visibility: hidden;
+  opacity: 0;
+  transform: translate(-50%, -5px);
+  pointer-events: none;
+}
+.exam-font-options > div { display: flex; gap: 5px; }
+.exam-font-options button {
+  background: #eef5ff;
+  color: #184682;
+  font: 600 14px 'Segoe UI', sans-serif;
+  min-width: 52px;
+  min-height: 38px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: none;
+  cursor: pointer;
+}
+.exam-font-options button:hover { background: #d4e8ff; }
+.exam-font-options button[aria-pressed=true] { color: white; background: #2059b1; }
+@media (max-width: 960px) {
+  .exam-scale { position: static; }
+  .exam-font-options { top: 100%; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .section-clock [role=progressbar] > div { transition: transform 450ms linear, background-color 200ms; }
+  .exam-font-options { transition: transform 160ms, opacity 160ms, visibility 160ms; }
+}
