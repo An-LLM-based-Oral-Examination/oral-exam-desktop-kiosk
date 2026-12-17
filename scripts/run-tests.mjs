@@ -77,7 +77,6 @@ const compile = spawnSync(
     'src/components/PenPrompt.tsx',
     'src/components/QuestionMediaPanel.tsx',
     'src/components/QuestionStimulusPanel.tsx',
-    'src/components/RoleplayCard.tsx',
     'src/components/TtsFormattedText.tsx',
     'src/components/VoiceAnswerPanel.tsx',
     'src/components/WritingAnswerPanel.tsx',

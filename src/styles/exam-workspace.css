@@ -523,3 +523,113 @@
 .exam-scratchpad-body[hidden] { display: none; }
 .exam-scratchpad-textarea { width: 100%; min-height: 96px; padding: 10px 12px; border: 1px solid #cbd9ea; border-radius: 8px; background: #fbfdff; color: #0f2854; font-family: inherit; font-size: 13px; line-height: 1.6; resize: vertical; box-sizing: border-box; }
 .exam-scratchpad-textarea:focus { outline: none; border-color: #4988c4; background: #fff; box-shadow: 0 0 0 3px #1c4d8d10; }
+
+/* Part-only free navigation (Calm Academic Depth) */
+.exam-header-panels .section-task-entry { display: contents; }
+.exam-header-panels button.section-task-summary {
+  width: 100%;
+  font-family: inherit;
+  color: var(--exam-ink);
+  text-align: left;
+  cursor: pointer;
+  border-style: solid;
+  border-width: 1px;
+  border-radius: 10px;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.exam-header-panels button.section-task-summary:hover:not(:disabled) {
+  border-color: #78a6ee;
+  background: #edf5ff;
+}
+.exam-header-panels button.section-task-summary:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+.exam-header-panels button.section-task-summary:focus-visible,
+.exam-header-panels .section-task-question-btn:focus-visible,
+.exam-part-nav-btn:focus-visible {
+  outline: 2px solid #2463c9;
+  outline-offset: 2px;
+}
+.exam-header-panels .section-task-question-list {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 0 4px 12px;
+}
+.exam-header-panels .section-task-question-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 5px 11px;
+  border: 1px solid var(--exam-line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--exam-accent);
+  font: 600 13px/1.3 'Segoe UI', system-ui, sans-serif;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.exam-header-panels .section-task-question-btn:hover:not(:disabled) {
+  border-color: #78a6ee;
+  background: #eaf4fc;
+}
+.exam-header-panels .section-task-question-btn.is-current {
+  border-color: #2463c9;
+  background: var(--exam-accent);
+  color: #fff;
+}
+.exam-header-panels .section-task-question-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.exam-part-nav {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px clamp(16px, 2vw, 32px);
+  border-bottom: 1px solid var(--exam-line);
+  background: #f5faff;
+}
+.exam-part-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 14px;
+  border: 1px solid #bfd3eb;
+  border-radius: 9px;
+  background: #fff;
+  color: var(--exam-accent);
+  font: 600 14px/1.2 'Segoe UI', system-ui, sans-serif;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+.exam-part-nav-btn:hover:not(:disabled) {
+  border-color: #78a6ee;
+  background: #eaf4fc;
+}
+.exam-part-nav-btn.is-completed:not(.is-current) {
+  border-color: #9ed7c4;
+  background: #f1fbf7;
+  color: #1c6b56;
+}
+.exam-part-nav-btn.is-current {
+  border-color: #184682;
+  background: var(--action);
+  color: #fff;
+}
+.exam-part-nav-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.exam-part-nav-btn.is-current:disabled {
+  opacity: 0.88;
+}
+.exam-part-nav-done {
+  font-size: 12px;
+  font-weight: 700;
+}

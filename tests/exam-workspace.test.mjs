@@ -18,7 +18,7 @@ const props = { ticket, question, questionIndex: 0, completedMainCount: 0, activ
   remainingSeconds: 900, examRemainingSeconds: 900, sectionRemainingSeconds: 400, slotRemainingSeconds: null, transcriptReviewPending: false, transcriptBufferRemaining: 0,
   onToggleRecording() {}, onTranscript() {}, onRestoreOriginalTranscript() {}, async onComplete() {}, async onSubmit() {}, async onAdvanceSection() {}, async onAdvanceSlot() {}, onEmergencyExit() {} }
 
-test('untimed Bài exposes shared section timing with collapsible context above answers', () => {
+test('untimed Bài hides Bài clock box and exposes shared section timing with collapsible context above answers', () => {
   const html = renderToStaticMarkup(React.createElement(ExamScreen, { ...props, ticket: { ...ticket, activeSlotId: null } }))
   assert.match(html, /role="region" aria-label="Bài làm"/)
   assert.match(html, /<header[^>]*aria-label="Thông tin chung"/)
@@ -26,7 +26,7 @@ test('untimed Bài exposes shared section timing with collapsible context above 
   assert.equal((html.match(/aria-expanded="false" aria-controls="exam-(?:general|outline)-panel"/g) ?? []).length, 2)
   assert.match(html, /id="exam-general-panel"[^>]*hidden=""/)
   assert.match(html, /id="exam-outline-panel"[^>]*hidden=""/)
-  assert.match(html, /Theo thời gian Phần/)
+  assert.doesNotMatch(html, /Thời gian Bài|Theo thời gian Phần/)
   assert.doesNotMatch(html, /00:00/)
   assert.match(html, /Thời gian Phần/)
   assert.match(html, /Daily life/)
@@ -121,16 +121,18 @@ function renderPenTask(code, options = {}, presentation = {}, overrides = {}) {
   }))
 }
 
-test('reading and listening expose grouped prompts during prep, with recording and playback locked', () => {
+test('reading and listening expose grouped prompts immediately without prep countdown or mic/audio locks', () => {
   const items = [1, 2, 3].map(orderIndex => ({ id: 'i'+orderIndex, orderIndex, promptText: 'Prompt '+orderIndex }))
   const reading = renderPenTask('READING_MULTI_ORAL', {items})
   for (const item of items) assert.ok(reading.includes(item.promptText))
-  assert.match(reading, /Còn 50 giây/)
-  assert.match(reading, /class="practice-mic-orb[^>]+disabled/)
+  assert.doesNotMatch(reading, /exam-prep-banner|Còn 50 giây|Thời gian chuẩn bị/)
+  assert.doesNotMatch(reading, /class="practice-mic-orb[^"]*"[^>]*disabled/)
+  assert.match(reading, /class="practice-mic-orb[^"]*"[^>]*aria-label="Bắt đầu ghi âm"/)
   const listening = renderPenTask('LISTENING_SPEAKING', { items, audioObjectKey: 'listen' },
     { groups: [{ label: 'Listening', count: 1 }, { label: 'Reading and Listening', count: 2 }] },
     { onPlayMedia: async () => 'blob:demo' })
-  assert.match(listening, /class="exam-audio-toggle"[^>]+disabled/)
+  assert.doesNotMatch(listening, /exam-prep-banner|Còn 50 giây|Thời gian chuẩn bị/)
+  assert.doesNotMatch(listening, /class="exam-audio-toggle"[^>]*disabled/)
   assert.match(listening, />Listening<.*Prompt 1.*>Reading and Listening<.*Prompt 2.*Prompt 3/s)
   assert.doesNotMatch(listening, /section-completion-bar/)
   assert.match(listening, /Nộp bài →/)

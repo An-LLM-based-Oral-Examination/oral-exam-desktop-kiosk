@@ -449,7 +449,7 @@ test('QuestionStimulusPanel displays audio play counter and disables button when
   assert.doesNotMatch(unlimitedHtml, /Đã nghe .* lượt/)
 })
 
-test('prepSeconds countdown ticks without leaking across re-renders, skips immediately, hides stimulus when keepStimulusVisible === false, and resets on question switch', async () => {
+test('prep countdown and prep locks are removed even when prepSeconds > 0, mic & audio are immediately enabled, and keepStimulusVisible: false hides only once recording or answering starts', async () => {
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
 
@@ -509,8 +509,9 @@ test('prepSeconds countdown ticks without leaking across re-renders, skips immed
     archetypeCode: 'STIMULUS_MULTI_ORAL',
     prepSeconds: 45,
     keepStimulusVisible: false,
+    audioObjectKey: 'exam-media/q1.mp3',
     items: [
-      { id: 'item-1', orderIndex: 1, promptText: 'Sub question 1', internalWeight: 1, promptTtsAudioKey: null, promptTtsPresignedUrl: null, promptTtsPresignedExpiresAt: null },
+      { id: 'item-1', orderIndex: 1, promptText: 'Sub question 1', internalWeight: 1, promptTtsAudioKey: 'exam-media/item-1.mp3', promptTtsPresignedUrl: null, promptTtsPresignedExpiresAt: null },
     ],
   }
   const question2 = {
@@ -521,59 +522,110 @@ test('prepSeconds countdown ticks without leaking across re-renders, skips immed
     content: 'Second passage content.',
     prepSeconds: 30,
   }
+  const slot1StartIso = '2026-12-15T08:00:00Z'
+  const slot1StartMs = Date.parse(slot1StartIso)
+  const slot2StartIso = '2026-12-15T08:01:00Z'
+  const slot2StartMs = Date.parse(slot2StartIso)
+  const makeSlotState = (slotId, startedAt) => ({
+    slotStateId: `ss-${slotId}`,
+    sectionStateId: 'sec-state-1',
+    slotId,
+    sectionId: 'sec-1',
+    slotOrderInSection: 1,
+    status: 'IN_PROGRESS',
+    allocatedSeconds: 180,
+    carryOverSeconds: 0,
+    startedAt,
+    deadlineUtc: '2026-12-15T08:10:00Z',
+    completedAt: null,
+    completionReason: null,
+    unusedSecondsCarriedOut: 0,
+    remainingSeconds: 180,
+    audioPlayCount: 0,
+    maxAudioPlays: 2,
+    remainingAudioPlays: 2,
+    lastAudioPlayedAt: null,
+  })
 
   try {
+    // 1. Even with prepSeconds: 45 and server slotStates[].startedAt, NO prep countdown/banner/skip renders and mic & audio are immediately unlocked
     await act(async () => {
-      root.render(React.createElement(ExamScreen, makeExamProps(question1, { remainingSeconds: 900 })))
+      root.render(React.createElement(ExamScreen, makeExamProps(question1, {
+        remainingSeconds: 900,
+        serverNowMs: slot1StartMs,
+        ticketOverrides: { activeSlotId: 'slot-prep-1', slotStates: [makeSlotState('slot-prep-1', slot1StartIso)] },
+      })))
     })
 
-    // During prep: timer shows 00:45, skip button exists, stimulus text and image are visible
-    assert.match(container.textContent, /00:45/)
-    assert.match(container.textContent, /Bắt đầu trả lời ngay/)
+    assert.doesNotMatch(container.textContent, /Thời gian chuẩn bị|00:45/)
+    assert.equal(dom.findAll(container, (n) => n.className?.includes('exam-prep-banner')).length, 0)
+    assert.equal(dom.findButton(container, 'Bắt đầu trả lời ngay'), undefined)
     assert.match(container.textContent, /Secret stimulus passage text for preparation only\./)
     assert.equal(dom.findAll(container, (n) => n.tagName === 'IMG').length, 1)
-    assert.equal(setIntervalCalls, 1)
-    assert.equal(intervals.size, 1)
+    assert.equal(setIntervalCalls, 0)
+    const micImmediate = dom.findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Bắt đầu ghi âm')[0]
+    assert.equal(micImmediate?.disabled, false, 'Mic button must be immediately enabled even when prepSeconds > 0')
+    const audioButtonsImmediate = dom.findAll(
+      container,
+      (n) => n.tagName === 'BUTTON' && (n.className.includes('exam-audio-toggle') || n.className.includes('v41-item-audio-btn')),
+    )
+    assert.ok(audioButtonsImmediate.length >= 1)
+    for (const audioBtn of audioButtonsImmediate) {
+      assert.equal(audioBtn.disabled, false, 'Audio controls must be immediately enabled even when prepSeconds > 0')
+    }
 
-    // Parent re-render (e.g. 1s server clock tick) must NOT reset or create a new interval
+    // 2. Advancing server clock past 45s does NOT hide stimulus on clock alone when not recording/answered
     await act(async () => {
-      root.render(React.createElement(ExamScreen, makeExamProps(question1, { remainingSeconds: 899 })))
+      root.render(React.createElement(ExamScreen, makeExamProps(question1, {
+        remainingSeconds: 855,
+        serverNowMs: slot1StartMs + 45_000,
+        ticketOverrides: { activeSlotId: 'slot-prep-1', slotStates: [makeSlotState('slot-prep-1', slot1StartIso)] },
+      })))
     })
-    assert.equal(setIntervalCalls, 1)
-    assert.equal(intervals.size, 1)
+    assert.match(container.textContent, /Secret stimulus passage text for preparation only\./)
+    assert.equal(dom.findAll(container, (n) => n.tagName === 'IMG').length, 1)
 
-    // Tick 1 second -> 00:44
+    // 3. With keepStimulusVisible === false, stimulus hides once recording starts
     await act(async () => {
-      const fn = Array.from(intervals.values())[0]
-      fn()
+      root.render(React.createElement(ExamScreen, makeExamProps(question1, {
+        recording: true,
+        remainingSeconds: 850,
+        serverNowMs: slot1StartMs + 50_000,
+        ticketOverrides: { activeSlotId: 'slot-prep-1', slotStates: [makeSlotState('slot-prep-1', slot1StartIso)] },
+      })))
     })
-    assert.match(container.textContent, /00:44/)
-
-    // Click skip button -> ends prep, clears interval, hides stimulus text & image, shows calm notice
-    const skipBtn = dom.findButton(container, 'Bắt đầu trả lời ngay')
-    assert.ok(skipBtn, 'Skip preparation button must render')
-    await act(async () => {
-      dom.click(skipBtn)
-    })
-    assert.equal(intervals.size, 0)
-    assert.ok(clearIntervalCalls >= 1)
-    assert.doesNotMatch(container.textContent, /Bắt đầu trả lời ngay/)
     assert.doesNotMatch(container.textContent, /Secret stimulus passage text for preparation only\./)
     assert.equal(dom.findAll(container, (n) => n.tagName === 'IMG').length, 0)
     assert.match(container.textContent, /Ngữ liệu đã được ẩn theo quy chế sau thời gian chuẩn bị/)
 
-    // Switching to another question/slot resets prep countdown to 00:30 and reveals new stimulus
+    // 4. Or once answering starts (submittedQuestionItemIds non-empty)
     await act(async () => {
-      root.render(React.createElement(ExamScreen, makeExamProps(question2, { remainingSeconds: 850 })))
+      root.render(React.createElement(ExamScreen, makeExamProps(question1, {
+        recording: false,
+        submittedQuestionItemIds: ['item-1'],
+        remainingSeconds: 845,
+        serverNowMs: slot1StartMs + 55_000,
+        ticketOverrides: { activeSlotId: 'slot-prep-1', slotStates: [makeSlotState('slot-prep-1', slot1StartIso)] },
+      })))
     })
-    assert.match(container.textContent, /00:30/)
+    assert.doesNotMatch(container.textContent, /Secret stimulus passage text for preparation only\./)
+
+    // 5. Switching to question2/slot2 (not yet recording/answered) reveals new stimulus without prep banner/countdown
+    await act(async () => {
+      root.render(React.createElement(ExamScreen, makeExamProps(question2, {
+        remainingSeconds: 840,
+        serverNowMs: slot2StartMs,
+        ticketOverrides: { activeSlotId: 'slot-prep-2', slotStates: [makeSlotState('slot-prep-2', slot2StartIso)] },
+      })))
+    })
+    assert.doesNotMatch(container.textContent, /00:30|Thời gian chuẩn bị/)
     assert.match(container.textContent, /Second passage content\./)
-    assert.equal(intervals.size, 1)
 
     await act(async () => {
       root.unmount()
     })
-    assert.equal(intervals.size, 0, 'Unmounting ExamScreen must clean up prep interval')
+    assert.equal(intervals.size, 0, 'Unmounting ExamScreen must leave zero active intervals')
+    assert.equal(clearIntervalCalls, 0)
   } finally {
     globalThis.document = originals.document
     globalThis.window = originals.window
@@ -768,7 +820,7 @@ test('WritingAnswerPanel safely parses minWords/maxWords and shows live indicato
   assert.doesNotMatch(invalidJsonHtml, /Mục tiêu:/)
 })
 
-test('Part 4C AUDIO_PROMPT_ORAL: ApiClient.synthesizeSpeech, pre-cache vs runtime TTS fallback, and hidden prompt emergency reveal', async () => {
+test('Part 4C AUDIO_PROMPT_ORAL: ApiClient.synthesizeSpeech, pre-cache vs runtime TTS fallback, unified slot-capped playback, and no text fallback reveal', async () => {
   // 1. ApiClient.synthesizeSpeech sends Bearer token + Kiosk headers and returns audio Blob
   const originalFetch = globalThis.fetch
   const fetchCalls = []
@@ -868,7 +920,7 @@ test('Part 4C AUDIO_PROMPT_ORAL: ApiClient.synthesizeSpeech, pre-cache vs runtim
   assert.equal(fallbackRes2.source, 'memory')
   assert.equal(ttsCalls, 1, 'Second playback must reuse in-memory TTS Blob without extra API call')
 
-  // 3. UI safety net: keepStimulusVisible === false hides promptText until audio fails and user reveals fallback
+  // 3. UI safety net: unified QuestionStimulusPanel plays per-item clip via promptTtsAudioKey (NO fallback to parent audioObjectKey), enforces slot cap, and NEVER reveals text fallback on masked prompt
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
   const dom = createInteractiveDom()
@@ -911,6 +963,8 @@ test('Part 4C AUDIO_PROMPT_ORAL: ApiClient.synthesizeSpeech, pre-cache vs runtim
     imageUrl: null,
     imageDescription: null,
     archetypeCode: 'AUDIO_PROMPT_ORAL',
+    audioObjectKey: 'exam-media/parent-must-not-be-used.mp3',
+    maxAudioPlays: 2,
     keepStimulusVisible: false,
     items: [
       {
@@ -922,8 +976,38 @@ test('Part 4C AUDIO_PROMPT_ORAL: ApiClient.synthesizeSpeech, pre-cache vs runtim
         promptTtsPresignedUrl: null,
         promptTtsPresignedExpiresAt: null,
       },
+      {
+        id: 'item-4c-2',
+        orderIndex: 2,
+        promptText: 'CONFIDENTIAL_AUDIO_PROMPT_TEXT_4C_2',
+        internalWeight: 1,
+        promptTtsAudioKey: null,
+        promptTtsPresignedUrl: null,
+        promptTtsPresignedExpiresAt: null,
+      },
     ],
   }
+  const slot4cState = {
+    slotStateId: 'ss-4c',
+    sectionStateId: 'sec-4',
+    slotId: 'slot-4c',
+    sectionId: 'sec-4',
+    slotOrderInSection: 1,
+    status: 'IN_PROGRESS',
+    allocatedSeconds: 120,
+    carryOverSeconds: 0,
+    startedAt: '2026-12-15T08:04:00Z',
+    deadlineUtc: '2026-12-15T08:06:00Z',
+    completedAt: null,
+    completionReason: null,
+    unusedSecondsCarriedOut: 0,
+    remainingSeconds: 120,
+    audioPlayCount: 0,
+    maxAudioPlays: 2,
+    remainingAudioPlays: 2,
+    lastAudioPlayedAt: null,
+  }
+  const playedKeys = []
 
   try {
     await act(async () => {
@@ -932,7 +1016,9 @@ test('Part 4C AUDIO_PROMPT_ORAL: ApiClient.synthesizeSpeech, pre-cache vs runtim
           ExamScreen,
           makeExamProps(part4cQuestion, {
             activeQuestionItemId: 'item-4c-1',
-            onPlayItemAudio: async () => {
+            ticketOverrides: { activeSlotId: 'slot-4c', slotStates: [slot4cState] },
+            onPlayMedia: async (objectKey) => {
+              playedKeys.push(objectKey)
               throw new Error('Audio playback hardware error')
             },
           }),
@@ -940,25 +1026,44 @@ test('Part 4C AUDIO_PROMPT_ORAL: ApiClient.synthesizeSpeech, pre-cache vs runtim
       )
     })
 
-    // Prompt text must be hidden in BOTH left stimulus panel and right active prompt box before failure
+    // Prompt text must be hidden, slot-capped counter visible, and no fallback reveal button
     assert.doesNotMatch(container.textContent, /CONFIDENTIAL_AUDIO_PROMPT_TEXT_4C/)
-    assert.doesNotMatch(container.textContent, /Hiện văn bản dự phòng do lỗi phát âm thanh/)
-    const playBtn = dom.findButton(container, 'Nghe câu hỏi âm thanh')
-    assert.ok(playBtn)
+    assert.doesNotMatch(container.textContent, /Hiện văn bản dự phòng/)
+    assert.match(container.textContent, /Còn 2\/2 lượt nghe/)
+    const playBtn = dom.findAll(
+      container,
+      (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Phát âm thanh (còn 2 lượt)',
+    )[0]
+    assert.ok(playBtn, 'Unified QuestionStimulusPanel play button must render with slot-capped label')
 
-    // Trigger playback failure -> emergency fallback button appears (text still hidden until clicked)
+    // Trigger playback -> must pass item promptTtsAudioKey (never parent audioObjectKey) and NEVER expose fallback text
     await act(async () => {
       await dom.click(playBtn)
     })
+    assert.deepEqual(playedKeys, ['exam-media/questions/c1/4c-item1.mp3'])
     assert.doesNotMatch(container.textContent, /CONFIDENTIAL_AUDIO_PROMPT_TEXT_4C/)
-    const fallbackBtn = dom.findButton(container, 'Hiện văn bản dự phòng do lỗi phát âm thanh')
-    assert.ok(fallbackBtn, 'Emergency fallback button must appear ONLY after audio failure')
+    assert.equal(dom.findButton(container, 'Hiện văn bản dự phòng'), undefined)
 
-    // Click emergency fallback button -> promptText is revealed
+    // Switch to item-4c-2 (no promptTtsAudioKey) -> must NOT fall back to parent audioObjectKey and shows missing audio alert
     await act(async () => {
-      dom.click(fallbackBtn)
+      root.render(
+        React.createElement(
+          ExamScreen,
+          makeExamProps(part4cQuestion, {
+            activeQuestionItemId: 'item-4c-2',
+            ticketOverrides: { activeSlotId: 'slot-4c', slotStates: [slot4cState] },
+            onPlayMedia: async (objectKey) => {
+              playedKeys.push(objectKey)
+            },
+          }),
+        ),
+      )
     })
-    assert.match(container.textContent, /CONFIDENTIAL_AUDIO_PROMPT_TEXT_4C/)
+    assert.match(container.textContent, /Thiếu âm thanh câu hỏi\./)
+    assert.equal(
+      dom.findAll(container, (n) => n.tagName === 'BUTTON' && n.className.includes('exam-audio-toggle')).length,
+      0,
+    )
 
     await act(async () => { root.unmount() })
   } finally {
@@ -982,24 +1087,58 @@ test('Cloze Read-Aloud, Oral Reproduction, and AI Role-Play render dedicated cal
   const clozeHtml = renderToStaticMarkup(
     React.createElement(
       ExamScreen,
-      makeExamProps({
-        questionId: 'q-cloze',
-        orderIndex: 1,
-        title: 'Read Aloud Passage',
-        content: 'Our (1) cus _ _ _ _ support uses (2) auto _ _ _ _ tools.',
-        bloomLevel: 'Apply',
-        difficulty: 'medium',
-        imageUrl: null,
-        imageDescription: null,
-        archetypeCode: 'ORAL_CLOZE_READ_ALOUD',
-        prepSeconds: 20,
-      }),
+      makeExamProps(
+        {
+          questionId: 'q-cloze',
+          structureSlotId: 'slot-cloze',
+          orderIndex: 1,
+          title: 'Read Aloud Passage',
+          content: 'Our (1) cus _ _ _ _ support uses (2) auto _ _ _ _ tools.',
+          bloomLevel: 'Apply',
+          difficulty: 'medium',
+          imageUrl: null,
+          imageDescription: null,
+          archetypeCode: 'ORAL_CLOZE_READ_ALOUD',
+          prepSeconds: 20,
+        },
+        {
+          serverNowMs: Date.parse('2026-12-15T08:05:00Z'),
+          ticketOverrides: {
+            activeSlotId: 'slot-cloze',
+            slotStates: [
+              {
+                slotStateId: 'ss-cloze',
+                sectionStateId: 'sec-1',
+                slotId: 'slot-cloze',
+                sectionId: 'sec-1',
+                slotOrderInSection: 1,
+                status: 'IN_PROGRESS',
+                allocatedSeconds: 150,
+                carryOverSeconds: 0,
+                startedAt: '2026-12-15T08:04:50Z',
+                deadlineUtc: '2026-12-15T08:07:20Z',
+                completedAt: null,
+                completionReason: null,
+                unusedSecondsCarriedOut: 0,
+                remainingSeconds: 140,
+                audioPlayCount: 0,
+                maxAudioPlays: null,
+                remainingAudioPlays: null,
+                lastAudioPlayedAt: null,
+              },
+            ],
+          },
+        },
+      ),
     ),
   )
   assert.match(clozeHtml, /Đọc và hoàn thành/)
   assert.match(clozeHtml, /exam-cloze-chip">\(1\) cus _ _ _ _<\/span>/)
   assert.match(clozeHtml, /exam-cloze-chip">\(2\) auto _ _ _ _<\/span>/)
-  assert.match(clozeHtml, /Đọc thầm đoạn văn/)
+  assert.ok(
+    clozeHtml.includes('Chỉ cần đọc số thứ tự kèm từ đã điền (ví dụ: one [từ], two [từ]...), không cần đọc lại cả đoạn văn — chú ý phát âm rõ âm cuối số nhiều/thì (-s/-es/-ed)'),
+    'Cloze instruction must match exact R3 text',
+  )
 
   // 2. ORAL_REPRODUCTION keeps Part 4A prompt visible even when keepStimulusVisible === false (at prepSeconds=0 and when recording)
   const reproQuestion = {
@@ -1063,12 +1202,21 @@ test('Cloze Read-Aloud, Oral Reproduction, and AI Role-Play render dedicated cal
   const roleplayMainHtml = renderToStaticMarkup(
     React.createElement(ExamScreen, makeExamProps(roleplayQuestion)),
   )
+  assert.match(roleplayMainHtml, /exam-roleplay-stage/)
   assert.match(roleplayMainHtml, /Đóng vai tình huống \(Role-Play\)/)
   assert.match(roleplayMainHtml, /Thẻ tình huống \(Cue Card\)/)
   assert.match(roleplayMainHtml, /Lượt 1 \/ 3/)
   assert.match(roleplayMainHtml, /Backend Engineer/)
   assert.match(roleplayMainHtml, /Product Manager/)
   assert.match(roleplayMainHtml, /Explain latency bottleneck/)
+
+  const { existsSync } = require('node:fs')
+  const path = require('node:path')
+  assert.equal(
+    existsSync(path.resolve(process.cwd(), 'src/components/RoleplayCard.tsx')),
+    false,
+    'Dead RoleplayCard.tsx must stay removed while ExamScreen renders .exam-roleplay-stage',
+  )
 
   const roleplayFollowUpHtml = renderToStaticMarkup(
     React.createElement(
@@ -1364,4 +1512,386 @@ test('Red-Team #7: synthesizeSpeech rejects 200 OK text/html without caching, an
     }),
     (err) => err?.name === 'AbortError',
   )
+})
+
+test('AUDIO_PROMPT_ORAL masking activates by archetypeCode even when questionTypeCode is custom', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        id: 't-mask-custom',
+        shiftId: 's-1',
+        shiftName: 'Ca 1',
+        roomLab: 'P101',
+        startTime: '2026-12-15T08:00:00Z',
+        endTime: '2026-12-15T09:00:00Z',
+        shiftStatus: 'in_progress',
+        sessionTitle: 'ENT',
+        studentId: 'sv-1',
+        seatNumber: 1,
+        status: 'IN_PROGRESS',
+        examSetId: 'set-1',
+        examSetCode: 'SET-1',
+        examInputMode: 'VoiceOnly',
+        transcriptBufferSeconds: 0,
+        hasFollowUp: false,
+        maxFollowUpQuestions: 0,
+        serverUtcNow: '2026-12-15T08:05:00Z',
+        questions: [
+          {
+            questionId: 'q-custom-audio',
+            orderIndex: 1,
+            questionTypeCode: 'CUSTOM_LISTENING_PART_4C',
+            archetypeCode: 'AUDIO_PROMPT_ORAL',
+            title: 'SECRET_QUESTION_TITLE',
+            content: 'SECRET_QUESTION_CONTENT',
+            bloomLevel: 'Apply',
+            difficulty: 'medium',
+            imageUrl: 'https://cdn.example/secret.png',
+            imageDescription: 'Secret diagram',
+            authoringConfigJson: '{"presentation":{"cues":["secret"]}}',
+            items: [
+              {
+                id: 'item-custom-1',
+                orderIndex: 1,
+                promptText: 'SECRET_ITEM_PROMPT_TEXT',
+                internalWeight: 1,
+                promptTtsAudioKey: 'exam-audio/c1/item1.mp3',
+              },
+            ],
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+
+  try {
+    const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+    const ticket = await client.getCurrentTicket()
+    const q = ticket.questions[0]
+    assert.equal(q.title, 'Nghe và trả lời')
+    assert.equal(q.content, '')
+    assert.equal(q.imageUrl, null)
+    assert.equal(q.imageDescription, null)
+    assert.equal(q.authoringConfigJson, null)
+    assert.equal(q.items?.[0]?.promptText, '')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Unified RAM-only notepad is keyed by (ticketId, slotId), clears on ticket change, and is never sent in submitExam or writingDraft', () => {
+  const { readFileSync } = require('node:fs')
+  const screenSource = readFileSync(new URL('../src/screens/ExamScreen.tsx', import.meta.url), 'utf8')
+  const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+
+  // Both listening (.pen-notes) and non-listening (.exam-scratchpad) share notepadKey = `${ticket.id}:${question.structureSlotId ?? question.questionId}`
+  assert.match(screenSource, /const notepadKey = `\$\{ticket\.id\}:\$\{question\.structureSlotId \?\? question\.questionId\}`/)
+  assert.match(screenSource, /useEffect\(\(\) => \{\s*setNotepadByKey\(\{\}\)\s*setNotepadOpen\(false\)\s*\}, \[ticket\.id\]\)/)
+  assert.doesNotMatch(screenSource, /const \[notes,\s*setNotes\]/)
+  assert.doesNotMatch(appSource, /notepad|scratchpad/i)
+
+  // Listening mode renders unified .pen-notes bound to notepadValue and wipes on ticket change
+  const listeningQuestion = {
+    questionId: 'q-list',
+    structureSlotId: 'slot-list',
+    orderIndex: 1,
+    questionTypeCode: 'LISTENING_SPEAKING',
+    archetypeCode: 'STIMULUS_MULTI_ORAL',
+    title: 'Listening Slot',
+    content: 'Audio task',
+    bloomLevel: 'Apply',
+    difficulty: 'medium',
+    imageUrl: null,
+    imageDescription: null,
+    allowNotepad: true,
+    items: [
+      { id: 'item-l1', orderIndex: 1, promptText: 'Q1', internalWeight: 1, promptTtsAudioKey: null, promptTtsPresignedUrl: null, promptTtsPresignedExpiresAt: null },
+    ],
+  }
+  const listeningHtml = renderToStaticMarkup(
+    React.createElement(ExamScreen, makeExamProps(listeningQuestion)),
+  )
+  assert.match(listeningHtml, /class="pen-notes"/)
+  assert.doesNotMatch(listeningHtml, /class="exam-scratchpad"/)
+})
+
+test('QuestionStimulusPanel calls audio.play() before onCommitMediaPlay so NotAllowedError burns 0 plays', async () => {
+  const { createRoot } = require('react-dom/client')
+  const { act } = require('react')
+
+  const dom = createInteractiveDom()
+  const originals = {
+    document: globalThis.document,
+    window: globalThis.window,
+    Audio: globalThis.Audio,
+    URL: globalThis.URL,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  const fakeWindow = {
+    document: dom.doc,
+    HTMLElement: dom.FakeElement,
+    HTMLInputElement: dom.FakeElement,
+    HTMLTextAreaElement: dom.FakeElement,
+    HTMLIFrameElement: class FakeHTMLIFrameElement {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setInterval: globalThis.setInterval.bind(globalThis),
+    clearInterval: globalThis.clearInterval.bind(globalThis),
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+  }
+  dom.doc.defaultView = fakeWindow
+  globalThis.document = dom.doc
+  globalThis.window = fakeWindow
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const revokedUrls = []
+  const createdAudios = []
+  globalThis.URL = {
+    ...originals.URL,
+    revokeObjectURL: (url) => {
+      revokedUrls.push(url)
+    },
+  }
+  globalThis.Audio = class MockAudio {
+    constructor(src) {
+      this.src = src
+      this.currentTime = 3
+      this.duration = 12
+      this.paused = true
+      this.pauseCalls = 0
+      this.loadCalls = 0
+      this.removedAttrs = []
+      createdAudios.push(this)
+    }
+    play() {
+      const err = new Error('Autoplay blocked')
+      err.name = 'NotAllowedError'
+      return Promise.reject(err)
+    }
+    pause() {
+      this.paused = true
+      this.pauseCalls += 1
+    }
+    removeAttribute(name) {
+      this.removedAttrs.push(name)
+      if (name === 'src') this.src = ''
+    }
+    load() {
+      this.loadCalls += 1
+    }
+  }
+
+  let commitCalls = 0
+  const playingHistory = []
+  const container = dom.doc.createElement('div')
+  dom.doc.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(QuestionStimulusPanel, {
+          audioObjectKey: 'exam-media/not-allowed.mp3',
+          audioPlayCount: 0,
+          maxAudioPlays: 2,
+          remainingAudioPlays: 2,
+          items: [],
+          submittedItemIds: new Set(),
+          submittedItemAnswers: {},
+          playingMedia: false,
+          interactionBusy: false,
+          onPlayMedia: async () => 'blob:mock-not-allowed',
+          onCommitMediaPlay: async () => {
+            commitCalls += 1
+          },
+          onPlayingChange: (playing) => {
+            playingHistory.push(playing)
+          },
+        }),
+      )
+    })
+
+    const playBtn = dom.findButton(container, 'Phát âm thanh (còn 2 lượt)')
+    assert.ok(playBtn, 'Play button should be rendered')
+    await act(async () => {
+      dom.click(playBtn)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    assert.equal(commitCalls, 0, 'NotAllowedError must burn 0 server plays')
+    assert.match(container.textContent, /lượt nghe chưa bị trừ/)
+    assert.deepEqual(revokedUrls, ['blob:mock-not-allowed'])
+    assert.equal(createdAudios.length, 1)
+    assert.equal(createdAudios[0].currentTime, 0)
+    assert.ok(createdAudios[0].pauseCalls >= 1)
+    assert.equal(playingHistory.at(-1), false)
+
+    await act(async () => {
+      root.unmount()
+    })
+  } finally {
+    globalThis.document = originals.document
+    globalThis.window = originals.window
+    globalThis.Audio = originals.Audio
+    globalThis.URL = originals.URL
+    globalThis.IS_REACT_ACT_ENVIRONMENT = originals.IS_REACT_ACT_ENVIRONMENT
+  }
+})
+
+test('QuestionStimulusPanel pauses, resets currentTime, exits playing state, and shows error when onCommitMediaPlay rejects (409 SLOT_PREPARING / AUDIO_PLAY_LIMIT_EXCEEDED)', async () => {
+  const { createRoot } = require('react-dom/client')
+  const { act } = require('react')
+
+  const dom = createInteractiveDom()
+  const originals = {
+    document: globalThis.document,
+    window: globalThis.window,
+    Audio: globalThis.Audio,
+    URL: globalThis.URL,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  const fakeWindow = {
+    document: dom.doc,
+    HTMLElement: dom.FakeElement,
+    HTMLInputElement: dom.FakeElement,
+    HTMLTextAreaElement: dom.FakeElement,
+    HTMLIFrameElement: class FakeHTMLIFrameElement {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setInterval: globalThis.setInterval.bind(globalThis),
+    clearInterval: globalThis.clearInterval.bind(globalThis),
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+  }
+  dom.doc.defaultView = fakeWindow
+  globalThis.document = dom.doc
+  globalThis.window = fakeWindow
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const revokedUrls = []
+  const createdAudios = []
+  globalThis.URL = {
+    ...originals.URL,
+    revokeObjectURL: (url) => {
+      revokedUrls.push(url)
+    },
+  }
+  globalThis.Audio = class MockAudio {
+    constructor(src) {
+      this.src = src
+      this.currentTime = 4.2
+      this.duration = 15
+      this.paused = true
+      this.pauseCalls = 0
+      this.loadCalls = 0
+      this.removedAttrs = []
+      createdAudios.push(this)
+    }
+    play() {
+      this.paused = false
+      return Promise.resolve()
+    }
+    pause() {
+      this.paused = true
+      this.pauseCalls += 1
+    }
+    removeAttribute(name) {
+      this.removedAttrs.push(name)
+      if (name === 'src') this.src = ''
+    }
+    load() {
+      this.loadCalls += 1
+    }
+  }
+
+  const errorsToTest = [
+    new ApiProblemError(
+      {
+        status: 409,
+        errorCode: 'SLOT_PREPARING',
+        detail: 'Đang trong thời gian chuẩn bị đọc ngữ liệu.',
+      },
+      409,
+    ),
+    new ApiProblemError(
+      {
+        status: 409,
+        errorCode: 'AUDIO_PLAY_LIMIT_EXCEEDED',
+        detail: 'Bạn đã dùng hết lượt nghe cho câu hỏi này.',
+      },
+      409,
+    ),
+  ]
+
+  const container = dom.doc.createElement('div')
+  dom.doc.body.appendChild(container)
+  const root = createRoot(container)
+  let mounted = true
+  try {
+    for (const [idx, expectedErr] of errorsToTest.entries()) {
+      const playingHistory = []
+      const renderPanel = (playingMedia) =>
+        React.createElement(QuestionStimulusPanel, {
+          audioObjectKey: `exam-media/q-${idx}.mp3`,
+          audioPlayCount: 0,
+          maxAudioPlays: 2,
+          remainingAudioPlays: 2,
+          items: [],
+          submittedItemIds: new Set(),
+          submittedItemAnswers: {},
+          playingMedia,
+          interactionBusy: false,
+          onPlayMedia: async () => `blob:mock-commit-fail-${idx}`,
+          onCommitMediaPlay: async () => {
+            throw expectedErr
+          },
+          onPlayingChange: (playing) => {
+            playingHistory.push(playing)
+            if (!mounted) return
+            root.render(renderPanel(playing))
+          },
+        })
+
+      await act(async () => {
+        root.render(renderPanel(false))
+      })
+
+      const playBtn = dom.findButton(container, 'Phát âm thanh (còn 2 lượt)')
+      assert.ok(playBtn)
+      await act(async () => {
+        dom.click(playBtn)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      const audioInst = createdAudios[idx]
+      assert.ok(audioInst)
+      assert.equal(audioInst.paused, true, 'Audio must pause when commit rejects')
+      assert.ok(audioInst.pauseCalls >= 1)
+      assert.equal(audioInst.currentTime, 0, 'Audio currentTime must reset to 0')
+      assert.ok(audioInst.removedAttrs.includes('src'))
+      assert.equal(playingHistory.at(-1), false, 'Must exit playing state')
+      assert.ok(dom.findButton(container, 'Phát âm thanh (còn 2 lượt)'), 'Button must exit loading/playing state')
+      assert.doesNotMatch(container.textContent, /Đang phát…/)
+      assert.ok(
+        container.textContent.includes(expectedErr.message),
+        `Expected error message "${expectedErr.message}" to be shown, got: ${container.textContent}`,
+      )
+    }
+
+    assert.deepEqual(revokedUrls, ['blob:mock-commit-fail-0', 'blob:mock-commit-fail-1'])
+
+    await act(async () => {
+      mounted = false
+      root.unmount()
+    })
+  } finally {
+    globalThis.document = originals.document
+    globalThis.window = originals.window
+    globalThis.Audio = originals.Audio
+    globalThis.URL = originals.URL
+    globalThis.IS_REACT_ACT_ENVIRONMENT = originals.IS_REACT_ACT_ENVIRONMENT
+  }
 })

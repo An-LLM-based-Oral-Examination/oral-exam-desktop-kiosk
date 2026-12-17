@@ -30,8 +30,10 @@ import type {
   KioskEnvironmentPolicy,
   KioskExamSection,
   KioskMediaPreCacheItem,
+  KioskQuestionItem,
   KioskSectionState,
   KioskSlotState,
+  KioskWritingDraftState,
   OfficialExamNextFollowUpResponse,
   OfficialExamTicketStateResponse,
   StudentWorkstationTicket,
@@ -1081,6 +1083,12 @@ function requiredString(record: JsonRecord, key: string, message: string): strin
   return value
 }
 
+function requiredStringAllowEmpty(record: JsonRecord, key: string, message: string): string {
+  const value = record[key]
+  if (typeof value !== 'string') throw new Error(message)
+  return value
+}
+
 function requiredAnyString(record: JsonRecord, keys: string[], message: string): string {
   for (const key of keys) {
     const value = record[key]
@@ -1234,25 +1242,30 @@ function normalizeFollowUps(rawFollowUps: unknown): WorkstationFollowUpItem[] {
     }))
 }
 
-function normalizeQuestionItems(payload: unknown, audioOnly: boolean) {
+function normalizeQuestionItems(payload: unknown, audioOnly: boolean): KioskQuestionItem[] {
   if (!Array.isArray(payload)) return []
   return payload.map((item) => {
     const record = unwrapRecord(item, 'Câu hỏi con không hợp lệ.')
     return {
       id: requiredString(record, 'id', 'Câu hỏi con thiếu id.'),
       orderIndex: requiredNumber(record, 'orderIndex', 'Câu hỏi con thiếu thứ tự.'),
-      promptText: audioOnly ? '' : requiredString(record, 'promptText', 'Câu hỏi con thiếu nội dung.'),
+      promptText: audioOnly
+        ? ''
+        : requiredStringAllowEmpty(record, 'promptText', 'Câu hỏi con thiếu nội dung.'),
       internalWeight: requiredNumber(record, 'internalWeight', 'Câu hỏi con thiếu trọng số.'),
       promptTtsAudioKey: nullableString(record, 'promptTtsAudioKey'),
       promptTtsPresignedUrl: nullableString(record, 'promptTtsPresignedUrl'),
       promptTtsPresignedExpiresAt: nullableString(record, 'promptTtsPresignedExpiresAt'),
+      savedWritingDraft: normalizeWritingDraftState(record.savedWritingDraft),
     }
   })
 }
 
-function normalizeWritingDraftState(payload: unknown) {
+function normalizeWritingDraftState(payload: unknown): KioskWritingDraftState | null {
   if (payload == null) return null
   const record = unwrapRecord(payload, 'Nháp bài viết không hợp lệ.')
+  const rawSubmitted = typeof record.isSubmitted === 'boolean' ? record.isSubmitted : null
+  const rawFinalized = typeof record.isFinalized === 'boolean' ? record.isFinalized : null
   return {
     submissionId: requiredString(record, 'submissionId', 'Nháp bài viết thiếu submissionId.'),
     questionId: requiredString(record, 'questionId', 'Nháp bài viết thiếu questionId.'),
@@ -1260,6 +1273,8 @@ function normalizeWritingDraftState(payload: unknown) {
     writtenAnswerText: typeof record.writtenAnswerText === 'string' ? record.writtenAnswerText : '',
     draftVersion: requiredNumber(record, 'draftVersion', 'Nháp bài viết thiếu draftVersion.'),
     savedAt: requiredString(record, 'savedAt', 'Nháp bài viết thiếu savedAt.'),
+    isSubmitted: Boolean(rawSubmitted ?? rawFinalized ?? false),
+    isFinalized: Boolean(rawFinalized ?? rawSubmitted ?? false),
   }
 }
 
@@ -1281,12 +1296,19 @@ function normalizeAntiCheatLogResponse(
       details: fallbackRequest.details ?? null,
       violationCount: 0,
       isLocked: false,
-      maxViolations: 1,
-      lockThreshold: 2,
-      remainingStrikes: 2,
+      maxViolations: 3,
+      lockThreshold: 4,
+      remainingStrikes: 4,
       occurredAt: new Date().toISOString(),
     }
   }
+  const violationCount = typeof payload.violationCount === 'number' ? payload.violationCount : 0
+  const maxViolations = typeof payload.maxViolations === 'number' ? payload.maxViolations : 3
+  const lockThreshold = typeof payload.lockThreshold === 'number' ? payload.lockThreshold : 4
+  const remainingStrikes =
+    typeof payload.remainingStrikes === 'number'
+      ? payload.remainingStrikes
+      : Math.max(0, lockThreshold - violationCount)
   return {
     id: readString(payload, 'id', 'Id') ?? '',
     clientEventId: readString(payload, 'clientEventId', 'ClientEventId') ?? fallbackRequest.clientEventId,
@@ -1298,11 +1320,11 @@ function normalizeAntiCheatLogResponse(
     eventType: readString(payload, 'eventType', 'EventType') ?? fallbackRequest.eventType,
     severity: readString(payload, 'severity', 'Severity') ?? fallbackRequest.severity,
     details: nullableString(payload, 'details'),
-    violationCount: typeof payload.violationCount === 'number' ? payload.violationCount : 0,
+    violationCount,
     isLocked: payload.isLocked === true,
-    maxViolations: typeof payload.maxViolations === 'number' ? payload.maxViolations : 1,
-    lockThreshold: typeof payload.lockThreshold === 'number' ? payload.lockThreshold : 2,
-    remainingStrikes: typeof payload.remainingStrikes === 'number' ? payload.remainingStrikes : 2,
+    maxViolations,
+    lockThreshold,
+    remainingStrikes,
     occurredAt: readString(payload, 'occurredAt', 'OccurredAt') ?? new Date().toISOString(),
   }
 }
@@ -1345,7 +1367,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
           questionId: requiredString(question, 'questionId', 'Câu hỏi thiếu mã.'),
           orderIndex: requiredNumber(question, 'orderIndex', 'Câu hỏi thiếu thứ tự.'),
           title: audioOnly ? 'Nghe và trả lời' : requiredString(question, 'title', 'Câu hỏi thiếu tiêu đề.'),
-          content: audioOnly ? '' : requiredString(question, 'content', 'Câu hỏi thiếu nội dung.'),
+          content: audioOnly ? '' : requiredStringAllowEmpty(question, 'content', 'Câu hỏi thiếu nội dung.'),
           bloomLevel: requiredString(question, 'bloomLevel', 'Câu hỏi thiếu Bloom.'),
           difficulty: requiredString(question, 'difficulty', 'Câu hỏi thiếu độ khó.'),
           imageUrl: audioOnly ? null : nullableString(question, 'imageUrl'),
@@ -1414,13 +1436,21 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     questions,
     isExamPublished: typeof record.isExamPublished === 'boolean' ? record.isExamPublished : undefined,
     isKioskLocked: record.isKioskLocked === true,
+    isSuspended: record.isSuspended === true,
     deviceId: nullableString(record, 'deviceId'),
     deviceLockedAt: nullableString(record, 'deviceLockedAt'),
     deviceUnlockCount: typeof record.deviceUnlockCount === 'number' ? record.deviceUnlockCount : 0,
     violationCount: typeof record.violationCount === 'number' ? record.violationCount : 0,
-    maxViolations: typeof record.maxViolations === 'number' ? record.maxViolations : 1,
-    lockThreshold: typeof record.lockThreshold === 'number' ? record.lockThreshold : 2,
-    remainingStrikes: typeof record.remainingStrikes === 'number' ? record.remainingStrikes : 2,
+    maxViolations: typeof record.maxViolations === 'number' ? record.maxViolations : 3,
+    lockThreshold: typeof record.lockThreshold === 'number' ? record.lockThreshold : 4,
+    remainingStrikes:
+      typeof record.remainingStrikes === 'number'
+        ? record.remainingStrikes
+        : Math.max(
+            0,
+            (typeof record.lockThreshold === 'number' ? record.lockThreshold : 4) -
+              (typeof record.violationCount === 'number' ? record.violationCount : 0),
+          ),
     examAttemptType: nullableString(record, 'examAttemptType'),
     followUps: normalizeFollowUps(record.followUps),
     sessionSetId: nullableString(record, 'sessionSetId'),
@@ -1529,6 +1559,7 @@ function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse
     examCode: nullableString(record, 'examCode'),
     isExamPublished: record.isExamPublished === true,
     isKioskLocked: record.isKioskLocked === true,
+    isSuspended: record.isSuspended === true,
     hasCheckInPhoto: record.hasCheckInPhoto === true,
     checkInPhotoCapturedAtUtc: nullableString(record, 'checkInPhotoCapturedAtUtc'),
     requireCheckInPhoto: record.requireCheckInPhoto === true,
@@ -1542,14 +1573,24 @@ function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse
         ? record.maxViolations
         : typeof record.maxAllowedWindowBlurs === 'number'
           ? record.maxAllowedWindowBlurs
-          : 1,
+          : 3,
     windowBlurLockThreshold:
       typeof record.lockThreshold === 'number'
         ? record.lockThreshold
         : typeof record.windowBlurLockThreshold === 'number'
           ? record.windowBlurLockThreshold
-          : 2,
-    remainingStrikes: typeof record.remainingStrikes === 'number' ? record.remainingStrikes : 2,
+          : 4,
+    remainingStrikes:
+      typeof record.remainingStrikes === 'number'
+        ? record.remainingStrikes
+        : Math.max(
+            0,
+            (typeof record.lockThreshold === 'number'
+              ? record.lockThreshold
+              : typeof record.windowBlurLockThreshold === 'number'
+                ? record.windowBlurLockThreshold
+                : 4) - (typeof record.violationCount === 'number' ? record.violationCount : 0),
+          ),
     serverUtcNow: requiredAnyString(
       record,
       ['serverNowUtc', 'serverUtcNow', 'serverTimeUtc'],
@@ -1583,9 +1624,10 @@ function normalizeHeartbeatResponse(payload: unknown): KioskHeartbeatResponse {
     shiftStatus: requiredString(record, 'shiftStatus', 'Heartbeat thiếu shiftStatus.'),
     serverUtcNow: requiredString(record, 'serverUtcNow', 'Heartbeat thiếu serverUtcNow.'),
     remainingShiftSeconds: typeof record.remainingShiftSeconds === 'number' ? record.remainingShiftSeconds : 0,
-    isLocked: record.isLocked === true,
+    isLocked: record.isLocked === true || record.isSuspended === true,
+    isSuspended: record.isSuspended === true,
     deviceUnlockRequired: record.deviceUnlockRequired === true,
-    shouldTerminateExam: record.shouldTerminateExam === true,
+    shouldTerminateExam: record.shouldTerminateExam === true || record.isSuspended === true,
     notice: nullableString(record, 'notice'),
     examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
     remainingExamSeconds: optionalNumber(record, 'remainingExamSeconds') ?? null,

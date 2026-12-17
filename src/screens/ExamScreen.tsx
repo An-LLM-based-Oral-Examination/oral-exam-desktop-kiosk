@@ -19,13 +19,18 @@ import { parseRoleplayCueCardConfig } from '../utils/authoring-config'
 import { resolveQuestionImageUrl } from '../utils/question-image'
 import { questionPresentation } from '../utils/question-presentation'
 import { PenPrompt } from '../components/PenPrompt'
-import { presentationKind, prepRemaining, resolveQuestionPolicy } from '../utils/question-policy'
-import { requiresSectionAdvanceConfirmation } from '../utils/section-runtime'
+import { presentationKind, resolveQuestionPolicy } from '../utils/question-policy'
+import {
+  isStrictSlotTimersSection,
+  isWritingDraftFinalized,
+  requiresSectionAdvanceConfirmation,
+} from '../utils/section-runtime'
 import { evaluateTranscriptEdit } from '../utils/transcript-diff'
 
 export const WRITING_LOCAL_DEBOUNCE_MS = 3_000
 export const WRITING_SERVER_SYNC_INTERVAL_MS = 45_000
 const EMPTY_SUBMITTED_ITEM_IDS: string[] = []
+const EMPTY_SUBMITTED_ITEM_ANSWERS: Record<string, string> = {}
 const QUESTION_KIND_LABELS: Record<string, string> = {
   STANDARD: 'Vấn đáp',
   CUE_CARD_MULTI: 'Thẻ câu hỏi',
@@ -78,11 +83,14 @@ interface ExamScreenProps {
   onComplete: () => Promise<void>
   onSubmit: (allowIncomplete?: boolean) => Promise<void>
   onAdvanceSection?: (confirmUnanswered: boolean) => Promise<void>
+  onSelectQuestion?: (questionIndex: number) => void
   onSelectQuestionItem?: (questionItemId: string) => void
+  activeRecordingQuestionId?: string | null
   onSaveWritingLocal?: (text: string) => Promise<void>
   onSaveWriting?: (text: string, finalize: boolean) => Promise<boolean | void>
   onWritingTextChange?: (text: string) => void
   onPlayMedia?: (objectKey: string) => Promise<string | undefined | void>
+  onCommitMediaPlay?: (objectKey: string) => Promise<void>
   onPlayItemAudio?: (item: KioskQuestionItem) => Promise<void>
   onAdvanceSlot?: (confirmUnanswered: boolean) => Promise<void>
   onEmergencyExit: () => void
@@ -117,7 +125,6 @@ export function ExamScreen({
   remainingSeconds,
   examRemainingSeconds = remainingSeconds,
   sectionRemainingSeconds = remainingSeconds,
-  serverNowMs = Date.now(),
   slotRemainingSeconds = null,
   isOnline = true,
   pendingTurnDraftsCount = 0,
@@ -126,18 +133,21 @@ export function ExamScreen({
   transcriptBufferRemaining,
   activeQuestionItemId = null,
   submittedQuestionItemIds = EMPTY_SUBMITTED_ITEM_IDS,
-  submittedItemAnswers = {},
+  submittedItemAnswers = EMPTY_SUBMITTED_ITEM_ANSWERS,
   onToggleRecording,
   onTranscript,
   onRestoreOriginalTranscript,
   onComplete,
   onSubmit,
   onAdvanceSection,
+  onSelectQuestion,
   onSelectQuestionItem,
+  activeRecordingQuestionId = null,
   onSaveWritingLocal,
   onSaveWriting,
   onWritingTextChange,
   onPlayMedia,
+  onCommitMediaPlay,
   onPlayItemAudio,
   onAdvanceSlot,
   onEmergencyExit,
@@ -157,21 +167,22 @@ export function ExamScreen({
     () => questionPresentation(question.authoringConfigJson, question.items?.length ?? 0),
     [question.authoringConfigJson, question.items?.length],
   )
-  const audioOnly = kind === 'AUDIO_QA'
+  const audioOnly = kind === 'AUDIO_QA' || question.archetypeCode === 'AUDIO_PROMPT_ORAL'
   const specializedItems = reading || listening || audioOnly || kind === 'CUE_CARD_MULTI'
   const centered = !transcriptReviewPending && (audioOnly || kind === 'READ_ALOUD_CLOZE' || kind === 'ORAL_REPRODUCTION')
-  const hasAudioPrompt = Boolean((question.audioObjectKey || audioOnly) && onPlayMedia)
-  const [notes, setNotes] = useState<Record<string, string>>({})
-  const noteKey = [ticket.id, question.structureSlotId, question.questionId].join(':')
   const hasSubItems = Boolean(question.items?.length)
+  const activeSubItem = hasSubItems
+    ? (question.items?.find((item) => item.id === activeQuestionItemId) ?? question.items?.[0] ?? null)
+    : null
+  const audioKey = audioOnly && hasSubItems
+    ? (activeSubItem?.promptTtsAudioKey ?? null)
+    : (question.audioObjectKey ?? null)
+  const hasAudioPrompt = Boolean((audioKey || audioOnly) && onPlayMedia)
   const hasStimulusPanel =
     question.archetypeCode === 'STIMULUS_MULTI_ORAL' ||
     question.archetypeCode === 'AUDIO_PROMPT_ORAL' ||
     hasSubItems ||
     hasAudioPrompt
-  const activeSubItem = hasSubItems
-    ? (question.items?.find((item) => item.id === activeQuestionItemId) ?? question.items?.[0] ?? null)
-    : null
   const submittedItemIds = useMemo(
     () => new Set(submittedQuestionItemIds),
     [submittedQuestionItemIds],
@@ -183,25 +194,38 @@ export function ExamScreen({
   const answerInteractionCompleted = !activeFollowUp && !generatingFollowUp &&
     (currentQuestionCompleted || allQuestionItemsCompleted)
   const itemSelectionBusy = busy || recording || transcribing || generatingFollowUp || transcriptReviewPending
-  const [writingText, setWritingText] = useState(question.savedWritingDraft?.writtenAnswerText ?? '')
+  const activeWritingDraft = (hasSubItems ? activeSubItem?.savedWritingDraft : question.savedWritingDraft) ?? null
+  const savedWritingDraftText = activeWritingDraft?.writtenAnswerText ?? ''
+  const savedWritingDraftVersion = activeWritingDraft?.draftVersion ?? 0
+  const hasSavedWritingDraft = Boolean(activeWritingDraft)
+  const activeSubItemSavedAnswer = activeSubItem ? (submittedItemAnswers[activeSubItem.id] ?? '') : ''
+  const isCurrentWritingTargetSubmitted =
+    currentQuestionCompleted ||
+    isWritingDraftFinalized(activeWritingDraft) ||
+    Boolean(activeSubItem && submittedItemIds.has(activeSubItem.id))
+  const initialTargetWritingText = isCurrentWritingTargetSubmitted
+    ? savedWritingDraftText || activeSubItemSavedAnswer
+    : savedWritingDraftText
+  const [writingText, setWritingText] = useState(initialTargetWritingText)
   const writingRecoveryKey = JSON.stringify([ticket.id, question.questionId, activeQuestionItemId])
   const [writingRecovery, setWritingRecovery] = useState<{ key: string; status: 'loading' | 'ready' | 'error' } | null>(null)
   const [writingRecoveryAttempt, setWritingRecoveryAttempt] = useState(0)
-  const writingRecoveryPending = isWriting && !currentQuestionCompleted &&
+  const writingRecoveryPending = isWriting && !isCurrentWritingTargetSubmitted &&
     (writingRecovery?.key !== writingRecoveryKey || writingRecovery.status === 'loading')
-  const writingRecoveryFailed = isWriting && !currentQuestionCompleted &&
+  const writingRecoveryFailed = isWriting && !isCurrentWritingTargetSubmitted &&
     writingRecovery?.key === writingRecoveryKey && writingRecovery.status === 'error'
   const writingRecoveryBlocked = writingRecoveryPending || writingRecoveryFailed
   const [writingStatus, setWritingStatus] = useState<'local' | 'syncing' | 'synced'>(
-    question.savedWritingDraft ? 'synced' : 'local',
+    isCurrentWritingTargetSubmitted || hasSavedWritingDraft ? 'synced' : 'local',
   )
   const [writingSaveMessage, setWritingSaveMessage] = useState('')
   const [savingWritingLocal, setSavingWritingLocal] = useState(false)
   const writingSaveScopeRef = useRef('')
   writingSaveScopeRef.current = writingRecoveryKey
   const writingTextRef = useRef(writingText)
-  const lastLocalSavedTextRef = useRef(question.savedWritingDraft?.writtenAnswerText ?? '')
-  const lastServerSyncedTextRef = useRef(question.savedWritingDraft?.writtenAnswerText ?? '')
+  const lastRecoveredScopeRef = useRef(writingRecoveryKey)
+  const lastLocalSavedTextRef = useRef(initialTargetWritingText)
+  const lastServerSyncedTextRef = useRef(initialTargetWritingText)
   const onSaveWritingLocalRef = useRef(onSaveWritingLocal)
   const onSaveWritingRef = useRef(onSaveWriting)
   const onWritingTextChangeRef = useRef(onWritingTextChange)
@@ -209,14 +233,17 @@ export function ExamScreen({
   const [playingItemAudioId, setPlayingItemAudioId] = useState<string | null>(null)
   const [itemAudioErrors, setItemAudioErrors] = useState<Record<string, string>>({})
   const [revealedFallbackItemIds, setRevealedFallbackItemIds] = useState<Record<string, boolean>>({})
-  const [notepadBySlot, setNotepadBySlot] = useState<Record<string, string>>({})
+  const [notepadByKey, setNotepadByKey] = useState<Record<string, string>>({})
   const [notepadOpen, setNotepadOpen] = useState(false)
 
-  const notepadSlotKey = question.structureSlotId ?? question.questionId
-  const notepadValue = notepadBySlot[notepadSlotKey] ?? ''
+  const notepadKey = `${ticket.id}:${question.structureSlotId ?? question.questionId}`
+  const notepadValue = notepadByKey[notepadKey] ?? ''
+  const updateNotepadValue = (nextText: string) => {
+    setNotepadByKey((current) => ({ ...current, [notepadKey]: nextText }))
+  }
 
   useEffect(() => {
-    setNotepadBySlot({})
+    setNotepadByKey({})
     setNotepadOpen(false)
   }, [ticket.id])
 
@@ -241,95 +268,12 @@ export function ExamScreen({
       ? (activeSlotState?.remainingAudioPlays ?? Math.max(0, effectiveMaxAudioPlays - effectiveAudioPlayCount))
       : null
 
-  const configuredPrepSeconds =
-    !isWriting && typeof question.prepSeconds === 'number' && Number.isFinite(question.prepSeconds) && question.prepSeconds > 0
-      ? Math.floor(question.prepSeconds)
-      : 0
+  const hasStrictSlotTimers = isStrictSlotTimersSection(ticket)
+  const activeSectionState = ticket.sectionStates?.find((state) => state.sectionId === ticket.activeSectionId)
+    ?? ticket.sectionStates?.find((state) => state.status === 'IN_PROGRESS')
   const currentSlot = ticket.slotStates?.find(
-    (slot) => slot.slotId === (ticket.activeSlotId ?? question.structureSlotId),
+    (slot) => slot.slotId === (hasStrictSlotTimers ? (ticket.activeSlotId ?? question.structureSlotId) : question.structureSlotId),
   )
-  const serverPreparation = activeFollowUp || isWriting || recording || answerInteractionCompleted ? 0 :
-    prepRemaining(currentSlot?.startedAt, question.prepSeconds, serverNowMs)
-  const hasServerPrepClock = Boolean(currentSlot?.startedAt)
-  const prepScopeKey = `${ticket.id}:${question.structureSlotId ?? ''}:${question.questionId}`
-  const [prepState, setPrepState] = useState<{
-    scopeKey: string
-    remainingSeconds: number
-    completed: boolean
-  }>(() => ({
-    scopeKey: prepScopeKey,
-    remainingSeconds: configuredPrepSeconds,
-    completed: configuredPrepSeconds <= 0 || currentQuestionCompleted || allQuestionItemsCompleted,
-  }))
-  const prepIntervalRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    if (prepIntervalRef.current !== null) {
-      window.clearInterval(prepIntervalRef.current)
-      prepIntervalRef.current = null
-    }
-    if (hasServerPrepClock || configuredPrepSeconds <= 0 || currentQuestionCompleted || allQuestionItemsCompleted) {
-      setPrepState({ scopeKey: prepScopeKey, remainingSeconds: 0, completed: configuredPrepSeconds <= 0 || currentQuestionCompleted || allQuestionItemsCompleted })
-      return
-    }
-    setPrepState({ scopeKey: prepScopeKey, remainingSeconds: configuredPrepSeconds, completed: false })
-    const intervalId = window.setInterval(() => {
-      setPrepState((current) => {
-        if (current.scopeKey !== prepScopeKey || current.completed) return current
-        if (current.remainingSeconds <= 1) {
-          if (prepIntervalRef.current === intervalId) {
-            window.clearInterval(intervalId)
-            prepIntervalRef.current = null
-          }
-          return { scopeKey: prepScopeKey, remainingSeconds: 0, completed: true }
-        }
-        return {
-          scopeKey: prepScopeKey,
-          remainingSeconds: current.remainingSeconds - 1,
-          completed: false,
-        }
-      })
-    }, 1_000)
-    prepIntervalRef.current = intervalId
-    return () => {
-      window.clearInterval(intervalId)
-      if (prepIntervalRef.current === intervalId) {
-        prepIntervalRef.current = null
-      }
-    }
-  }, [prepScopeKey, configuredPrepSeconds, currentQuestionCompleted, allQuestionItemsCompleted, hasServerPrepClock])
-
-  const prepSkipped = prepState.scopeKey === prepScopeKey && prepState.completed
-  const preparation = prepSkipped ? 0 : serverPreparation
-  const effectivePrepRemaining = hasServerPrepClock
-    ? preparation
-    : (prepState.scopeKey === prepScopeKey ? prepState.remainingSeconds : configuredPrepSeconds)
-  const isPrepCompleted =
-    configuredPrepSeconds <= 0 ||
-    Boolean(activeFollowUp) ||
-    answerInteractionCompleted ||
-    recording ||
-    transcribing ||
-    transcriptReviewPending ||
-    prepSkipped ||
-    (hasServerPrepClock && preparation <= 0) ||
-    (!hasServerPrepClock && prepState.scopeKey === prepScopeKey && prepState.remainingSeconds <= 0)
-  const isPrepActive = configuredPrepSeconds > 0 && !isPrepCompleted && effectivePrepRemaining > 0
-
-  const handleSkipPrep = () => {
-    if (prepIntervalRef.current !== null) {
-      window.clearInterval(prepIntervalRef.current)
-      prepIntervalRef.current = null
-    }
-    setPrepState({ scopeKey: prepScopeKey, remainingSeconds: 0, completed: true })
-  }
-
-  const handleToggleRecordingWithPrep = () => {
-    if (isPrepActive && !recording) {
-      handleSkipPrep()
-    }
-    onToggleRecording()
-  }
 
   const isAudioPromptOral = question.archetypeCode === 'AUDIO_PROMPT_ORAL' || audioOnly
   const isClozeReadAloud = question.archetypeCode === 'ORAL_CLOZE_READ_ALOUD' || kind === 'READ_ALOUD_CLOZE'
@@ -338,10 +282,7 @@ export function ExamScreen({
   const isStimulusHiddenAfterPrep =
     question.archetypeCode === 'STIMULUS_MULTI_ORAL' &&
     question.keepStimulusVisible === false &&
-    ((configuredPrepSeconds > 0 && !isPrepActive) ||
-      recording ||
-      answerInteractionCompleted ||
-      submittedItemIds.size > 0)
+    (recording || answerInteractionCompleted || submittedItemIds.size > 0)
   const hideItemPromptByDefault = isAudioPromptOral && question.keepStimulusVisible === false
   const clozeSegments = useMemo(
     () => (isClozeReadAloud ? parseClozeSegments(question.content) : []),
@@ -377,7 +318,7 @@ export function ExamScreen({
       if (audioError instanceof Error && audioError.name === 'AbortError') return
       setItemAudioErrors((current) => ({
         ...current,
-        [item.id]: 'Không phát được âm thanh câu hỏi. Bạn có thể thử nghe lại hoặc mở văn bản dự phòng.',
+        [item.id]: 'Không phát được âm thanh câu hỏi. Vui lòng thử nghe lại hoặc báo Giám thị.',
       }))
     } finally {
       setPlayingItemAudioId((current) => (current === item.id ? null : current))
@@ -401,8 +342,6 @@ export function ExamScreen({
   }, [onWritingTextChange])
   const allowsTranscriptEdit = questionPolicy.inputMode === 'VoiceWithTranscriptEdit'
   const hasSections = Boolean(ticket.sections?.length && ticket.sectionStates?.length)
-  const activeSectionState = ticket.sectionStates?.find((state) => state.sectionId === ticket.activeSectionId)
-    ?? ticket.sectionStates?.find((state) => state.status === 'IN_PROGRESS')
   const activeSectionQuestions = ticket.questions
     .filter((candidate) => candidate.sectionId === activeSectionState?.sectionId)
   const activeSlotQuestions = ticket.activeSlotId
@@ -420,7 +359,7 @@ export function ExamScreen({
     }
     return count + (completedMainIds.includes(candidate.questionId) ? 0 : 1)
   }, 0)
-  const unansweredInCurrentScope = ticket.activeSlotId
+  const unansweredInCurrentScope = hasStrictSlotTimers && ticket.activeSlotId
     ? countUnansweredQuestions(activeSlotQuestions)
     : unansweredInSection
   const [showAdvanceConfirm, setShowAdvanceConfirm] = useState(false)
@@ -443,7 +382,6 @@ export function ExamScreen({
     generatingFollowUp ||
     (busy && !answerInteractionCompleted)
   const configuredSlotIndex = activeSectionDefinition?.slotIds?.indexOf(question.structureSlotId ?? '') ?? -1
-  const audioKey = audioOnly && hasSubItems ? (activeSubItem?.promptTtsAudioKey ?? question.audioObjectKey) : question.audioObjectKey
   const slotOrder = currentSlot?.slotOrderInSection ?? (configuredSlotIndex >= 0 ? configuredSlotIndex + 1 : undefined)
   const activeSectionSlots = ticket.slotStates?.filter(
     (slot) => slot.sectionId === ticket.activeSectionId,
@@ -451,9 +389,16 @@ export function ExamScreen({
   const isLastSlotInSection = Boolean(
     slotOrder && activeSectionSlots.length > 0 && slotOrder === Math.max(...activeSectionSlots.map((slot) => slot.slotOrderInSection)),
   )
-  const finishesExam = isFinalSection && (!ticket.activeSlotId || isLastSlotInSection)
+  const finishesExam = isFinalSection && (!hasStrictSlotTimers || !ticket.activeSlotId || isLastSlotInSection)
   const advanceSlotLabel = finishesExam ? 'Nộp bài →' : isLastSlotInSection ? 'Hoàn thành Phần →' : 'Sang Bài kế tiếp →'
   const needsAdvanceWarning = recording || transcriptReviewPending || requiresSectionAdvanceConfirmation(unansweredInCurrentScope)
+  const navigationBusy =
+    recording ||
+    transcribing ||
+    generatingFollowUp ||
+    transcriptReviewPending ||
+    (busy && !answerInteractionCompleted) ||
+    Boolean(activeFollowUp)
 
   const editEval =
     allowsTranscriptEdit && transcriptReviewPending
@@ -465,7 +410,7 @@ export function ExamScreen({
   const bufferProgressPercent = Math.max(0, Math.min(100, (transcriptBufferRemaining / safeBufferTotal) * 100))
 
   const canUseSpaceShortcut =
-    !isPrepActive && !preparation && !playingMedia &&
+    !playingMedia &&
     !((reading || listening) && !hasSubItems) &&
     !confirmationOpen &&
     !isWriting &&
@@ -476,22 +421,22 @@ export function ExamScreen({
     !busy &&
     !transcribing
 
-  const savedWritingDraftText = question.savedWritingDraft?.writtenAnswerText ?? ''
-  const savedWritingDraftVersion = question.savedWritingDraft?.draftVersion ?? 0
-  const hasSavedWritingDraft = Boolean(question.savedWritingDraft)
-
   useEffect(() => {
-    if (currentQuestionCompleted) return
     let cancelled = false
+    const scopeChanged = lastRecoveredScopeRef.current !== writingRecoveryKey
+    lastRecoveredScopeRef.current = writingRecoveryKey
     const serverText = savedWritingDraftText
     const serverVersion = savedWritingDraftVersion
-    writingTextRef.current = serverText
-    lastLocalSavedTextRef.current = serverText
-    lastServerSyncedTextRef.current = serverText
-    setWritingText(serverText)
+    const targetText = isCurrentWritingTargetSubmitted
+      ? (serverText || activeSubItemSavedAnswer || (scopeChanged ? '' : writingTextRef.current))
+      : serverText
+    writingTextRef.current = targetText
+    lastLocalSavedTextRef.current = targetText
+    lastServerSyncedTextRef.current = targetText
+    setWritingText(targetText)
     setWritingSaveMessage('')
-    setWritingStatus(hasSavedWritingDraft ? 'synced' : 'local')
-    if (!isWriting) return
+    setWritingStatus(isCurrentWritingTargetSubmitted || hasSavedWritingDraft ? 'synced' : 'local')
+    if (isCurrentWritingTargetSubmitted || !isWriting) return
     setWritingRecovery({ key: writingRecoveryKey, status: 'loading' })
     void loadWritingDraft(ticket.id, question.questionId, activeQuestionItemId)
       .then((localDraft) => {
@@ -513,10 +458,10 @@ export function ExamScreen({
     return () => {
       cancelled = true
     }
-  }, [activeQuestionItemId, isWriting, question.questionId, ticket.id, currentQuestionCompleted, writingRecoveryAttempt])
+  }, [activeQuestionItemId, isWriting, question.questionId, ticket.id, isCurrentWritingTargetSubmitted, writingRecoveryAttempt])
 
   useEffect(() => {
-    if (!isWriting || !onSaveWritingLocal || writingRecoveryBlocked || currentQuestionCompleted) return
+    if (!isWriting || !onSaveWritingLocal || writingRecoveryBlocked || isCurrentWritingTargetSubmitted) return
     if (writingText === lastLocalSavedTextRef.current) return
     if (!writingText && !hasSavedWritingDraft) return
     let cancelled = false
@@ -538,10 +483,10 @@ export function ExamScreen({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [hasSavedWritingDraft, isWriting, question.questionId, writingText, writingRecoveryBlocked, currentQuestionCompleted])
+  }, [hasSavedWritingDraft, isWriting, question.questionId, activeQuestionItemId, writingText, writingRecoveryBlocked, isCurrentWritingTargetSubmitted])
 
   useEffect(() => {
-    if (!isWriting || !onSaveWriting || !isOnline || writingRecoveryBlocked || currentQuestionCompleted) return
+    if (!isWriting || !onSaveWriting || !isOnline || writingRecoveryBlocked || isCurrentWritingTargetSubmitted) return
     let cancelled = false
     const timer = window.setInterval(() => {
       const snapshot = writingTextRef.current
@@ -567,10 +512,10 @@ export function ExamScreen({
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [hasSavedWritingDraft, isOnline, isWriting, question.questionId, writingRecoveryBlocked, currentQuestionCompleted])
+  }, [hasSavedWritingDraft, isOnline, isWriting, question.questionId, activeQuestionItemId, writingRecoveryBlocked, isCurrentWritingTargetSubmitted])
 
   async function saveWritingDraftOnRequest(): Promise<void> {
-    if (!isWriting || writingRecoveryBlocked || currentQuestionCompleted || savingWritingLocal) return
+    if (!isWriting || writingRecoveryBlocked || isCurrentWritingTargetSubmitted || savingWritingLocal) return
     const scope = writingRecoveryKey
     const snapshot = writingTextRef.current
     setSavingWritingLocal(true)
@@ -603,11 +548,11 @@ export function ExamScreen({
         }
       }
       event.preventDefault()
-      handleToggleRecordingWithPrep()
+      onToggleRecording()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [canUseSpaceShortcut, isPrepActive, recording, onToggleRecording])
+  }, [canUseSpaceShortcut, recording, onToggleRecording])
 
   const displayedImageQuestion = useMemo(() => {
     if (question.imageUrl) return question
@@ -640,7 +585,7 @@ export function ExamScreen({
 
   useEffect(() => {
     if (!showWritingSubmitConfirm) return
-    if (currentQuestionCompleted) {
+    if (isCurrentWritingTargetSubmitted) {
       setShowWritingSubmitConfirm(false)
       return
     }
@@ -649,7 +594,7 @@ export function ExamScreen({
     }
     window.addEventListener('keydown', handleEscape)
     return () => window.removeEventListener('keydown', handleEscape)
-  }, [busy, currentQuestionCompleted, finalizingWriting, showWritingSubmitConfirm])
+  }, [busy, isCurrentWritingTargetSubmitted, finalizingWriting, showWritingSubmitConfirm])
 
   const requestSectionAdvance = () => {
     if (!onAdvanceSection || sectionTransitionBusy) return
@@ -661,7 +606,7 @@ export function ExamScreen({
       setShowAdvanceConfirm(true)
       return
     }
-    if (ticket.activeSlotId && onAdvanceSlot) {
+    if (hasStrictSlotTimers && ticket.activeSlotId && onAdvanceSlot) {
       void onAdvanceSlot(false)
       return
     }
@@ -669,7 +614,7 @@ export function ExamScreen({
   }
 
   const showSectionAdvance = hasSections && activeSectionState?.status === 'IN_PROGRESS' && onAdvanceSection
-  const showSlotAdvance = !hasSections && ticket.activeSlotId && onAdvanceSlot
+  const showSlotAdvance = !hasSections && hasStrictSlotTimers && ticket.activeSlotId && onAdvanceSlot
   const advanceControls = (showSectionAdvance || showSlotAdvance) && (
     <div className={listening ? 'listening-advance' : 'section-completion-bar'}>
       {!listening && (
@@ -680,7 +625,7 @@ export function ExamScreen({
       )}
       <button className="section-advance-btn" type="button" disabled={sectionTransitionBusy}
         onClick={showSectionAdvance ? requestSectionAdvance : () => void onAdvanceSlot?.(false)}>
-        {ticket.activeSlotId || finishesExam ? advanceSlotLabel : 'Hoàn thành và sang phần tiếp →'}
+        {(hasStrictSlotTimers && ticket.activeSlotId) || finishesExam ? advanceSlotLabel : 'Hoàn thành và sang phần tiếp →'}
       </button>
     </div>
   )
@@ -707,14 +652,56 @@ export function ExamScreen({
           pendingTurnDraftsCount={pendingTurnDraftsCount}
           onEmergencyExit={onEmergencyExit}
         >
-          {hasSections ? <ExamOutline ticket={ticket} question={question} questionIndex={questionIndex}
-            activeQuestionItemId={activeQuestionItemId} sectionRemainingSeconds={sectionRemainingSeconds} /> : null}
+          {hasSections ? (
+            <ExamOutline
+              ticket={ticket}
+              question={question}
+              questionIndex={questionIndex}
+              activeQuestionItemId={activeQuestionItemId}
+              sectionRemainingSeconds={sectionRemainingSeconds}
+              onSelectQuestion={!hasStrictSlotTimers ? onSelectQuestion : undefined}
+              navigationDisabled={navigationBusy}
+            />
+          ) : null}
         </ExamSessionInfo>
         <div className="exam-main-column" role="region" aria-label="Bài làm">
 
       {/* ─── Clean White Main Stage ─── */}
       <div className="practice-exam-body">
         {recordingEvidenceNotice ? <p className="recording-evidence-notice" role="status">{recordingEvidenceNotice}</p> : null}
+        {hasSections && !hasStrictSlotTimers && activeSectionQuestions.length > 1 && onSelectQuestion ? (
+          <nav className="exam-part-nav" aria-label="Chuyển câu trong phần">
+            {activeSectionQuestions.map((partQuestion, partIdx) => {
+              const targetIndex = ticket.questions.findIndex((candidate) => candidate.questionId === partQuestion.questionId)
+              const isPartQuestionCurrent = partQuestion.questionId === question.questionId
+              const isPartQuestionCompleted = Boolean(
+                partQuestion.items?.length
+                  ? partQuestion.items.every(
+                      (item) => submittedItemIds.has(item.id) || isWritingDraftFinalized(item.savedWritingDraft),
+                    )
+                  : completedMainIds.includes(partQuestion.questionId) ||
+                    isWritingDraftFinalized(partQuestion.savedWritingDraft),
+              )
+              return (
+                <button
+                  key={partQuestion.questionId}
+                  type="button"
+                  className={`exam-part-nav-btn ${isPartQuestionCurrent ? 'is-current' : ''} ${isPartQuestionCompleted ? 'is-completed' : ''}`}
+                  disabled={navigationBusy || targetIndex < 0}
+                  aria-current={isPartQuestionCurrent ? 'step' : undefined}
+                  onClick={() => {
+                    if (targetIndex >= 0 && !isPartQuestionCurrent) {
+                      onSelectQuestion(targetIndex)
+                    }
+                  }}
+                >
+                  <span>Câu {partIdx + 1}</span>
+                  {isPartQuestionCompleted ? <span className="exam-part-nav-done" aria-label="Đã trả lời">✓</span> : null}
+                </button>
+              )
+            })}
+          </nav>
+        ) : null}
         <ExamWorkSurfaces collapsed={isWriting && collapsed} resizable={isWriting || reading || listening}
           initialShare={isWriting ? 31 : reading ? 58 : listening ? 51 : 50}>
         {/* Question Block */}
@@ -724,31 +711,7 @@ export function ExamScreen({
             <span className={`exam-question-kind ${activeFollowUp ? 'is-followup' : ''}`}>
               {isAiRoleplay ? QUESTION_KIND_LABELS.AI_ROLEPLAY : reading ? 'Bài đọc' : listening ? 'Bài nghe' : isWriting ? 'Đề bài' : activeFollowUp ? 'Câu hỏi phụ' : QUESTION_KIND_LABELS[kind ?? ''] ?? QUESTION_KIND_LABELS[question.archetypeCode ?? ''] ?? 'Trả lời bằng giọng nói'}
             </span>
-            {preparation > 0 && <strong className="pen-prep" role="timer">Chuẩn bị · Còn {preparation} giây</strong>}
           </div>
-          {isPrepActive ? (
-            <div className="exam-prep-banner" role="region" aria-label="Thời gian chuẩn bị">
-              <div className="exam-prep-copy">
-                <span className="exam-prep-label">
-                  {isClozeReadAloud ? 'Thời gian đọc thầm & chuẩn bị' : 'Thời gian chuẩn bị'}
-                </span>
-                <strong
-                  className="exam-prep-timer"
-                  role="timer"
-                  aria-label="Thời gian chuẩn bị còn lại"
-                >
-                  {formatRecordingTimer(effectivePrepRemaining)}
-                </strong>
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary exam-prep-skip-btn"
-                onClick={handleSkipPrep}
-              >
-                Bắt đầu trả lời ngay
-              </button>
-            </div>
-          ) : null}
           {isOralReproduction ? (
             <div className="exam-archetype-notice is-reproduction" role="note">
               Bài viết Phần 3 đã được ẩn theo quy chế — hãy trình bày lại ý chính bằng lời nói.
@@ -756,9 +719,7 @@ export function ExamScreen({
           ) : null}
           {isClozeReadAloud ? (
             <div className="exam-archetype-notice is-cloze" role="note">
-              {isPrepActive
-                ? 'Đọc thầm đoạn văn và chuẩn bị các từ còn thiếu. Khi sẵn sàng, nhấn Ghi âm để đọc to hoàn chỉnh cả đoạn.'
-                : 'Đọc to toàn bộ đoạn văn và hoàn thành trực tiếp các chỗ trống bằng giọng nói.'}
+              Chỉ cần đọc số thứ tự kèm từ đã điền (ví dụ: one [từ], two [từ]...), không cần đọc lại cả đoạn văn — chú ý phát âm rõ âm cuối số nhiều/thì (-s/-es/-ed)
             </div>
           ) : null}
           {!audioOnly && hasQuestionImage && resolvedImageUrl ? (
@@ -898,7 +859,7 @@ export function ExamScreen({
                 {audioOnly && !audioKey && <p role="alert">Thiếu âm thanh câu hỏi.</p>}
                 {hasStimulusPanel ? (
                   <QuestionStimulusPanel
-                    key={audioKey ?? question.questionId}
+                    key={`${question.questionId}:${activeSubItem?.id ?? ''}:${audioKey ?? 'none'}`}
                     remainingPlays={effectiveRemainingAudioPlays}
                     maxPlays={effectiveMaxAudioPlays}
                     audioPlayCount={effectiveAudioPlayCount}
@@ -906,22 +867,23 @@ export function ExamScreen({
                     remainingAudioPlays={effectiveRemainingAudioPlays}
                     audioObjectKey={audioKey}
                     audioOnly={audioOnly}
-                    items={specializedItems || preparation > 0 ? [] : question.items}
+                    items={specializedItems ? [] : question.items}
                     activeItemId={activeSubItem?.id}
                     submittedItemIds={submittedItemIds}
                     submittedItemAnswers={submittedItemAnswers}
                     playingMedia={playingMedia}
                     interactionBusy={itemSelectionBusy || playingMedia || busy}
-                    audioBusy={isPrepActive || preparation > 0 || recording || transcribing || generatingFollowUp || busy}
+                    audioBusy={recording || transcribing || generatingFollowUp || busy}
                     isAudioPromptOral={isAudioPromptOral}
                     hideItemPromptByDefault={hideItemPromptByDefault}
                     playingItemAudioId={playingItemAudioId}
                     itemAudioErrors={itemAudioErrors}
                     revealedFallbackItemIds={revealedFallbackSet}
                     onPlayMedia={onPlayMedia}
+                    onCommitMediaPlay={onCommitMediaPlay}
                     onPlayingChange={setPlayingMedia}
                     onPlayItemAudio={onPlayItemAudio ? handlePlayItemAudio : undefined}
-                    onRevealItemFallback={handleRevealItemFallback}
+                    onRevealItemFallback={audioOnly || isAudioPromptOral ? undefined : handleRevealItemFallback}
                     onSelectItem={onSelectQuestionItem}
                   />
                 ) : null}
@@ -954,10 +916,7 @@ export function ExamScreen({
                     aria-label="Bảng ghi chú nháp (không chấm điểm)"
                     placeholder="Ghi chú ý chính tại đây. Nội dung này chỉ dùng cho bạn và không được chấm điểm…"
                     value={notepadValue}
-                    onChange={(event) => {
-                      const nextText = event.target.value
-                      setNotepadBySlot((current) => ({ ...current, [notepadSlotKey]: nextText }))
-                    }}
+                    onChange={(event) => updateNotepadValue(event.target.value)}
                   />
                 </div>
               </section>
@@ -976,76 +935,35 @@ export function ExamScreen({
             <ItemSelector key={question.questionId} items={question.items ?? []} active={activeSubItem}
               groups={presentation.groups} audioOnly={audioOnly} saved={submittedItemIds}
               disabled={itemSelectionBusy || playingMedia || answerInteractionCompleted} onSelect={onSelectQuestionItem} />}
-          {activeSubItem && !activeFollowUp && !answerInteractionCompleted && audioOnly && onPlayItemAudio ? (
+          {activeSubItem && !activeFollowUp && !answerInteractionCompleted && audioOnly ? (
             <div className="exam-active-prompt">
               <span>Đang trả lời · Câu {activeSubItem.orderIndex}</span>
-              {hideItemPromptByDefault && !revealedFallbackSet.has(activeSubItem.id) ? (
-                <div className="exam-active-audio-prompt">
-                  <p className="exam-active-audio-hint">
-                    Câu hỏi âm thanh — nhấn nghe câu hỏi trước khi ghi âm câu trả lời.
-                  </p>
-                  <button
-                    type="button"
-                    className="btn btn-secondary v41-item-audio-btn"
-                    disabled={itemSelectionBusy || playingMedia || playingItemAudioId !== null}
-                    onClick={() => void handlePlayItemAudio(activeSubItem)}
-                  >
-                    {playingItemAudioId === activeSubItem.id ? 'Đang phát…' : 'Nghe câu hỏi âm thanh'}
-                  </button>
-                  {itemAudioErrors[activeSubItem.id] ? (
-                    <div className="v41-item-audio-error-box" role="alert">
-                      <p className="v41-item-audio-error">{itemAudioErrors[activeSubItem.id]}</p>
-                      <button
-                        type="button"
-                        className="btn btn-ghost v41-item-fallback-btn"
-                        onClick={() => handleRevealItemFallback(activeSubItem.id)}
-                      >
-                        Hiện văn bản dự phòng do lỗi phát âm thanh
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ) : isAudioPromptOral && !revealedFallbackSet.has(activeSubItem.id) ? (
-                <div className="exam-active-audio-prompt">
-                  <p className="exam-active-audio-hint">
-                    Câu hỏi âm thanh — nhấn nghe câu hỏi trước khi ghi âm câu trả lời.
-                  </p>
-                  <button
-                    type="button"
-                    className="btn btn-secondary v41-item-audio-btn"
-                    disabled={itemSelectionBusy || playingMedia || playingItemAudioId !== null}
-                    onClick={() => void handlePlayItemAudio(activeSubItem)}
-                  >
-                    {playingItemAudioId === activeSubItem.id ? 'Đang phát…' : 'Nghe câu hỏi âm thanh'}
-                  </button>
-                  {itemAudioErrors[activeSubItem.id] ? (
-                    <div className="v41-item-audio-error-box" role="alert">
-                      <p className="v41-item-audio-error">{itemAudioErrors[activeSubItem.id]}</p>
-                      <button
-                        type="button"
-                        className="btn btn-ghost v41-item-fallback-btn"
-                        onClick={() => handleRevealItemFallback(activeSubItem.id)}
-                      >
-                        Hiện văn bản dự phòng do lỗi phát âm thanh
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ) : (
-                <p><TtsFormattedText text={activeSubItem.promptText} /></p>
-              )}
+              <p className="exam-active-audio-hint">
+                {audioKey
+                  ? 'Nghe âm thanh câu hỏi ở khung bên trái trước khi ghi âm câu trả lời.'
+                  : 'Thiếu âm thanh cho câu hỏi này. Vui lòng báo Giám thị.'}
+              </p>
             </div>
           ) : null}
           {(reading || listening) && !hasSubItems &&
             <p role="alert" className="missing-items">Đề chưa có câu hỏi con.</p>}
-          {listening && question.allowNotepad && (
-            <details key={noteKey} className="pen-notes">
-              <summary>Ghi chú cá nhân</summary>
-              <textarea aria-label="Ghi chú cá nhân" maxLength={5000} spellCheck={false}
-                value={notes[noteKey] ?? ''} onChange={event => {
-                  const value = event.currentTarget.value
-                  setNotes(previous => ({ ...previous, [noteKey]: value }))
-                }} />
+          {listening && question.allowNotepad === true && (
+            <details
+              key={notepadKey}
+              className="pen-notes"
+              open={notepadOpen}
+              onToggle={(event) => setNotepadOpen(event.currentTarget.open)}
+            >
+              <summary>Ghi chú cá nhân (không chấm điểm)</summary>
+              <textarea
+                aria-label="Ghi chú cá nhân (không chấm điểm)"
+                maxLength={5000}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="Ghi chú ý chính tại đây. Nội dung này chỉ dùng cho bạn và không được chấm điểm…"
+                value={notepadValue}
+                onChange={(event) => updateNotepadValue(event.currentTarget.value)}
+              />
             </details>
           )}
           {isWriting ? (
@@ -1054,7 +972,7 @@ export function ExamScreen({
               authoringConfigJson={question.authoringConfigJson}
               busy={busy}
               finalizing={finalizingWriting}
-              submitted={currentQuestionCompleted}
+              submitted={isCurrentWritingTargetSubmitted}
               syncState={writingStatus === 'synced' && writingText !== lastServerSyncedTextRef.current ? 'local' : writingStatus}
               saveMessage={writingSaveMessage}
               savingLocal={savingWritingLocal}
@@ -1186,13 +1104,17 @@ export function ExamScreen({
             <VoiceAnswerPanel
               recording={recording}
               stream={recordingStream}
-              pausedByTask={playingMedia || isPrepActive || preparation > 0 || ((reading || listening) && !hasSubItems)}
+              pausedByTask={
+                playingMedia ||
+                ((reading || listening) && !hasSubItems) ||
+                Boolean(recording && activeRecordingQuestionId && activeRecordingQuestionId !== question.questionId)
+              }
               busy={busy}
               transcribing={transcribing}
               generatingFollowUp={generatingFollowUp}
               elapsedSeconds={recordingElapsedSeconds}
               allowsTranscriptEdit={allowsTranscriptEdit}
-              onToggleRecording={handleToggleRecordingWithPrep}
+              onToggleRecording={onToggleRecording}
             />
           )}
         </div>
@@ -1215,11 +1137,11 @@ export function ExamScreen({
             aria-labelledby="section-confirm-title"
           >
             <h2 id="section-confirm-title">
-              {ticket.activeSlotId
+              {hasStrictSlotTimers && ticket.activeSlotId
                 ? (isLastSlotInSection ? 'Xác nhận hoàn thành Phần' : 'Xác nhận sang Bài kế tiếp')
                 : `Xác nhận hoàn thành phần ${activeSectionDefinition?.title ?? activeSectionState?.sectionOrderIndex ?? ''}`}
             </h2>
-            {isWriting && ticket.activeSlotId ? (
+            {isWriting && hasStrictSlotTimers && ticket.activeSlotId ? (
               <p>Nội dung bài viết hiện tại sẽ được lưu và nộp trước khi hoàn thành Phần. Nếu chưa lưu được, hệ thống sẽ giữ bạn ở màn hình này.</p>
             ) : null}
             {recording || transcriptReviewPending ? <p>Câu trả lời đang làm sẽ được lưu trước khi chuyển. Các câu chưa trả lời sẽ được bỏ qua.</p> : <p>Các câu chưa trả lời sẽ được bỏ qua khi bạn xác nhận.</p>}
@@ -1238,14 +1160,14 @@ export function ExamScreen({
                 disabled={sectionTransitionBusy}
                 onClick={() => {
                   setShowAdvanceConfirm(false)
-                  if (ticket.activeSlotId && onAdvanceSlot) {
+                  if (hasStrictSlotTimers && ticket.activeSlotId && onAdvanceSlot) {
                     void onAdvanceSlot(true)
                   } else {
                     void onAdvanceSection?.(true)
                   }
                 }}
               >
-                {ticket.activeSlotId
+                {hasStrictSlotTimers && ticket.activeSlotId
                   ? (isLastSlotInSection ? 'Xác nhận hoàn thành Phần' : 'Xác nhận sang Bài kế tiếp')
                   : 'Xác nhận hoàn thành phần'}
               </button>
@@ -1319,7 +1241,7 @@ export function ExamScreen({
                   setSubmitConfirmMode(null)
                   if (mode === 'submit') void onSubmit(false)
                   else if (mode === 'final-section' && finishesExam) {
-                    if (ticket.activeSlotId && onAdvanceSlot) void onAdvanceSlot(needsAdvanceWarning)
+                    if (hasStrictSlotTimers && ticket.activeSlotId && onAdvanceSlot) void onAdvanceSlot(needsAdvanceWarning)
                     else void onAdvanceSection?.(needsAdvanceWarning)
                   }
                 }}

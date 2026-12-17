@@ -24,6 +24,7 @@ interface QuestionStimulusPanelProps {
   itemAudioErrors?: Readonly<Record<string, string>>
   revealedFallbackItemIds?: ReadonlySet<string>
   onPlayMedia?: (objectKey: string) => Promise<string | undefined | void>
+  onCommitMediaPlay?: (objectKey: string) => Promise<void>
   onPlayingChange?: (playing: boolean) => void
   onPlayItemAudio?: (item: KioskQuestionItem) => Promise<void>
   onRevealItemFallback?: (itemId: string) => void
@@ -51,6 +52,7 @@ export function QuestionStimulusPanel({
   itemAudioErrors,
   revealedFallbackItemIds,
   onPlayMedia,
+  onCommitMediaPlay,
   onPlayingChange,
   onPlayItemAudio,
   onRevealItemFallback,
@@ -94,13 +96,38 @@ export function QuestionStimulusPanel({
     if (!audioObjectKey || !onPlayMedia) return
     pendingRef.current = true
     setState('loading'); setAudioError(''); changeRef.current?.(true)
+    const cleanupAudioInstance = (targetAudio: HTMLAudioElement | null, targetUrl: string | null) => {
+      if (targetAudio) {
+        targetAudio.onloadedmetadata = null
+        targetAudio.ontimeupdate = null
+        targetAudio.onended = null
+        targetAudio.onerror = null
+        targetAudio.pause()
+        try {
+          targetAudio.currentTime = 0
+        } catch {
+          // Ignore currentTime reset errors on unseekable streams.
+        }
+        targetAudio.removeAttribute('src')
+        targetAudio.load()
+        if (audioRef.current === targetAudio) audioRef.current = null
+      }
+      if (targetUrl) {
+        URL.revokeObjectURL(targetUrl)
+        if (urlRef.current === targetUrl) urlRef.current = null
+      }
+    }
+    let activeAudio: HTMLAudioElement | null = null
+    let activeUrl: string | null = null
     try {
       const url = await onPlayMedia(audioObjectKey)
       if (typeof url !== 'string' || !url) { if (aliveRef.current) setState('idle'); return }
       if (!aliveRef.current) { URL.revokeObjectURL(url); return }
-      if (urlRef.current) URL.revokeObjectURL(urlRef.current)
+      cleanupAudioInstance(audioRef.current, urlRef.current)
+      activeUrl = url
       urlRef.current = url
       const audio = new Audio(url)
+      activeAudio = audio
       audioRef.current = audio
       audio.onloadedmetadata = () => { if (aliveRef.current) setDuration(Number.isFinite(audio.duration) ? audio.duration : 0) }
       audio.ontimeupdate = () => { if (aliveRef.current) setElapsed(audio.currentTime) }
@@ -108,9 +135,50 @@ export function QuestionStimulusPanel({
       audio.onerror = () => { if (aliveRef.current) { setState('ended'); setAudioError('Không phát được âm thanh. Vui lòng báo Giám thị.'); changeRef.current?.(false) } }
       setElapsed(0); setDuration(0)
       await audio.play()
-      if (aliveRef.current) setState('playing')
-    } catch {
-      if (aliveRef.current) { setState('ended'); setAudioError('Không phát được âm thanh. Vui lòng báo Giám thị.') }
+      if (!aliveRef.current) {
+        cleanupAudioInstance(audio, url)
+        return
+      }
+      if (onCommitMediaPlay) {
+        try {
+          await onCommitMediaPlay(audioObjectKey)
+        } catch (commitError) {
+          cleanupAudioInstance(audio, url)
+          if (aliveRef.current) {
+            setElapsed(0)
+            setDuration(0)
+            setState('idle')
+            if (!(commitError instanceof Error && commitError.name === 'AbortError')) {
+              setAudioError(
+                commitError instanceof Error && commitError.message.trim()
+                  ? commitError.message
+                  : 'Không thể xác nhận lượt nghe với máy chủ. Vui lòng thử lại hoặc báo Giám thị.',
+              )
+            }
+            changeRef.current?.(false)
+          }
+          return
+        }
+      }
+      if (!aliveRef.current) {
+        cleanupAudioInstance(audio, url)
+        return
+      }
+      setState('playing')
+    } catch (playError) {
+      cleanupAudioInstance(activeAudio, activeUrl)
+      if (aliveRef.current) {
+        setElapsed(0)
+        setDuration(0)
+        setState('idle')
+        setAudioError(
+          playError instanceof Error && playError.name === 'NotAllowedError'
+            ? 'Trình duyệt hoặc hệ thống chưa cho phép phát âm thanh. Vui lòng nhấn phát lại (lượt nghe chưa bị trừ).'
+            : playError instanceof Error && playError.message.trim()
+              ? playError.message
+              : 'Không phát được âm thanh. Vui lòng báo Giám thị.',
+        )
+      }
     } finally {
       pendingRef.current = false
       if (aliveRef.current && (!audioRef.current || audioRef.current.paused)) changeRef.current?.(false)
@@ -222,7 +290,7 @@ export function QuestionStimulusPanel({
                     <button
                       type="button"
                       className="btn btn-secondary v41-item-audio-btn"
-                      disabled={interactionBusy || playingMedia || playingItemAudioId !== null}
+                      disabled={audioBusy || interactionBusy || playingMedia || playingItemAudioId !== null}
                       onClick={() => void onPlayItemAudio?.(item)?.catch(() => undefined)}
                     >
                       <ExamIcon name="headphones" size={18} />{' '}
@@ -231,7 +299,7 @@ export function QuestionStimulusPanel({
                     {itemAudioError ? (
                       <div className="v41-item-audio-error-box" role="alert">
                         <p className="v41-item-audio-error">{itemAudioError}</p>
-                        {isPromptHidden && onRevealItemFallback ? (
+                        {isPromptHidden && !audioOnly && !isAudioPromptOral && item.promptText.trim() && onRevealItemFallback ? (
                           <button
                             type="button"
                             className="btn btn-ghost v41-item-fallback-btn"

@@ -108,16 +108,21 @@ test('MF-04 recovery syncs ticket state from server and clears local evidence af
   assert.match(source, /loadTicketTurnDrafts\(loadedTicket\.id\)/)
   assert.match(
     source,
-    /submittedStatuses = new Set\(\['SUBMITTED', 'AI_GRADED', 'AUDITED', 'PUBLISHED', 'LOCKED'\]\)/,
+    /submittedStatuses = new Set\(\['SUBMITTED', 'AI_GRADED', 'PUBLISHED'\]\)/,
+  )
+  assert.match(
+    source,
+    /isDisciplinaryOrAuditedStatus = \(status: string\): boolean => status === 'LOCKED' \|\| status === 'AUDITED'/,
   )
   assert.match(source, /clearTicketDrafts\(ticket\.id\)/)
 })
 
-test('MF-04 anti-cheat shields the first focus loss and locks the session on the second', async () => {
+test('MF-04 anti-cheat shields focus losses below lockThreshold and locks the session on the 4th strike by default', async () => {
   const source = await read('src/App.tsx')
+  assert.match(source, /DEFAULT_WINDOW_BLUR_LOCK_THRESHOLD = 4/)
   assert.match(source, /blurCountRef\.current \+= 1/)
   assert.match(source, /setFocusShieldActive\(true\)/)
-  assert.match(source, /nextCount >= 2/)
+  assert.match(source, /nextCount >= lockThreshold/)
   assert.match(source, /onFocusRestored:[\s\S]*setFocusShieldActive\(false\)/)
   assert.match(source, /onCriticalEnvironmentViolation:[\s\S]*lockWithReason/)
   assert.match(source, /onAgentDisconnect:[\s\S]*lockWithReason/)
