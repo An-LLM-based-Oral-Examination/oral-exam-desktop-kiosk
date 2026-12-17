@@ -564,9 +564,13 @@ function configureApiCorsBridge(): void {
 
   const normalizedApiPrefix = apiBaseUrl.replace(/\/+$/, '')
   const filter = { urls: [`${normalizedApiPrefix}/*`] }
+  const allowedRendererOrigin =
+    !app.isPackaged && !process.argv.includes('--serve-built')
+      ? devOrigin
+      : 'null'
 
   const isMainWindowRequest = (webContentsId: number | undefined): boolean => {
-    if (typeof webContentsId !== 'number' || !mainWindow || mainWindow.isDestroyed()) return true
+    if (typeof webContentsId !== 'number' || !mainWindow || mainWindow.isDestroyed()) return false
     return webContentsId === mainWindow.webContents.id
   }
 
@@ -580,7 +584,7 @@ function configureApiCorsBridge(): void {
       // Preserve Origin on CORS preflight so ASP.NET Core CorsMiddleware handles OPTIONS
       // and returns 204 instead of falling through to routing and returning 405.
       if (!hasHeaderIgnoreCase(requestHeaders, 'origin')) {
-        requestHeaders.Origin = 'null'
+        requestHeaders.Origin = allowedRendererOrigin
       }
     } else {
       deleteHeaderIgnoreCase(requestHeaders, 'origin')
@@ -595,7 +599,7 @@ function configureApiCorsBridge(): void {
     }
     const responseHeaders: Record<string, string | string[]> = { ...(details.responseHeaders ?? {}) }
     deleteHeaderIgnoreCaseArray(responseHeaders, 'access-control-allow-origin')
-    responseHeaders['Access-Control-Allow-Origin'] = ['*']
+    responseHeaders['Access-Control-Allow-Origin'] = [allowedRendererOrigin]
     if (!hasHeaderIgnoreCase(responseHeaders, 'access-control-allow-headers')) {
       responseHeaders['Access-Control-Allow-Headers'] = [
         'Authorization, Content-Type, Accept, X-Device-Id, X-Kiosk-Version, X-Kiosk-Session-Token',

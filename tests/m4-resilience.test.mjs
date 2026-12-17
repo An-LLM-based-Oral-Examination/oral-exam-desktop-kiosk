@@ -4654,7 +4654,7 @@ test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 wit
         })
       }
       if (urlStr.endsWith('/official-exams/tickets/t-audit') || urlStr.endsWith('/official-exams/tickets/t-lobby-lock')) {
-        const lockedByServerBlur = mode === 'offline-blur-lock-no-bypass' && blurApiCount >= 2
+        const lockedByServerBlur = mode === 'offline-blur-lock-no-bypass' && blurApiCount >= threshold
         return jsonResponse({
           ticketId: mode === 'lobby-locked' ? 't-lobby-lock' : 't-audit',
           shiftId: 's1',
@@ -4662,7 +4662,7 @@ test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 wit
           isExamPublished: mode !== 'lobby-locked',
           isKioskLocked: lockedByServerBlur,
           violationCount: blurApiCount,
-          maxViolations: 1,
+          maxViolations: threshold - 1,
           lockThreshold: threshold,
           remainingStrikes: Math.max(0, threshold - blurApiCount),
           serverNowUtc: nowIso,
@@ -4695,7 +4695,7 @@ test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 wit
           const currentBlur = blurApiCount
           if (currentBlur >= threshold) {
             const lockedResponse = jsonResponse({
-              id: 'log-blur-2',
+              id: `log-blur-${threshold}`,
               clientEventId: body.clientEventId,
               ticketId: body.ticketId,
               shiftId: body.shiftId,
@@ -4705,7 +4705,7 @@ test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 wit
               details: body.details,
               violationCount: currentBlur,
               isLocked: true,
-              maxViolations: 1,
+              maxViolations: threshold - 1,
               lockThreshold: threshold,
               remainingStrikes: 0,
               occurredAt: nowIso,
@@ -4728,7 +4728,7 @@ test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 wit
             details: body.details,
             violationCount: currentBlur,
             isLocked: false,
-            maxViolations: 1,
+            maxViolations: threshold - 1,
             lockThreshold: threshold,
             remainingStrikes: Math.max(0, threshold - currentBlur),
             occurredAt: nowIso,
@@ -4746,7 +4746,7 @@ test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 wit
           details: body.details,
           violationCount: 6, // Simulate 6 right-click/copy logs while blurCount is still 0
           isLocked: false,
-          maxViolations: 1,
+          maxViolations: threshold - 1,
           lockThreshold: threshold,
           remainingStrikes: Math.max(0, threshold - blurApiCount),
           occurredAt: nowIso,
@@ -4839,6 +4839,7 @@ test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 wit
         }
         assert.equal(blurApiCount, 0, 'offline blurs must be queued locally rather than reaching server')
         assert.match(container.textContent, /Phiên thi đã bị tạm khóa/)
+        assert.match(container.textContent, new RegExp(`rời cửa sổ làm bài lần thứ ${threshold}`))
 
         // Reconnect and flush every blur before checking the lock.
         antiCheatOffline = false

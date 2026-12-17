@@ -56,7 +56,7 @@ export function useKioskHeartbeat({
         if (cancelled) return
 
         callbacksRef.current.onServerSync(response)
-        if (response.isLocked || response.shouldTerminateExam || response.deviceUnlockRequired) {
+        if (response.isLocked || response.isSuspended || response.shouldTerminateExam || response.deviceUnlockRequired) {
           callbacksRef.current.onTerminate(response)
         }
       } catch (error) {

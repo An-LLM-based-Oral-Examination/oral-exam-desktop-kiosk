@@ -405,14 +405,29 @@ test('MF-04 v3 recovery keeps SECTION_LOCKED local to its draft and honors backe
   assert.match(appSource, /mergeSectionRuntime\(currentTicket, state\)/)
 })
 
-test('PEN cloze overrides editable ticket defaults and follow-ups', () => {
-  const policy = resolveQuestionPolicy({ archetypeCode: 'ORAL_CLOZE_READ_ALOUD' },
-    { examInputMode: 'VoiceWithTranscriptEdit', hasFollowUp: true })
-  assert.equal(policy.inputMode, 'VoiceOnly')
-  assert.equal(policy.hasFollowUp, false)
+test('PEN cloze honors backend inputMode and follow-up policy without hardcoded overrides', () => {
+  const policyFromTicket = resolveQuestionPolicy(
+    { archetypeCode: 'ORAL_CLOZE_READ_ALOUD' },
+    { examInputMode: 'VoiceWithTranscriptEdit', transcriptBufferSeconds: 45, hasFollowUp: true, maxFollowUpQuestions: 3 },
+  )
+  assert.equal(policyFromTicket.inputMode, 'VoiceWithTranscriptEdit')
+  assert.equal(policyFromTicket.allowsTranscriptEdit, true)
+  assert.equal(policyFromTicket.transcriptBufferSeconds, 45)
+  assert.equal(policyFromTicket.hasFollowUp, true)
+  assert.equal(policyFromTicket.maxFollowUpQuestions, 3)
+
+  const policyFromQuestion = resolveQuestionPolicy(
+    { archetypeCode: 'ORAL_CLOZE_READ_ALOUD', inputMode: 'VoiceWithTranscriptEdit', transcriptBufferSeconds: 90, hasFollowUp: true, maxFollowUpQuestions: 2 },
+    { examInputMode: 'VoiceOnly', hasFollowUp: false, maxFollowUpQuestions: 0 },
+  )
+  assert.equal(policyFromQuestion.inputMode, 'VoiceWithTranscriptEdit')
+  assert.equal(policyFromQuestion.allowsTranscriptEdit, true)
+  assert.equal(policyFromQuestion.transcriptBufferSeconds, 90)
+  assert.equal(policyFromQuestion.hasFollowUp, true)
+  assert.equal(policyFromQuestion.maxFollowUpQuestions, 2)
 })
 
-test('PEN presentation isolates notes, hides audio prompts and ignores legacy preparation', () => {
+test('PEN presentation isolates notes, hides audio prompts, and enables mic immediately without prep countdown', () => {
   function render(questionTypeCode, prepSeconds = 0) {
     const question = { questionTypeCode, questionId: 'q', structureSlotId: 'slot', title: 'SECRET',
       content: 'SECRET l____', allowNotepad: true, prepSeconds,
@@ -427,6 +442,9 @@ test('PEN presentation isolates notes, hides audio prompts and ignores legacy pr
   assert.doesNotMatch(render('AUDIO_QA'), /SECRET|Ghi chú cá nhân|Thiếu âm thanh/)
   assert.match(render('LISTENING_SPEAKING'), /Ghi chú cá nhân/)
   assert.doesNotMatch(render('READING_MULTI_ORAL'), /Ghi chú cá nhân/)
-  assert.doesNotMatch(render('READ_ALOUD_CLOZE', 30), /Còn 18 giây/)
-  assert.match(render('READ_ALOUD_CLOZE'), /<mark>/)
+  const clozeWithPrepHtml = render('READ_ALOUD_CLOZE', 30)
+  assert.doesNotMatch(clozeWithPrepHtml, /Còn 18 giây|exam-prep-banner|Thời gian chuẩn bị/)
+  assert.doesNotMatch(clozeWithPrepHtml, /class="practice-mic-orb[^"]*"[^>]*disabled/)
+  assert.match(clozeWithPrepHtml, /class="practice-mic-orb[^"]*"[^>]*aria-label="Bắt đầu ghi âm"/)
+  assert.match(render('READ_ALOUD_CLOZE'), /exam-cloze-chip/)
 })

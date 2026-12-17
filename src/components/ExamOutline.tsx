@@ -71,7 +71,7 @@ export function ExamOutline({ ticket, question, questionIndex, activeQuestionIte
                 questionCount,
                 followUpCount,
                 durationLabel: formatConfiguredDuration(t, slotState?.allocatedSeconds),
-                isCurrent: status === 'IN_PROGRESS' && (ticket.activeSlotId ?? question.structureSlotId) === slotId,
+                isCurrent: status === 'IN_PROGRESS' && (section.hasStrictSlotTimers ? ticket.activeSlotId ?? question.structureSlotId : question.structureSlotId) === slotId,
                 currentQuestionNumber,
               }
             })

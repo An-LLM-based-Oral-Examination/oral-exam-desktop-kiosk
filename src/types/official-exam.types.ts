@@ -142,6 +142,7 @@ export interface KioskQuestionItem {
   promptTtsAudioKey: string | null
   promptTtsPresignedUrl: string | null
   promptTtsPresignedExpiresAt: string | null
+  savedWritingDraft?: KioskWritingDraftState | null
 }
 
 export interface KioskWritingDraftState {
@@ -151,6 +152,8 @@ export interface KioskWritingDraftState {
   writtenAnswerText: string
   draftVersion: number
   savedAt: string
+  isSubmitted?: boolean
+  isFinalized?: boolean
 }
 
 export interface KioskMediaPreCacheItem {
@@ -194,6 +197,7 @@ export interface StudentWorkstationTicket {
   questions: WorkstationExamQuestion[]
   isExamPublished?: boolean
   isKioskLocked?: boolean
+  isSuspended?: boolean
   deviceId?: string | null
   deviceLockedAt?: string | null
   deviceUnlockCount?: number
@@ -313,6 +317,7 @@ export interface OfficialExamTicketStateResponse {
   examCode?: string | null
   isExamPublished: boolean
   isKioskLocked: boolean
+  isSuspended?: boolean
   hasCheckInPhoto: boolean
   checkInPhotoCapturedAtUtc: string | null
   requireCheckInPhoto: boolean
@@ -359,6 +364,7 @@ export interface KioskHeartbeatResponse {
   serverUtcNow: string
   remainingShiftSeconds: number
   isLocked: boolean
+  isSuspended?: boolean
   deviceUnlockRequired: boolean
   shouldTerminateExam: boolean
   notice: string | null

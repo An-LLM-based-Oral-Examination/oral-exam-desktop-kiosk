@@ -17,6 +17,8 @@ export function releaseAudio(audio: HTMLAudioElement) {
 interface QuestionStimulusPanelProps {
   playbackId?: string
   audioOnly?: boolean
+  maxAudioPlays?: number | null
+  remainingAudioPlays?: number | null
   remainingPlays?: number | null
   maxPlays?: number | null
   audioObjectKey?: string | null
@@ -27,12 +29,13 @@ interface QuestionStimulusPanelProps {
   playingMedia: boolean
   interactionBusy: boolean
   audioBusy?: boolean
-  onPlayMedia?: (objectKey: string) => Promise<string | undefined>
+  onCommitMediaPlay?: (objectKey: string) => Promise<void>
+  onPlayMedia?: (objectKey: string) => Promise<string | undefined | void>
   onPlayingChange?: (playing: boolean) => void
   onSelectItem?: (itemId: string) => void
 }
 
-export function QuestionStimulusPanel({ playbackId, remainingPlays, maxPlays, audioOnly, audioObjectKey, items = [], activeItemId, submittedItemIds,
+export function QuestionStimulusPanel({ playbackId, onCommitMediaPlay, remainingAudioPlays, maxAudioPlays, remainingPlays = remainingAudioPlays, maxPlays = maxAudioPlays, audioOnly, audioObjectKey, items = [], activeItemId, submittedItemIds,
   submittedItemAnswers, interactionBusy, audioBusy = interactionBusy, onPlayMedia, onPlayingChange, onSelectItem }: QuestionStimulusPanelProps) {
   const t = useExamText()
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -103,11 +106,37 @@ export function QuestionStimulusPanel({ playbackId, remainingPlays, maxPlays, au
       if (!url) { if (aliveRef.current) setState('idle'); return }
       if (!aliveRef.current) { URL.revokeObjectURL(url); return }
       if (existing) releaseAudio(existing)
+      canResume.current = false
       const audio = new Audio(url)
       bindAudio(audio)
       setElapsed(0); setDuration(0)
-      await audio.play()
-      if (aliveRef.current) setState('playing')
+      try {
+        await audio.play()
+      } catch {
+        if (aliveRef.current) {
+          audio.currentTime = 0
+          releaseAudio(audio)
+          audioRef.current = null
+          setState('idle')
+          setAudioError(t('Không thể phát âm thanh, lượt nghe chưa bị trừ.', 'Playback failed. No play was used.'))
+        }
+        return
+      }
+      if (!aliveRef.current || audioRef.current !== audio) return
+      try {
+        await onCommitMediaPlay?.(audioObjectKey)
+      } catch (error) {
+        if (!aliveRef.current || audioRef.current !== audio) return
+        audio.pause()
+        audio.currentTime = 0
+        releaseAudio(audio)
+        audioRef.current = null
+        setElapsed(0)
+        setState('idle')
+        setAudioError(t(error instanceof Error ? error.message : 'Không thể xác nhận lượt nghe.', 'Could not confirm playback. Check your connection or contact the proctor.'))
+        return
+      }
+      if (aliveRef.current && !audio.ended && !audio.error) setState('playing')
     } catch {
       if (aliveRef.current) { setState('ended'); setAudioError(t('Không phát được âm thanh. Vui lòng báo Giám thị.', 'Audio playback failed. Please notify the proctor.')) }
     } finally {
@@ -124,7 +153,7 @@ export function QuestionStimulusPanel({ playbackId, remainingPlays, maxPlays, au
       {hasAudio ? (
         <div className="exam-audio-player" aria-label={t('Âm thanh câu hỏi', 'Question audio')}>
           <button className="exam-audio-toggle" type="button" disabled={state === 'loading' || (remainingPlays === 0 && state !== 'playing' && state !== 'paused') || (audioBusy && state !== 'playing')}
-            onClick={() => void toggleAudio()} aria-label={state === 'playing' ? t('Tạm dừng âm thanh', 'Pause audio') : state === 'paused' ? t('Tiếp tục âm thanh', 'Resume audio') : t('Nghe âm thanh', 'Play audio')}>
+            onClick={() => void toggleAudio()} aria-label={state === 'playing' ? t('Tạm dừng âm thanh', 'Pause audio') : state === 'paused' ? t('Tiếp tục âm thanh', 'Resume audio') : remainingPlays != null ? t(`Phát âm thanh (còn ${remainingPlays} lượt)`, `Play audio (${remainingPlays} left)`) : t('Nghe âm thanh', 'Play audio')}>
             {state === 'playing' ? <span aria-hidden="true">Ⅱ</span> : <span aria-hidden="true">▶</span>}
           </button>
           <div className="exam-audio-details">

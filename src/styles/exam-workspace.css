@@ -565,3 +565,13 @@
   font-weight: 600;
   box-shadow: 0 4px 16px #102d5026;
 }
+
+.exam-word-metrics { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.exam-word-status { border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; }
+.exam-word-status.is-under { background: #fff5df; color: #855a13; border: 1px solid #eedfb8; }
+.exam-word-status.is-met { background: #e7f6ef; color: #23705e; border: 1px solid #b8e3cf; }
+.exam-word-status.is-over { background: #fff2f1; color: #a13c3c; border: 1px solid #f0c2bf; }
+.exam-cloze-passage { line-height: 2.1; }
+.exam-cloze-chip { display: inline-block; margin: 0 3px; padding: 2px 8px; border: 1px solid #9abce0; border-radius: 6px; background: #eaf4fc; color: #0f2854; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 0.92em; font-weight: 650; letter-spacing: 0.04em; white-space: nowrap; }
+.exam-roleplay-stage { display: grid; gap: 16px; }
+.exam-roleplay-cue-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }

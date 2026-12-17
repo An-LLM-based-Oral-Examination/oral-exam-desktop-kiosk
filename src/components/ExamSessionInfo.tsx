@@ -106,11 +106,9 @@ export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainin
             <span>{t('Toàn bài', 'Exam')}</span>
             <strong role="timer" aria-label={t('Tổng thời gian còn lại của bài thi', 'Total time remaining')}>{formatDuration(examRemainingSeconds)}</strong>
           </section>
-          {!sharedSectionClock && <section className="exam-header-clock" aria-label={t('Thời gian Bài', 'Task timer')}>
+          {!sharedSectionClock && slotRemainingSeconds !== null && <section className="exam-header-clock" aria-label={t('Thời gian Bài', 'Task timer')}>
             <span>{t('Bài', 'Task')}</span>
-            {slotRemainingSeconds === null
-              ? <strong className="exam-shared-time">{hasSections ? t('Theo thời gian Phần', 'Part timer') : t('Theo thời gian toàn bài', 'Exam timer')}</strong>
-              : <strong className={slotRemainingSeconds <= 15 ? 'is-danger' : ''} role="timer">{formatDuration(slotRemainingSeconds)}</strong>}
+            <strong className={slotRemainingSeconds <= 15 ? 'is-danger' : ''} role="timer">{formatDuration(slotRemainingSeconds)}</strong>
           </section>}
         </div>
       </div>

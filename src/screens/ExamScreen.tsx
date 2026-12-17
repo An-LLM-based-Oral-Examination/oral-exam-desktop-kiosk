@@ -13,7 +13,7 @@ import { VoiceAnswerPanel } from '../components/VoiceAnswerPanel'
 import { WritingAnswerPanel } from '../components/WritingAnswerPanel'
 import { loadWritingDraft } from '../services/offline-draft'
 import type { ActiveFollowUpState } from '../types/kiosk.types'
-import type { StudentWorkstationTicket } from '../types/official-exam.types'
+import type { KioskQuestionItem, StudentWorkstationTicket } from '../types/official-exam.types'
 import { ExamOutline } from '../components/ExamOutline'
 import { ExamSessionInfo } from '../components/ExamSessionInfo'
 import { ExamWorkSurfaces } from '../components/ExamWorkSurfaces'
@@ -23,7 +23,10 @@ import { RoleplayCard } from '../components/RoleplayCard'
 import { questionPresentation } from '../utils/question-presentation'
 import { PenPrompt } from '../components/PenPrompt'
 import { presentationKind, resolveQuestionPolicy } from '../utils/question-policy'
-import { requiresSectionAdvanceConfirmation } from '../utils/section-runtime'
+import { resolveEffectiveSlotMaxAudioPlays } from '../utils/audio-playback'
+import { parseClozeSegments } from '../utils/archetype-formatting'
+import { parseRoleplayCueCardConfig } from '../utils/authoring-config'
+import { isStrictSlotTimersSection, isWritingDraftFinalized, requiresSectionAdvanceConfirmation } from '../utils/section-runtime'
 import { evaluateTranscriptEdit } from '../utils/transcript-diff'
 
 export const WRITING_LOCAL_DEBOUNCE_MS = 3_000
@@ -86,7 +89,10 @@ interface ExamScreenProps {
   onSaveWriting?: (text: string, finalize: boolean) => Promise<boolean | void>
   hasWritingDraft?: (questionId: string, itemId: string | null) => boolean
   onWritingTextChange?: (text: string) => void
-  onPlayMedia?: (objectKey: string) => Promise<string | undefined>
+  activeRecordingQuestionId?: string | null
+  onCommitMediaPlay?: (objectKey: string) => Promise<void>
+  onPlayItemAudio?: (item: KioskQuestionItem) => Promise<void>
+  onPlayMedia?: (objectKey: string) => Promise<string | undefined | void>
   onAdvanceSlot?: (confirmUnanswered: boolean) => Promise<void>
   onEmergencyExit: () => void
 }
@@ -142,7 +148,7 @@ export function ExamScreen({
   onSaveWriting,
   hasWritingDraft,
   onWritingTextChange,
-  onPlayMedia,
+  activeRecordingQuestionId, onPlayItemAudio, onCommitMediaPlay, onPlayMedia,
   onAdvanceSlot,
   onEmergencyExit,
 }: ExamScreenProps) {
@@ -155,6 +161,7 @@ export function ExamScreen({
   const allMainCompleted = completedMainCount >= totalQuestions && !activeFollowUp && !generatingFollowUp
   const questionPolicy = resolveQuestionPolicy(question, ticket)
   const isWriting = question.gradingMode === 'TEXT_RUBRIC' || question.archetypeCode === 'TEXT_WRITING'
+  const strictSlotId = isStrictSlotTimersSection(ticket) ? ticket.activeSlotId : null
   const kind = presentationKind(question)
   const [scale, setScale] = useState(100)
   const [collapsed, setCollapsed] = useState(false)
@@ -162,6 +169,11 @@ export function ExamScreen({
   const reading = kind === 'READING_MULTI_ORAL'
   const listening = kind === 'LISTENING_SPEAKING'
   const roleplay = kind === 'AI_ROLEPLAY' || question.archetypeCode === 'AI_ROLEPLAY'
+  const roleCard = useMemo(() => parseRoleplayCueCardConfig(question.authoringConfigJson), [question.authoringConfigJson])
+  const turn = (activeFollowUp?.followUpIndex ?? 0) + 1
+  const turns = 1 + (activeFollowUp?.maxFollowUpQuestions ?? questionPolicy.maxFollowUpQuestions)
+  const history = roleplay ? (ticket.followUps ?? []).filter(f => f.questionId === question.questionId)
+    .sort((a,b) => a.followUpIndex - b.followUpIndex) : []
   const presentation = useMemo(
     () => questionPresentation(question.authoringConfigJson, question.items?.length ?? 0),
     [question.authoringConfigJson, question.items?.length],
@@ -173,7 +185,7 @@ export function ExamScreen({
   const hasAudioPrompt = Boolean((question.audioObjectKey || audioOnly) && onPlayMedia)
   const [notes, setNotes] = useState<Record<string, string>>({})
   useEffect(() => setNotes({}), [ticket.id, ticket.activeSectionId])
-  const noteKey = [ticket.id, question.structureSlotId, question.questionId].join(':')
+  const noteKey = [ticket.id, question.structureSlotId ?? question.questionId].join(':')
   const hasSubItems = Boolean(question.items?.length)
   const hasStimulusPanel =
     question.archetypeCode === 'STIMULUS_MULTI_ORAL' ||
@@ -190,13 +202,15 @@ export function ExamScreen({
   const allQuestionItemsCompleted = Boolean(
     hasSubItems && question.items?.every((item) => submittedItemIds.has(item.id)),
   )
-  const reviewingItem = Boolean(onSelectQuestion && !ticket.activeSlotId && activeSubItem && submittedItemIds.has(activeSubItem.id))
-  const currentQuestionCompleted = !activeFollowUp && (completedMainIds.includes(question.questionId) || (isWriting && reviewingItem))
+  const reviewingItem = Boolean(onSelectQuestion && !strictSlotId && activeSubItem && submittedItemIds.has(activeSubItem.id))
+  const itemDraft = activeSubItem?.savedWritingDraft ??
+    (question.savedWritingDraft?.questionItemId === (activeSubItem?.id ?? null) ? question.savedWritingDraft : null)
+  const currentQuestionCompleted = !activeFollowUp && (completedMainIds.includes(question.questionId) || (isWriting && (reviewingItem || isWritingDraftFinalized(itemDraft))))
   const [submittedWriting, setSubmittedWriting] = useState<Record<string, string>>({})
   const answerInteractionCompleted = !activeFollowUp && !generatingFollowUp &&
     (currentQuestionCompleted || allQuestionItemsCompleted || reviewingItem)
   const itemSelectionBusy = busy || recording || transcribing || generatingFollowUp || transcriptReviewPending
-  const [writingText, setWritingText] = useState(question.savedWritingDraft?.writtenAnswerText ?? '')
+  const [writingText, setWritingText] = useState(itemDraft?.writtenAnswerText ?? '')
   const writingRecoveryKey = JSON.stringify([ticket.id, question.questionId, activeQuestionItemId])
   const [writingRecovery, setWritingRecovery] = useState<{ key: string; status: 'loading' | 'ready' | 'error' } | null>(null)
   const [writingRecoveryAttempt, setWritingRecoveryAttempt] = useState(0)
@@ -206,15 +220,15 @@ export function ExamScreen({
     writingRecovery?.key === writingRecoveryKey && writingRecovery.status === 'error'
   const writingRecoveryBlocked = writingRecoveryPending || writingRecoveryFailed
   const [writingStatus, setWritingStatus] = useState<'local' | 'syncing' | 'synced'>(
-    question.savedWritingDraft ? 'synced' : 'local',
+    itemDraft ? 'synced' : 'local',
   )
   const [writingSaveMessage, setWritingSaveMessage] = useState('')
   const [savingWritingLocal, setSavingWritingLocal] = useState(false)
   const writingSaveScopeRef = useRef('')
   writingSaveScopeRef.current = writingRecoveryKey
   const writingTextRef = useRef(writingText)
-  const lastLocalSavedTextRef = useRef(question.savedWritingDraft?.writtenAnswerText ?? '')
-  const lastServerSyncedTextRef = useRef(question.savedWritingDraft?.writtenAnswerText ?? '')
+  const lastLocalSavedTextRef = useRef(itemDraft?.writtenAnswerText ?? '')
+  const lastServerSyncedTextRef = useRef(itemDraft?.writtenAnswerText ?? '')
   const onSaveWritingLocalRef = useRef(onSaveWritingLocal)
   const onSaveWritingRef = useRef(onSaveWriting)
   const onWritingTextChangeRef = useRef(onWritingTextChange)
@@ -237,8 +251,8 @@ export function ExamScreen({
     ?? ticket.sectionStates?.find((state) => state.status === 'IN_PROGRESS')
   const activeSectionQuestions = ticket.questions
     .filter((candidate) => candidate.sectionId === activeSectionState?.sectionId)
-  const activeSlotQuestions = ticket.activeSlotId
-    ? ticket.questions.filter((candidate) => candidate.structureSlotId === ticket.activeSlotId)
+  const activeSlotQuestions = strictSlotId
+    ? ticket.questions.filter((candidate) => candidate.structureSlotId === strictSlotId)
     : []
   const countUnansweredQuestions = (questions: typeof ticket.questions) => questions.reduce((count, candidate) => {
     if (candidate.items?.length) {
@@ -247,7 +261,7 @@ export function ExamScreen({
     return count + (completedMainIds.includes(candidate.questionId) ? 0 : 1)
   }, 0)
   const unansweredInSection = countUnansweredQuestions(activeSectionQuestions)
-  const unansweredInCurrentScope = ticket.activeSlotId
+  const unansweredInCurrentScope = strictSlotId
     ? countUnansweredQuestions(activeSlotQuestions)
     : unansweredInSection
   const [showAdvanceConfirm, setShowAdvanceConfirm] = useState(false)
@@ -269,7 +283,7 @@ export function ExamScreen({
       activeSectionState.sectionOrderIndex ===
         Math.max(...(ticket.sections?.map((section) => section.orderIndex) ?? [activeSectionState.sectionOrderIndex])),
   )
-  const freeNavigation = Boolean(onSelectQuestion && !ticket.activeSlotId && activeSectionState?.status === 'IN_PROGRESS')
+  const freeNavigation = Boolean(onSelectQuestion && !strictSlotId && activeSectionState?.status === 'IN_PROGRESS')
   const entries = freeNavigation
     ? sectionEntries(activeSectionQuestions, completedMainIds, submittedItemIds, activeSectionDefinition?.slotIds)
     : []
@@ -315,8 +329,13 @@ export function ExamScreen({
     (busy && !answerInteractionCompleted)
   const configuredSlotIndex = activeSectionDefinition?.slotIds?.indexOf(question.structureSlotId ?? '') ?? -1
   const currentSlot = ticket.slotStates?.find(
-    (slot) => slot.slotId === (ticket.activeSlotId ?? question.structureSlotId),
+    (slot) => slot.slotId === (strictSlotId ?? question.structureSlotId),
   )
+  const maxAudioPlays = resolveEffectiveSlotMaxAudioPlays(currentSlot, question)
+  const remainingAudioPlays = maxAudioPlays == null ? null :
+    currentSlot?.remainingAudioPlays ?? Math.max(0, maxAudioPlays - (currentSlot?.audioPlayCount ?? 0))
+  const hideStimulus = question.archetypeCode === 'STIMULUS_MULTI_ORAL' && question.keepStimulusVisible === false &&
+    (recording || answerInteractionCompleted || question.items?.some(item => submittedItemIds.has(item.id)))
   const audioKey = audioOnly && hasSubItems ? activeSubItem?.promptTtsAudioKey : question.audioObjectKey
   const slotOrder = currentSlot?.slotOrderInSection ?? (configuredSlotIndex >= 0 ? configuredSlotIndex + 1 : undefined)
   const activeSectionSlots = ticket.slotStates?.filter(
@@ -325,7 +344,7 @@ export function ExamScreen({
   const isLastSlotInSection = Boolean(
     slotOrder && activeSectionSlots.length > 0 && slotOrder === Math.max(...activeSectionSlots.map((slot) => slot.slotOrderInSection)),
   )
-  const finishesExam = isFinalSection && (!ticket.activeSlotId || isLastSlotInSection)
+  const finishesExam = isFinalSection && (!strictSlotId || isLastSlotInSection)
   const advanceSlotLabel = finishesExam ? t('Nộp bài →', 'Submit exam →') : isLastSlotInSection ? t('Hoàn thành Phần →', 'Finish part →') : t('Sang Bài kế tiếp →', 'Next task →')
   const needsAdvanceWarning = recording || transcriptReviewPending || requiresSectionAdvanceConfirmation(unansweredInCurrentScope)
 
@@ -350,8 +369,6 @@ export function ExamScreen({
     !busy &&
     !transcribing
 
-  const itemDraft = question.savedWritingDraft?.questionItemId === (activeQuestionItemId ?? null)
-    ? question.savedWritingDraft : null
   const savedWritingDraftText = itemDraft?.writtenAnswerText ?? ''
   const savedWritingDraftVersion = itemDraft?.draftVersion ?? 0
   const hasSavedWritingDraft = Boolean(itemDraft)
@@ -495,7 +512,7 @@ export function ExamScreen({
   }, [question, ticket.questions])
   const resolvedImageUrl = resolveQuestionImageUrl(displayedImageQuestion?.imageUrl, apiBaseUrl)
   const keepImageForFollowUp = Boolean(displayedImageQuestion?.keepStimulusVisible)
-  const hasQuestionImage = Boolean(resolvedImageUrl) && (!activeFollowUp || keepImageForFollowUp)
+  const hasQuestionImage = !hideStimulus && Boolean(resolvedImageUrl) && (!activeFollowUp || keepImageForFollowUp)
   const [imageLoadFailed, setImageLoadFailed] = useState(false)
 
   useEffect(() => {
@@ -541,7 +558,7 @@ export function ExamScreen({
       setShowAdvanceConfirm(true)
       return
     }
-    if (ticket.activeSlotId && onAdvanceSlot) {
+    if (strictSlotId && onAdvanceSlot) {
       void onAdvanceSlot(false)
       return
     }
@@ -549,27 +566,45 @@ export function ExamScreen({
   }
 
   const showSectionAdvance = hasSections && activeSectionState?.status === 'IN_PROGRESS' && onAdvanceSection
-  const showSlotAdvance = !hasSections && ticket.activeSlotId && onAdvanceSlot
+  const showSlotAdvance = !hasSections && strictSlotId && onAdvanceSlot
   const advanceControls = (showSectionAdvance || showSlotAdvance) && (
     <div className="exam-advance">
       <button className="section-advance-btn" type="button" disabled={sectionTransitionBusy}
         onClick={showSectionAdvance ? requestSectionAdvance : () => void onAdvanceSlot?.(false)}>
-        {ticket.activeSlotId || finishesExam ? advanceSlotLabel : freeNavigation ? t('Hoàn thành phần →', 'Finish part →') : t('Hoàn thành và sang phần tiếp →', 'Finish and continue →')}
+        {strictSlotId || finishesExam ? advanceSlotLabel : freeNavigation ? t('Hoàn thành phần →', 'Finish part →') : t('Hoàn thành và sang phần tiếp →', 'Finish and continue →')}
       </button>
     </div>
   )
 
   const kindLabel = QUESTION_KIND_LABELS[kind ?? ''] ?? QUESTION_KIND_LABELS[question.archetypeCode ?? '']
   const promptLabel = words ? t(`Bài ${slotOrder ?? questionIndex + 1} · ${words.length} từ`, `Task ${slotOrder ?? questionIndex + 1} · ${words.length} words`)
-    : roleplay ? t('Thẻ tình huống', 'Role card')
+    : roleplay ? t('Đóng vai tình huống (Role-Play)', 'Role-play')
     : reading ? t('Bài đọc', 'Reading')
     : listening ? t('Bài nghe', 'Listening')
     : isWriting ? t('Đề bài', 'Writing prompt')
     : activeFollowUp ? t('Câu hỏi phụ', 'Follow-up question')
     : kindLabel ? t(...kindLabel) : t('Trả lời bằng giọng nói', 'Oral response')
-  const annotatable = !words && !audioOnly && kind !== 'ORAL_REPRODUCTION' && (!activeFollowUp || roleplay)
-  const prompt = roleplay
-    ? <RoleplayCard content={question.content} presentation={presentation} />
+  const annotatable = !hideStimulus && !words && !audioOnly && kind !== 'ORAL_REPRODUCTION' && (!activeFollowUp || roleplay)
+  const prompt = hideStimulus
+    ? <p>{t('Ngữ liệu đã được ẩn theo quy chế sau thời gian chuẩn bị.', 'The passage is hidden while you answer.')}</p>
+    : roleplay
+    ? <div className="exam-roleplay-stage">
+        <div className="exam-roleplay-cue-header">
+          <strong>{t('Thẻ tình huống (Cue Card)', 'Role-play cue card')}</strong>
+          <span>{t('Lượt', 'Turn')} {turn} / {turns}</span>
+        </div>
+        <RoleplayCard content={roleCard.scenario ?? question.content} presentation={{
+          ...presentation, studentRole: presentation.studentRole ?? roleCard.studentRole ?? undefined,
+          examinerRole: presentation.examinerRole ?? roleCard.aiRole ?? undefined,
+          cues: presentation.cues ?? roleCard.talkingPoints,
+        }} />
+      </div>
+    : kind === 'READ_ALOUD_CLOZE' && !words
+    ? <div className="exam-cloze-passage">
+        <p>{t('Chỉ cần đọc số thứ tự kèm từ đã điền (ví dụ: one [từ], two [từ]...), không cần đọc lại cả đoạn văn — chú ý phát âm rõ âm cuối số nhiều/thì (-s/-es/-ed)', 'Read each number and its missing word only. Pronounce the endings clearly (-s/-es/-ed).')}</p>
+        <p className="pen-cloze">{parseClozeSegments(question.content).map((segment,index) => segment.kind === 'blank'
+          ? <span key={index} className="exam-cloze-chip">{segment.value}</span> : segment.value)}</p>
+      </div>
     : <PenPrompt kind={kind} content={question.content} dialogue={reading && presentation.textFormat === 'dialogue'} />
 
   return (
@@ -656,13 +691,20 @@ export function ExamScreen({
                   <h2 className="practice-question-heading">{audioOnly ? (activeSubItem ? `${questionLabel} ${currentEntry?.number ?? activeSubItem.orderIndex}` : t('Câu hỏi âm thanh', 'Audio question')) : <TtsFormattedText text={question.title} />}</h2>
                 </div>
 
+                {!audioOnly && activeSubItem?.promptTtsAudioKey && onPlayItemAudio &&
+                  <button type="button" className="btn btn-secondary" disabled={playingMedia || itemSelectionBusy}
+                    onClick={async () => {
+                      setPlayingMedia(true)
+                      try { await onPlayItemAudio(activeSubItem) }
+                      finally { setPlayingMedia(false) }
+                    }}>{t('Nghe câu hỏi', 'Play question')}</button>}
                 {audioOnly && !audioKey && <p role="alert">{t('Thiếu âm thanh câu hỏi.', 'Question audio is missing.')}</p>}
                 {hasStimulusPanel ? (
                   <QuestionStimulusPanel
                     playbackId={question.questionId}
                     key={JSON.stringify([question.questionId, audioKey])}
-                    remainingPlays={currentSlot?.remainingAudioPlays}
-                    maxPlays={currentSlot?.maxAudioPlays}
+                    remainingPlays={remainingAudioPlays}
+                    maxPlays={maxAudioPlays}
                     audioObjectKey={audioKey}
                     audioOnly={audioOnly}
                     items={specializedItems ? [] : question.items}
@@ -672,15 +714,17 @@ export function ExamScreen({
                     playingMedia={playingMedia}
                     interactionBusy={freeNavigation ? navigationBusy : itemSelectionBusy || playingMedia || busy}
                     audioBusy={recording || transcribing || generatingFollowUp || busy}
+                    onCommitMediaPlay={onCommitMediaPlay}
                     onPlayMedia={onPlayMedia}
                     onPlayingChange={setPlayingMedia}
                     onSelectItem={selectItem}
                   />
                 ) : null}
+                {kind === 'ORAL_REPRODUCTION' && <p>{t('Bài viết Phần 3 đã được ẩn theo quy chế — hãy trình bày lại ý chính bằng lời nói.', 'Your essay is hidden. Summarize its main point aloud.')}</p>}
                 {annotatable
                   ? <AnnotatableText documentId={question.questionId}>{prompt}</AnnotatableText>
                   : prompt}
-                {!audioOnly && !question.imageUrl && question.imageDescription ? (
+                {!audioOnly && !hideStimulus && !question.imageUrl && question.imageDescription ? (
                   <p className="field-hint" style={{ marginTop: '0.6rem' }}>
                     {t('Mô tả hình:', 'Image description:')} <TtsFormattedText text={question.imageDescription} />
                   </p>
@@ -703,8 +747,13 @@ export function ExamScreen({
         {/* ─── Answer Interaction Area ─── */}
         <div className="answer-column">
         <div id="exam-answer-pane" className="practice-answer-stage">
+          {history.map(entry => <div key={entry.submissionId} className="role-turn">
+            {entry.followUpPrompt && <p><TtsFormattedText text={entry.followUpPrompt} /></p>}
+            <strong>{t('Lượt', 'Turn')} {entry.followUpIndex + 1}</strong>
+            <p>{entry.transcriptWhisper?.trim() || t('Đã ghi nhận câu trả lời.', 'Answer recorded.')}</p>
+          </div>)}
           {roleplay && activeFollowUp && <div className="role-turn" key={activeFollowUp.followUpIndex}>
-            <strong>{presentation.examinerRole ?? t('Giám khảo AI', 'AI examiner')} · {t('Lượt', 'Turn')} {activeFollowUp.followUpIndex}</strong>
+            <strong>{presentation.examinerRole ?? roleCard.aiRole ?? t('Giám khảo AI', 'AI examiner')} · {t('Lượt', 'Turn')} {turn} / {turns}</strong>
             <p><TtsFormattedText text={activeFollowUp.prompt} /></p>
           </div>}
           {specializedItems && activeSubItem && !activeFollowUp && (freeNavigation || !answerInteractionCompleted || reading || listening) &&
@@ -716,10 +765,11 @@ export function ExamScreen({
             <p role="alert" className="missing-items">{t('Đề chưa có câu hỏi con.', 'No questions are available for this task.')}</p>}
           {isWriting ? (
             <WritingAnswerPanel
+              authoringConfigJson={question.authoringConfigJson}
               transitioning={writingTransition}
               value={currentQuestionCompleted
                 ? submittedWriting[writingRecoveryKey] ?? (activeSubItem && submittedItemAnswers?.[activeSubItem.id]) ?? savedWritingDraftText
-                : writingRecoveryPending ? '' : writingText}
+                : writingRecoveryPending ? savedWritingDraftText : writingText}
               busy={busy}
               finalizing={finalizingWriting}
               submitted={currentQuestionCompleted}
@@ -856,7 +906,7 @@ export function ExamScreen({
               wordCount={words?.length}
               recording={recording}
               stream={recordingStream}
-              pausedByTask={playingMedia || ((reading || listening) && !hasSubItems)}
+              pausedByTask={Boolean(recording && activeRecordingQuestionId && activeRecordingQuestionId !== question.questionId) || playingMedia || ((reading || listening) && !hasSubItems)}
               busy={busy}
               transcribing={transcribing}
               generatingFollowUp={generatingFollowUp}
@@ -909,7 +959,7 @@ export function ExamScreen({
             aria-labelledby="section-confirm-title"
           >
             <h2 id="section-confirm-title">
-              {ticket.activeSlotId && !isLastSlotInSection ? t('Xác nhận sang bài kế tiếp', 'Continue to next task') : t('Xác nhận hoàn thành phần', 'Confirm part completion')}
+              {strictSlotId && !isLastSlotInSection ? t('Xác nhận sang bài kế tiếp', 'Continue to next task') : t('Xác nhận hoàn thành phần', 'Confirm part completion')}
             </h2>
             {freeNavigation && <SectionReview entries={reviewEntries} />}
             <div className="section-modal-actions">
@@ -927,14 +977,14 @@ export function ExamScreen({
                 disabled={sectionTransitionBusy}
                 onClick={() => {
                   setShowAdvanceConfirm(false)
-                  if (ticket.activeSlotId && onAdvanceSlot) {
+                  if (strictSlotId && onAdvanceSlot) {
                     void onAdvanceSlot(true)
                   } else {
                     void onAdvanceSection?.(true)
                   }
                 }}
               >
-                {ticket.activeSlotId && !isLastSlotInSection ? t('Xác nhận sang bài kế tiếp', 'Continue to next task') : t('Xác nhận hoàn thành phần', 'Confirm part completion')}
+                {strictSlotId && !isLastSlotInSection ? t('Xác nhận sang bài kế tiếp', 'Continue to next task') : t('Xác nhận hoàn thành phần', 'Confirm part completion')}
               </button>
             </div>
           </div>
@@ -996,7 +1046,7 @@ export function ExamScreen({
                   setSubmitConfirmMode(null)
                   if (mode === 'submit') void onSubmit(false)
                   else if (mode === 'final-section' && finishesExam) {
-                    if (ticket.activeSlotId && onAdvanceSlot) void onAdvanceSlot(needsAdvanceWarning)
+                    if (strictSlotId && onAdvanceSlot) void onAdvanceSlot(needsAdvanceWarning)
                     else void onAdvanceSection?.(needsAdvanceWarning)
                   }
                 }}
