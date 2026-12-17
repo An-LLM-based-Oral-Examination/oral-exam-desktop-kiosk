@@ -1,8 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
+import { useExamText } from '../i18n/exam'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import type { KioskQuestionItem } from '../types/official-exam.types'
 import { TtsFormattedText } from './TtsFormattedText'
 
+/** An already authorized playback may resume only inside its original section. */
+export const PausedPlaybackContext = createContext<Map<string, HTMLAudioElement> | null>(null)
+
+export function releaseAudio(audio: HTMLAudioElement) {
+  audio.onloadedmetadata = audio.ontimeupdate = audio.onerror = audio.onended = null
+  audio.pause()
+  URL.revokeObjectURL(audio.src)
+  audio.removeAttribute('src')
+  audio.load()
+}
+
 interface QuestionStimulusPanelProps {
+  playbackId?: string
   audioOnly?: boolean
   remainingPlays?: number | null
   maxPlays?: number | null
@@ -19,10 +32,13 @@ interface QuestionStimulusPanelProps {
   onSelectItem?: (itemId: string) => void
 }
 
-export function QuestionStimulusPanel({ remainingPlays, maxPlays, audioOnly, audioObjectKey, items = [], activeItemId, submittedItemIds,
+export function QuestionStimulusPanel({ playbackId, remainingPlays, maxPlays, audioOnly, audioObjectKey, items = [], activeItemId, submittedItemIds,
   submittedItemAnswers, interactionBusy, audioBusy = interactionBusy, onPlayMedia, onPlayingChange, onSelectItem }: QuestionStimulusPanelProps) {
+  const t = useExamText()
   const audioRef = useRef<HTMLAudioElement | null>(null)
-  const urlRef = useRef<string | null>(null)
+  const paused = useContext(PausedPlaybackContext)
+  const playbackKey = playbackId && audioObjectKey ? JSON.stringify([playbackId, audioObjectKey]) : null
+  const canResume = useRef(false)
   const aliveRef = useRef(true)
   const pendingRef = useRef(false)
   const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'paused' | 'ended'>('idle')
@@ -33,16 +49,38 @@ export function QuestionStimulusPanel({ remainingPlays, maxPlays, audioOnly, aud
   changeRef.current = onPlayingChange
   useEffect(() => {
     aliveRef.current = true
+    const saved = playbackKey && paused?.get(playbackKey)
+    if (saved && playbackKey) {
+      paused?.delete(playbackKey)
+      canResume.current = true
+      bindAudio(saved)
+      setElapsed(saved.currentTime)
+      setDuration(Number.isFinite(saved.duration) ? saved.duration : 0)
+      setState('paused')
+    }
     return () => {
       aliveRef.current = false
       const audio = audioRef.current
-      if (audio) { audio.pause(); audio.removeAttribute('src'); audio.load() }
+      if (audio && canResume.current && playbackKey && paused && !audio.ended && !audio.error) {
+        audio.pause()
+        audio.onloadedmetadata = audio.ontimeupdate = audio.onerror = audio.onended = null
+        paused.set(playbackKey, audio)
+      } else if (audio) releaseAudio(audio)
       audioRef.current = null
-      if (urlRef.current) URL.revokeObjectURL(urlRef.current)
-      urlRef.current = null
       changeRef.current?.(false)
     }
-  }, [])
+  }, [paused, playbackKey])
+  function bindAudio(audio: HTMLAudioElement) {
+    audioRef.current = audio
+    audio.onloadedmetadata = () => setDuration(Number.isFinite(audio.duration) ? audio.duration : 0)
+    audio.ontimeupdate = () => setElapsed(audio.currentTime)
+    audio.onended = () => { setState('ended'); changeRef.current?.(false) }
+    audio.onerror = () => {
+      setState('ended')
+      setAudioError(t('Không phát được âm thanh. Vui lòng báo Giám thị.', 'Audio playback failed. Please notify the proctor.'))
+      changeRef.current?.(false)
+    }
+  }
   const formatTime = (value: number) => {
     const seconds = Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
     return `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`
@@ -50,10 +88,11 @@ export function QuestionStimulusPanel({ remainingPlays, maxPlays, audioOnly, aud
   const toggleAudio = async () => {
     if (pendingRef.current) return
     const existing = audioRef.current
-    if (state === 'playing' && existing) { existing.pause(); setState('paused'); changeRef.current?.(false); return }
+    if (state === 'playing' && existing) { canResume.current = true; existing.pause(); setState('paused'); changeRef.current?.(false); return }
     if (state === 'paused' && existing) {
+      changeRef.current?.(true)
       try { await existing.play(); if (aliveRef.current) { setState('playing'); changeRef.current?.(true) } }
-      catch { if (aliveRef.current) setAudioError('Không thể tiếp tục phát âm thanh. Vui lòng báo Giám thị.') }
+      catch { if (aliveRef.current) changeRef.current?.(false); if (aliveRef.current) setAudioError(t('Không thể tiếp tục phát âm thanh. Vui lòng báo Giám thị.', 'Unable to resume playback. Please notify the proctor.')) }
       return
     }
     if (!audioObjectKey || !onPlayMedia) return
@@ -63,19 +102,14 @@ export function QuestionStimulusPanel({ remainingPlays, maxPlays, audioOnly, aud
       const url = await onPlayMedia(audioObjectKey)
       if (!url) { if (aliveRef.current) setState('idle'); return }
       if (!aliveRef.current) { URL.revokeObjectURL(url); return }
-      if (urlRef.current) URL.revokeObjectURL(urlRef.current)
-      urlRef.current = url
+      if (existing) releaseAudio(existing)
       const audio = new Audio(url)
-      audioRef.current = audio
-      audio.onloadedmetadata = () => { if (aliveRef.current) setDuration(Number.isFinite(audio.duration) ? audio.duration : 0) }
-      audio.ontimeupdate = () => { if (aliveRef.current) setElapsed(audio.currentTime) }
-      audio.onended = () => { if (aliveRef.current) { setState('ended'); changeRef.current?.(false) } }
-      audio.onerror = () => { if (aliveRef.current) { setState('ended'); setAudioError('Không phát được âm thanh. Vui lòng báo Giám thị.'); changeRef.current?.(false) } }
+      bindAudio(audio)
       setElapsed(0); setDuration(0)
       await audio.play()
       if (aliveRef.current) setState('playing')
     } catch {
-      if (aliveRef.current) { setState('ended'); setAudioError('Không phát được âm thanh. Vui lòng báo Giám thị.') }
+      if (aliveRef.current) { setState('ended'); setAudioError(t('Không phát được âm thanh. Vui lòng báo Giám thị.', 'Audio playback failed. Please notify the proctor.')) }
     } finally {
       pendingRef.current = false
       if (aliveRef.current && (!audioRef.current || audioRef.current.paused)) changeRef.current?.(false)
@@ -88,21 +122,21 @@ export function QuestionStimulusPanel({ remainingPlays, maxPlays, audioOnly, aud
   return (
     <div className="v41-stimulus-panel">
       {hasAudio ? (
-        <div className="exam-audio-player" aria-label="Âm thanh câu hỏi">
+        <div className="exam-audio-player" aria-label={t('Âm thanh câu hỏi', 'Question audio')}>
           <button className="exam-audio-toggle" type="button" disabled={state === 'loading' || (remainingPlays === 0 && state !== 'playing' && state !== 'paused') || (audioBusy && state !== 'playing')}
-            onClick={() => void toggleAudio()} aria-label={state === 'playing' ? 'Tạm dừng âm thanh' : state === 'paused' ? 'Tiếp tục âm thanh' : 'Nghe âm thanh'}>
+            onClick={() => void toggleAudio()} aria-label={state === 'playing' ? t('Tạm dừng âm thanh', 'Pause audio') : state === 'paused' ? t('Tiếp tục âm thanh', 'Resume audio') : t('Nghe âm thanh', 'Play audio')}>
             {state === 'playing' ? <span aria-hidden="true">Ⅱ</span> : <span aria-hidden="true">▶</span>}
           </button>
           <div className="exam-audio-details">
-            <strong>{state === 'loading' ? 'Đang chuẩn bị âm thanh…' : state === 'playing' ? 'Đang phát âm thanh' : state === 'paused' ? 'Đã tạm dừng' : 'Âm thanh câu hỏi'}</strong>
-            <div className="exam-audio-timeline"><span>{formatTime(elapsed)}</span><div className="exam-audio-track" role="progressbar" aria-label="Tiến độ âm thanh" aria-valuemin={0} aria-valuemax={Math.floor(duration)} aria-valuenow={Math.min(Math.floor(elapsed), Math.floor(duration))}><div style={{ width: `${duration > 0 ? Math.min(100, elapsed / duration * 100) : 0}%` }} /></div><span>{duration > 0 ? formatTime(duration) : '--:--'}</span></div>
-            {remainingPlays != null && maxPlays != null && <small>Còn {remainingPlays}/{maxPlays} lượt nghe</small>}
+            <strong>{state === 'loading' ? t('Đang chuẩn bị âm thanh…', 'Loading audio…') : state === 'playing' ? t('Đang phát âm thanh', 'Playing audio') : state === 'paused' ? t('Đã tạm dừng', 'Paused') : t('Âm thanh câu hỏi', 'Question audio')}</strong>
+            <div className="exam-audio-timeline"><span>{formatTime(elapsed)}</span><div className="exam-audio-track" role="progressbar" aria-label={t('Tiến độ âm thanh', 'Playback progress')} aria-valuemin={0} aria-valuemax={Math.floor(duration)} aria-valuenow={Math.min(Math.floor(elapsed), Math.floor(duration))}><div style={{ width: `${duration > 0 ? Math.min(100, elapsed / duration * 100) : 0}%` }} /></div><span>{duration > 0 ? formatTime(duration) : '--:--'}</span></div>
+            {remainingPlays != null && maxPlays != null && <small>{t(`Còn ${remainingPlays}/${maxPlays} lượt nghe`, `${remainingPlays}/${maxPlays} plays left`)}</small>}
             {audioError ? <p role="alert">{audioError}</p> : null}
           </div>
         </div>
       ) : null}
       {sortedItems.length > 0 ? (
-        <div className="v41-item-list" aria-label="Các câu hỏi con">
+        <div className="v41-item-list" aria-label={t('Các câu hỏi con', 'Questions')}>
           {sortedItems.map((item) => {
             const isSubmitted = submittedItemIds.has(item.id)
             const isActive = item.id === activeItemId && !isSubmitted
@@ -112,20 +146,20 @@ export function QuestionStimulusPanel({ remainingPlays, maxPlays, audioOnly, aud
                 className={`v41-item-card ${isActive ? 'is-active' : ''} ${isSubmitted ? 'is-submitted' : ''}`}
                 aria-current={isActive ? 'step' : undefined}>
                 <div className="v41-item-card-header">
-                  <strong>Câu {item.orderIndex}</strong>
-                  <span>{isSubmitted ? 'Đã lưu' : isActive ? 'Đang làm' : 'Chưa trả lời'}</span>
+                  <strong>{t('Câu', 'Question')} {item.orderIndex}</strong>
+                  <span>{isSubmitted ? t('Đã lưu', 'Saved') : isActive ? t('Đang làm', 'In progress') : t('Chưa trả lời', 'Unanswered')}</span>
                 </div>
                 {!audioOnly && <p><TtsFormattedText text={item.promptText} /></p>}
                 {isSubmitted ? (
                   <details className="v41-item-saved-answer">
-                    <summary>Xem câu trả lời đã lưu</summary>
-                    <p aria-label={`Câu trả lời đã lưu cho câu ${item.orderIndex}`}>
-                      {submittedAnswer || 'Câu trả lời bằng giọng nói đã được lưu.'}
+                    <summary>{t('Xem câu trả lời đã lưu', 'View saved answer')}</summary>
+                    <p aria-label={t(`Câu trả lời đã lưu cho câu ${item.orderIndex}`, `Saved answer for question ${item.orderIndex}`)}>
+                      {submittedAnswer || t('Câu trả lời bằng giọng nói đã được lưu.', 'Your recording has been saved.')}
                     </p>
                   </details>
                 ) : !isActive ? (
                   <button type="button" className="v41-item-select" disabled={interactionBusy}
-                    onClick={() => onSelectItem?.(item.id)}>Trả lời câu này</button>
+                    onClick={() => onSelectItem?.(item.id)}>{t('Trả lời câu này', 'Answer this question')}</button>
                 ) : null}
               </article>
             )
