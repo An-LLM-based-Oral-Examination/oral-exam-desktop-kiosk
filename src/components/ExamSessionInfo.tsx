@@ -73,12 +73,12 @@ export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainin
             <span>Phần</span>
             <strong role="timer" aria-label="Thời gian còn lại của Phần">{formatDuration(sectionRemainingSeconds)}</strong>
           </section> : null}
-          <section className="exam-header-clock" aria-label="Thời gian Bài">
-            <span>Bài</span>
-            {slotRemainingSeconds === null
-              ? <strong className="exam-shared-time">{hasSections ? 'Theo thời gian Phần' : 'Theo thời gian toàn bài'}</strong>
-              : <strong className={slotRemainingSeconds <= 15 ? 'is-danger' : ''} role="timer">{formatDuration(slotRemainingSeconds)}</strong>}
-          </section>
+          {slotRemainingSeconds !== null ? (
+            <section className="exam-header-clock" aria-label="Thời gian Bài">
+              <span>Bài</span>
+              <strong className={slotRemainingSeconds <= 15 ? 'is-danger' : ''} role="timer">{formatDuration(slotRemainingSeconds)}</strong>
+            </section>
+          ) : null}
         </div>
       </div>
       <div className="exam-header-toolbar">

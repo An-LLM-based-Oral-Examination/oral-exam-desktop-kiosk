@@ -1,6 +1,6 @@
 {
   "name": "oral-exam-desktop-kiosk",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Electron Desktop Kiosk & Windows Sidecar Agent for the Oral Exam System (MF-04).",
   "author": "FA26SE166 Oral Examination System",
