@@ -1254,3 +1254,40 @@ test('photo precheck restores only the same bound device after sign-in, without 
   assert.equal(client.getKioskSessionToken(), null)
   assert.deepEqual(calls, [['check-in', undefined], ['check-in', undefined]])
 })
+
+test('redacted lobby questions are allowed only until the server starts the paper', async () => {
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  const now = new Date().toISOString()
+  const ticket = {
+    id: 't', shiftId: 's', shiftName: 'Shift', roomLab: 'Room', startTime: now, endTime: now,
+    shiftStatus: 'in_progress', sessionTitle: 'PEN', studentId: 'u', seatNumber: 1,
+    status: 'IN_PROGRESS', serverNowUtc: now, lockThreshold: 4, examStartedAt: null,
+    questions: ['READ_ALOUD_CLOZE', 'LISTENING_SPEAKING', 'ENGLISH_WRITING', 'AI_ROLEPLAY'].map(
+      (questionTypeCode, orderIndex) => ({
+        questionTypeCode, questionId: String(orderIndex), orderIndex, title: 'Nội dung đang chờ bắt đầu',
+        content: '', items: [], bloomLevel: 'Apply', difficulty: 'easy',
+      }),
+    ),
+  }
+  client.request = async () => ticket
+  const lobby = await client.getCurrentTicket()
+  assert.equal(lobby.questions.length, 4)
+  assert.equal(lobby.lockThreshold, 4)
+  ticket.examStartedAt = now
+  await assert.rejects(() => client.getCurrentTicket(), /Câu hỏi thiếu nội dung/)
+  for (const question of ticket.questions) question.content = 'Prompt'
+  assert.equal((await client.getCurrentTicket()).questions[0].content, 'Prompt')
+  const first = ticket.questions[0]
+  first.readingWords = [' customs ', 'must']
+  first.content = ''
+  const started = await client.getCurrentTicket()
+  assert.deepEqual(started.questions[0].readingWords, ['customs', 'must'])
+  first.readingWords = ['customs', ' ']
+  await assert.rejects(() => client.getCurrentTicket(), /Danh sách từ/)
+  first.readingWords = ['customs']
+  first.items = [{ id: 'unexpected' }]
+  await assert.rejects(() => client.getCurrentTicket(), /Danh sách từ/)
+  ticket.examStartedAt = null
+  first.items = []
+  assert.equal((await client.getCurrentTicket()).questions[0].readingWords, undefined)
+})

@@ -1242,18 +1242,30 @@ function normalizeDirectVerificationStatus(value: unknown): 'NONE' | 'PENDING' |
 
 function normalizeTicket(payload: unknown): StudentWorkstationTicket {
   const record = unwrapRecord(payload, 'Vé thi tại máy trạm không hợp lệ.')
+  const examStartedAt = nullableString(record, 'examStartedAt')
   const questionsValue = record.questions
   const questions = Array.isArray(questionsValue)
     ? questionsValue.map((value) => {
         const question = unwrapRecord(value, 'Câu hỏi thi thật không hợp lệ.')
         const questionTypeCode = nullableString(question, 'questionTypeCode')
         const audioOnly = questionTypeCode === 'AUDIO_QA'
+        const wordReading = questionTypeCode === 'READ_ALOUD_CLOZE' || question.archetypeCode === 'ORAL_CLOZE_READ_ALOUD'
+        const words = examStartedAt && wordReading ? question.readingWords : null
+        if (words != null && (!Array.isArray(words) || !words.length ||
+            !words.every(word => typeof word === 'string' && word.trim()) ||
+            (Array.isArray(question.items) && question.items.length > 0))) {
+          throw new Error('Danh sách từ cần đọc không hợp lệ. Vui lòng báo Giám thị.')
+        }
+        const readingWords = Array.isArray(words) ? words.map((word: string) => word.trim()) : undefined
         return {
           questionTypeCode,
           questionId: requiredString(question, 'questionId', 'Câu hỏi thiếu mã.'),
           orderIndex: requiredNumber(question, 'orderIndex', 'Câu hỏi thiếu thứ tự.'),
           title: audioOnly ? 'Nghe và trả lời' : requiredString(question, 'title', 'Câu hỏi thiếu tiêu đề.'),
-          content: audioOnly ? '' : requiredString(question, 'content', 'Câu hỏi thiếu nội dung.'),
+          readingWords,
+          content: audioOnly || readingWords || (!examStartedAt && question.content === '')
+            ? ''
+            : requiredString(question, 'content', 'Câu hỏi thiếu nội dung.'),
           bloomLevel: requiredString(question, 'bloomLevel', 'Câu hỏi thiếu Bloom.'),
           difficulty: requiredString(question, 'difficulty', 'Câu hỏi thiếu độ khó.'),
           imageUrl: nullableString(question, 'imageUrl'),
@@ -1331,7 +1343,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     examAttemptType: nullableString(record, 'examAttemptType'),
     followUps: normalizeFollowUps(record.followUps),
     sessionSetId: nullableString(record, 'sessionSetId'),
-    examStartedAt: nullableString(record, 'examStartedAt'),
+    examStartedAt,
     examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
     remainingExamSeconds: optionalNumber(record, 'remainingExamSeconds') ?? null,
     activeSectionId: nullableString(record, 'activeSectionId'),
