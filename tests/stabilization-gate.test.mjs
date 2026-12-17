@@ -132,8 +132,8 @@ test('DK-12: check-in photo failures surface the real machine code and HTTP stat
   const preCheckSource = read('src/screens/PreCheckScreen.tsx')
 
   // Regression: the JSX used to hardcode a single sentence and silently drop photoUploadError.
-  assert.match(preCheckSource, /<span className="camera-error-detail">\{photoUploadError\}<\/span>/)
-  assert.match(preCheckSource, /<span className="camera-error-detail">\{cameraError\}<\/span>/)
+  assert.match(preCheckSource, /<span className="camera-error-detail">\{localize\(photoUploadError\)\}<\/span>/)
+  assert.match(preCheckSource, /<span className="camera-error-detail">\{localize\(cameraError\)\}<\/span>/)
 
   assert.equal(
     describeCheckInPhotoFailure(
