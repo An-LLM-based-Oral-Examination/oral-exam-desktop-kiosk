@@ -156,6 +156,14 @@ export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainin
             <div><dt>{t('Môn thi', 'Course')}</dt><dd>{ticket.courseName || ticket.sessionTitle}</dd></div>
             <div><dt>{t('Mã môn', 'Course code')}</dt><dd>{ticket.courseCode || '—'}</dd></div>
             <div><dt>{t('Ca thi', 'Session')}</dt><dd>{ticket.shiftName}</dd></div>
+            {(ticket.examDistributionMode === 'SHARED_PER_SHIFT' || ticket.examDistributionMode === 'UNIQUE_PER_STUDENT') && (
+              <div>
+                <dt>{t('Phân phối đề', 'Paper assignment')}</dt>
+                <dd>{ticket.examDistributionMode === 'SHARED_PER_SHIFT'
+                  ? t('Chung đề trong ca', 'Same paper across all rooms in this time slot')
+                  : t('Khác đề trong phòng', 'Different papers within this room')}</dd>
+              </div>
+            )}
             <div><dt>{t('Phòng', 'Room')}</dt><dd>{t(formatRoomLab(ticket.roomLab), ticket.roomLab?.trim() || '—')}</dd></div>
             <div><dt>{t('Thông tin sinh viên', 'Student')}</dt><dd>{studentName || t('Sinh viên', 'Student')}</dd></div>
             <div><dt>{t('MSSV', 'Student ID')}</dt><dd>{studentCode || '—'}</dd></div>

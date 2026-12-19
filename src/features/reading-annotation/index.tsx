@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useExamText } from '../../i18n/exam'
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { AnnotationMenu } from './AnnotationMenu'
@@ -77,6 +78,60 @@ export function AnnotatableText({ documentId, children }: { documentId: string; 
     }
   }, [documentId, records, record, update])
 
+  const bubble = useRef<HTMLDivElement>(null)
+  const hoverTimer = useRef<number | undefined>(undefined)
+  const hovered = useRef<Annotation | null>(null)
+  const hide = useCallback(() => {
+    window.clearTimeout(hoverTimer.current)
+    hovered.current = null
+    if (bubble.current) bubble.current.hidden = true
+  }, [])
+  useLayoutEffect(() => {
+    function wheel(event: WheelEvent) {
+      const el = bubble.current
+      if (!el || el.hidden || el.firstElementChild!.scrollHeight <= el.firstElementChild!.clientHeight) return
+      event.preventDefault()
+      el.firstElementChild!.scrollTop += event.deltaY
+    }
+    const node = root.current
+    const scroll = (e: Event) => { if (e.target !== bubble.current) hide() }
+    node?.addEventListener('wheel', wheel, { passive: false })
+    window.addEventListener('scroll', scroll, true)
+    window.addEventListener('resize', hide)
+    return () => {
+      hide()
+      node?.removeEventListener('wheel', wheel)
+      window.removeEventListener('scroll', scroll, true)
+      window.removeEventListener('resize', hide)
+    }
+  }, [hide, records, documentId])
+
+  function hover(event: MouseEvent<HTMLDivElement>) {
+    if (menu || event.buttons) return hide()
+    for (const [item, range] of ranges.current) {
+      if (!item.note.trim()) continue
+      const box = Array.from(range.getClientRects()).find(r => event.clientX >= r.left && event.clientX <= r.right &&
+        event.clientY >= r.top && event.clientY <= r.bottom)
+      if (!box) continue
+      if (hovered.current === item) return
+      hide()
+      hovered.current = item
+      hoverTimer.current = window.setTimeout(() => {
+        const el = bubble.current
+        if (!el) return
+        el.firstElementChild!.textContent = item.note
+        el.hidden = false
+        el.firstElementChild!.scrollTop = 0
+        const above = box.top > el.offsetHeight + 20
+        el.dataset.above = String(above)
+        el.style.left = Math.max(10, Math.min(innerWidth - el.offsetWidth - 10, box.left + (box.width - el.offsetWidth) / 2)) + 'px'
+        el.style.top = (above ? box.top - el.offsetHeight - 10 : Math.min(innerHeight - el.offsetHeight - 10, box.bottom + 10)) + 'px'
+      }, 200)
+      return
+    }
+    hide()
+  }
+
   function select(event: MouseEvent<HTMLDivElement>) {
     if (!state || event.button !== 0) return
     const { clientX: x, clientY: y } = event
@@ -99,7 +154,9 @@ export function AnnotatableText({ documentId, children }: { documentId: string; 
   }
 
   return <>
-    <div ref={root} className="annotation-text" onMouseUp={select}>{children}</div>
+    <div ref={root} className="annotation-text" onMouseMove={hover} onMouseLeave={hide} onMouseDown={hide} onMouseUp={select}>{children}</div>
+    {typeof document !== 'undefined' && records.some(r => r.note.trim()) &&
+      createPortal(<div ref={bubble} role="tooltip" className="note-bubble" hidden><div /></div>, document.body)}
     {menu && state && <AnnotationMenu key={documentId} {...menu}
       existing={records.some(r => r.start === menu.record.start)}
       close={close} save={save} />}
