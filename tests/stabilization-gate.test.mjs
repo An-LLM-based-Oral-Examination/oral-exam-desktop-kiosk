@@ -125,7 +125,8 @@ test('A02: direct check-in verification is server-authoritative and English STT 
   assert.match(apiSource, /englishStt: question\.englishStt === true/)
   assert.match(appSource, /directCheckInVerificationStatus === 'CONFIRMED'/)
   assert.match(appSource, /window\.setInterval\(\(\) => void refreshVerification\(\), 3_000\)/)
-  assert.match(appSource, /question\.englishStt \? 'lang:en' : ''/)
+  assert.match(appSource, /const effectiveHint = question\.englishStt \? 'lang:en' : hint/)
+  assert.match(appSource, /apiClient\.transcribe\(audio, effectiveHint, ''\)/)
 })
 
 test('DK-12: check-in photo failures surface the real machine code and HTTP status', () => {

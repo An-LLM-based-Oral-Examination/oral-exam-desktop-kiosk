@@ -30,8 +30,6 @@ export interface WorkstationExamQuestion {
   sectionOrderIndex?: number
   slotOrderInSection?: number
   questionTypeCode?: string | null
-  /** Public display words, in reading order. One recording per question. */
-  readingWords?: string[]
   questionTypeName?: string | null
   maxPoints?: number
   inputMode?: ExamInputMode | null

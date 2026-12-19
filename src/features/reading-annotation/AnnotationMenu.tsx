@@ -82,7 +82,7 @@ export function AnnotationMenu({ x, y, record, conflict, existing, save, close }
             <path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 2 1h8q2 0 2-1l1-14M10 10v7M14 10v7" />
           </svg>
         </button>}
-        {editing && <button type="button" onClick={close}>Xong</button>}
+        {editing && <button type="button" onClick={close}>{t('Xong', 'Done')}</button>}
       </div>
       {editing && <textarea ref={input} aria-label={t('Ghi chú cho đoạn đã chọn', 'Note for selected text')} spellCheck={false}
         maxLength={5000} placeholder={t('Ghi chú', 'Note')} defaultValue={record.note}

@@ -10,7 +10,6 @@ import { ItemSelector } from '../components/ItemSelector'
 import { QuestionStimulusPanel } from '../components/QuestionStimulusPanel'
 import { TtsFormattedText } from '../components/TtsFormattedText'
 import { QuestionMediaPanel } from '../components/QuestionMediaPanel'
-import { WordReadingPrompt } from '../components/WordReadingPrompt'
 import { RecordingReview } from '../components/RecordingReview'
 import { recordingPolicy, type RecordedTake } from '../utils/recording-policy'
 import { VoiceAnswerPanel } from '../components/VoiceAnswerPanel'
@@ -189,14 +188,13 @@ export function ExamScreen({
     () => questionPresentation(question.authoringConfigJson, question.items?.length ?? 0),
     [question.authoringConfigJson, question.items?.length],
   )
-  const words = kind === 'READ_ALOUD_CLOZE' && !question.items?.length ? question.readingWords : undefined
   const audioOnly = kind === 'AUDIO_QA'
   const wordItems = kind === 'READ_ALOUD_CLOZE' && Boolean(question.items?.length)
   const passageCloze = wordItems && /\[\d+:[A-Za-z'-]*_+\]/.test(question.content)
   const questionLabel = wordItems ? t('Từ', 'Word') : t('Câu', 'Question')
-  const cardNavigation = (reading || listening) && Boolean(question.items?.length)
-  const specializedItems = wordItems || reading || listening || audioOnly || kind === 'CUE_CARD_MULTI'
-  const centered = !wordItems && !transcriptReviewPending && (audioOnly || kind === 'READ_ALOUD_CLOZE' || kind === 'ORAL_REPRODUCTION')
+  const cardNavigation = Boolean(question.items?.length) && (reading || listening || (question.archetypeCode === 'STIMULUS_MULTI_ORAL' && kind !== 'CUE_CARD_MULTI'))
+  const specializedItems = wordItems || reading || listening || audioOnly || kind === 'CUE_CARD_MULTI' || question.archetypeCode === 'STIMULUS_MULTI_ORAL'
+  const centered = !wordItems && !transcriptReviewPending && (audioOnly || kind === 'READ_ALOUD_CLOZE' || kind === 'ORAL_REPRODUCTION' || question.archetypeCode === 'ORAL_REPRODUCTION')
   const hasAudioPrompt = Boolean((question.audioObjectKey || audioOnly) && onPlayMedia)
   const [notes, setNotes] = useState<Record<string, string>>({})
   useEffect(() => setNotes({}), [ticket.id, ticket.activeSectionId])
@@ -291,7 +289,7 @@ export function ExamScreen({
   const [showWritingSubmitConfirm, setShowWritingSubmitConfirm] = useState(false)
   const screenRef = useRef<HTMLElement>(null)
   useEffect(() => {
-    if (wordItems) screenRef.current?.querySelectorAll('.vocabulary-list [aria-current], .passage-cloze [aria-current]').forEach(el=>el.scrollIntoView?.({ block: 'nearest' }))
+    if (wordItems) screenRef.current?.querySelectorAll?.('.vocabulary-list [aria-current], .passage-cloze [aria-current]').forEach(el=>el.scrollIntoView?.({ block: 'nearest' }))
   }, [wordItems, question.questionId, activeSubItem?.id])
   const [pendingJump, setPendingJump] = useState<SectionTarget | null>(null)
   const confirmingJump = !!pendingJump && transcriptReviewPending
@@ -316,6 +314,7 @@ export function ExamScreen({
     entry.questionId === question.questionId && entry.itemId === activeSubItem?.id)
   // The transition saves pending answers first. Keep navigation tied to confirmed saves.
   const reviewEntries = (showAdvanceConfirm || submitConfirmMode) ? entries.filter(entry => {
+    if (entry.saved) return false
     if (entry === currentEntry && (transcriptReviewPending || recording)) return false
     if (entry === currentEntry && isWriting && !writingRecoveryBlocked) return !writingText.trim()
     return !hasWritingDraft?.(entry.questionId, entry.itemId ?? null)
@@ -371,7 +370,7 @@ export function ExamScreen({
 
   const canUseSpaceShortcut =
     !playingMedia &&
-    !((reading || listening) && !hasSubItems) &&
+    !((reading || listening || question.archetypeCode === 'STIMULUS_MULTI_ORAL') && !hasSubItems) &&
     !confirmationOpen &&
     !isWriting &&
     (!allMainCompleted || recording) &&
@@ -608,14 +607,14 @@ export function ExamScreen({
   )
 
   const kindLabel = QUESTION_KIND_LABELS[kind ?? ''] ?? QUESTION_KIND_LABELS[question.archetypeCode ?? '']
-  const promptLabel = wordItems ? t('Từ cần đọc', 'Words to read') : words ? t(`Bài ${slotOrder ?? questionIndex + 1} · ${words.length} từ`, `Task ${slotOrder ?? questionIndex + 1} · ${words.length} words`)
+  const promptLabel = wordItems ? t('Từ cần đọc', 'Words to read')
     : roleplay ? t('Đóng vai tình huống (Role-Play)', 'Role-play')
     : reading ? t('Bài đọc', 'Reading')
     : listening ? t('Bài nghe', 'Listening')
     : isWriting ? t('Đề bài', 'Writing prompt')
     : activeFollowUp ? t('Câu hỏi phụ', 'Follow-up question')
     : kindLabel ? t(...kindLabel) : t('Trả lời bằng giọng nói', 'Oral response')
-  const annotatable = passageCloze || !hideStimulus && !wordItems && !words && !audioOnly && kind !== 'ORAL_REPRODUCTION' && (!activeFollowUp || roleplay)
+  const annotatable = passageCloze || !hideStimulus && !wordItems && !audioOnly && kind !== 'ORAL_REPRODUCTION' && question.archetypeCode !== 'ORAL_REPRODUCTION' && (!activeFollowUp || roleplay)
   const prompt = hideStimulus
     ? <p>{t('Ngữ liệu đã được ẩn theo quy chế sau thời gian chuẩn bị.', 'The passage is hidden while you answer.')}</p>
     : wordItems
@@ -641,13 +640,13 @@ export function ExamScreen({
           cues: presentation.cues ?? roleCard.talkingPoints,
         }} />
       </div>
-    : kind === 'READ_ALOUD_CLOZE' && !words
+    : kind === 'READ_ALOUD_CLOZE'
     ? <div className="exam-cloze-passage">
         <p>{t('Chỉ cần đọc số thứ tự kèm từ đã điền (ví dụ: one [từ], two [từ]...), không cần đọc lại cả đoạn văn — chú ý phát âm rõ âm cuối số nhiều/thì (-s/-es/-ed)', 'Read each number and its missing word only. Pronounce the endings clearly (-s/-es/-ed).')}</p>
         <p className="pen-cloze">{parseClozeSegments(question.content).map((segment,index) => segment.kind === 'blank'
           ? <span key={index} className="exam-cloze-chip">{segment.value}</span> : segment.value)}</p>
       </div>
-    : <PenPrompt kind={kind} content={question.content} dialogue={reading && presentation.textFormat === 'dialogue'} />
+    : <PenPrompt kind={kind} content={question.content} dialogue={(reading || (question.archetypeCode === 'STIMULUS_MULTI_ORAL' && kind !== 'LISTENING_SPEAKING' && kind !== 'CUE_CARD_MULTI')) && presentation.textFormat === 'dialogue'} />
 
   const passage = passageCloze && <div className="passage-cloze" lang="en">
     {question.content.split(/\r?\n[ \t]*\r?\n/).map((text,part)=>
@@ -664,7 +663,7 @@ export function ExamScreen({
   </div>
 
   return (
-    <section data-word-items={wordItems} data-word-reading={Boolean(words)} data-kind={kind} data-centered={centered} data-scale={scale} data-collapsed={isWriting && collapsed} ref={screenRef} className={`practice-exam-shell ${isWriting ? 'is-writing-exam' : 'is-speaking-exam'}`} aria-label={t('Bài thi', 'Exam')}>
+    <section data-word-items={wordItems} data-kind={kind} data-archetype={question.archetypeCode} data-centered={centered} data-scale={scale} data-collapsed={isWriting && collapsed} ref={screenRef} className={`practice-exam-shell ${isWriting ? 'is-writing-exam' : 'is-speaking-exam'}`} aria-label={t('Bài thi', 'Exam')}>
       <div className="exam-workspace">
         <ExamSessionInfo
           ticket={ticket}
@@ -695,8 +694,8 @@ export function ExamScreen({
 
       {/* ─── Clean White Main Stage ─── */}
       <div className="practice-exam-body">
-        <ExamWorkSurfaces collapsed={isWriting && collapsed} resizable={isWriting || reading || listening}
-          initialShare={isWriting ? 31 : reading ? 58 : listening ? 51 : 50}>
+        <ExamWorkSurfaces collapsed={isWriting && collapsed} resizable={isWriting || reading || listening || (question.archetypeCode === 'STIMULUS_MULTI_ORAL' && kind !== 'CUE_CARD_MULTI')}
+          initialShare={isWriting ? 31 : reading ? 58 : listening ? 51 : question.archetypeCode === 'STIMULUS_MULTI_ORAL' && kind !== 'CUE_CARD_MULTI' ? (hasAudioPrompt ? 51 : 58) : 50}>
         {/* Question Block */}
         <article key={question.questionId} id="exam-question-pane" className={`practice-question-section ${hasQuestionImage ? 'has-image' : ''}`}>
           <div className="exam-card-heading">
@@ -708,7 +707,7 @@ export function ExamScreen({
             {annotatable && <HighlightToggle />}
             {isWriting && !collapsed && <button type="button" className="writing-collapse" aria-expanded="true" aria-label={t('Thu gọn đề bài', 'Collapse prompt')} aria-controls="exam-question-pane" onClick={() => setCollapsed(true)}><ExamIcon name="doubleChevron" size={18} style={{ transform: 'rotate(180deg)' }} /></button>}
           </div>
-          {!words && !audioOnly && hasQuestionImage && resolvedImageUrl ? (
+          {!audioOnly && hasQuestionImage && resolvedImageUrl ? (
             <QuestionMediaPanel
               imageKey={`${displayedImageQuestion?.questionId ?? question.questionId}:${resolvedImageUrl}`}
               imageUrl={resolvedImageUrl}
@@ -734,7 +733,7 @@ export function ExamScreen({
               </div>
             ) : null}
 
-            {passageCloze ? <AnnotatableText documentId={question.questionId}>{passage}</AnnotatableText> : wordItems ? prompt : words ? <WordReadingPrompt words={words} /> : activeFollowUp && !audioOnly && !roleplay ? (
+            {passageCloze ? <AnnotatableText documentId={question.questionId}>{passage}</AnnotatableText> : wordItems ? prompt : activeFollowUp && !audioOnly && !roleplay ? (
               <>
                 <div className="practice-question-heading-row">
                   <h2 className="practice-question-heading"><TtsFormattedText text={activeFollowUp.prompt} /></h2>
@@ -775,7 +774,7 @@ export function ExamScreen({
                     onSelectItem={selectItem}
                   />
                 ) : null}
-                {kind === 'ORAL_REPRODUCTION' && <p>{t('Bài viết Phần 3 đã được ẩn theo quy chế — hãy trình bày lại ý chính bằng lời nói.', 'Your essay is hidden. Summarize its main point aloud.')}</p>}
+                {(kind === 'ORAL_REPRODUCTION' || question.archetypeCode === 'ORAL_REPRODUCTION') && <p>{t('Bài viết Phần 3 đã được ẩn theo quy chế — hãy trình bày lại ý chính bằng lời nói.', 'Your essay is hidden. Summarize its main point aloud.')}</p>}
                 {annotatable
                   ? <AnnotatableText documentId={question.questionId}>{prompt}</AnnotatableText>
                   : prompt}
@@ -787,7 +786,7 @@ export function ExamScreen({
               </>
             )}
           </div>
-          {listening && question.allowNotepad && (
+          {((listening && question.allowNotepad) || (question.archetypeCode === 'STIMULUS_MULTI_ORAL' && !reading && kind !== 'CUE_CARD_MULTI' && question.allowNotepad)) && (
             <details key={noteKey} className="pen-notes">
               <summary>{t('Ghi chú cá nhân', 'Personal notes')}</summary>
               <textarea aria-label={t('Ghi chú cá nhân', 'Personal notes')} maxLength={5000} spellCheck={false}
@@ -823,7 +822,7 @@ export function ExamScreen({
               groups={presentation.groups} audioOnly={audioOnly} saved={submittedItemIds}
               sectionOffset={freeNavigation && itemOffset >= 0 ? itemOffset : undefined}
               disabled={freeNavigation ? navigationBusy : itemSelectionBusy || playingMedia || answerInteractionCompleted} onSelect={selectItem} />}
-          {(reading || listening) && !hasSubItems &&
+          {(reading || listening || question.archetypeCode === 'STIMULUS_MULTI_ORAL') && !hasSubItems &&
             <p role="alert" className="missing-items">{t('Đề chưa có câu hỏi con.', 'No questions are available for this task.')}</p>}
           {isWriting ? (
             <WritingAnswerPanel key={writingRecoveryKey}
@@ -978,10 +977,9 @@ export function ExamScreen({
             <VoiceAnswerPanel
               retrying={policy.count > 0}
               remaining={policy.remaining}
-              wordCount={words?.length}
               recording={recording}
               stream={recordingStream}
-              pausedByTask={Boolean(recording && activeRecordingQuestionId && activeRecordingQuestionId !== question.questionId) || playingMedia || ((reading || listening) && !hasSubItems)}
+              pausedByTask={Boolean(recording && activeRecordingQuestionId && activeRecordingQuestionId !== question.questionId) || playingMedia || ((reading || listening || question.archetypeCode === 'STIMULUS_MULTI_ORAL') && !hasSubItems)}
               busy={busy}
               transcribing={transcribing}
               generatingFollowUp={generatingFollowUp}

@@ -7,7 +7,21 @@ const projectRoot = path.dirname(fileURLToPath(import.meta.url))
 
 export default defineConfig(({ command }) => ({
   base: './',
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'tighten-built-csp',
+      transformIndexHtml(html) {
+        if (command !== 'build') return html
+        // Strip Vite HMR dev server origins from built dist/index.html; packaged builds can also strip localhost API origins.
+        let updated = html.replace(/\s+http:\/\/127\.0\.0\.1:5174\s+ws:\/\/127\.0\.0\.1:5174/g, '')
+        if (process.env.KIOSK_PACKAGED_CSP === '1') {
+          updated = updated.replace(/\s+http:\/\/127\.0\.0\.1:5000\s+http:\/\/localhost:5000/g, '')
+        }
+        return updated
+      },
+    },
+  ],
   define: {
     __KIOSK_DEVELOPMENT__: JSON.stringify(command === 'serve'),
     __KIOSK_STT_DELAY_MS__: JSON.stringify(process.env.VITE_KIOSK_STT_DELAY_MS ?? ''),

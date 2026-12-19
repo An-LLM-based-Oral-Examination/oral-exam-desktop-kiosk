@@ -1278,16 +1278,40 @@ test('redacted lobby questions are allowed only until the server starts the pape
   for (const question of ticket.questions) question.content = 'Prompt'
   assert.equal((await client.getCurrentTicket()).questions[0].content, 'Prompt')
   const first = ticket.questions[0]
-  first.readingWords = [' customs ', 'must']
+  first.items = [{ id: 'word-1', orderIndex: 1, promptText: 'customs', internalWeight: 1 }]
   first.content = ''
   const started = await client.getCurrentTicket()
-  assert.deepEqual(started.questions[0].readingWords, ['customs', 'must'])
-  first.readingWords = ['customs', ' ']
-  await assert.rejects(() => client.getCurrentTicket(), /Danh sách từ/)
-  first.readingWords = ['customs']
-  first.items = [{ id: 'unexpected' }]
-  await assert.rejects(() => client.getCurrentTicket(), /Danh sách từ/)
-  ticket.examStartedAt = null
+  assert.equal(started.questions[0].content, '')
+  assert.equal(started.questions[0].items.length, 1)
   first.items = []
-  assert.equal((await client.getCurrentTicket()).questions[0].readingWords, undefined)
+  await assert.rejects(() => client.getCurrentTicket(), /Câu hỏi thiếu nội dung/)
+  ticket.examStartedAt = null
+  assert.equal((await client.getCurrentTicket()).questions[0].content, '')
+})
+
+test('transcribe sends lang:en in vocabularyHint and synthesizeSpeech forwards voiceName', async () => {
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  let capturedFormData = null
+  client.request = async (path, options) => {
+    assert.equal(path, '/speech/stt')
+    capturedFormData = options.body
+    return { text: 'hello world', rawText: 'hello world', provider: 'CloudflareWhisper', confidenceScore: 0.95 }
+  }
+  const blob = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/webm' })
+  const stt = await client.transcribe(blob, 'lang:en', '')
+  assert.equal(stt.text, 'hello world')
+  assert.equal(capturedFormData.get('vocabularyHint'), 'lang:en')
+  assert.equal(capturedFormData.get('clientTranscript'), '')
+
+  let capturedTtsBody = null
+  client.requestBinary = async (path, options) => {
+    assert.equal(path, '/speech/tts')
+    capturedTtsBody = options.body
+    return new Blob([new Uint8Array([4, 5])], { type: 'audio/mpeg' })
+  }
+  await client.synthesizeSpeech('Listen carefully', undefined, 'en-US-JennyNeural')
+  assert.deepEqual(capturedTtsBody, { text: 'Listen carefully', voiceName: 'en-US-JennyNeural' })
+
+  await client.synthesizeSpeech('Nghe ky cau hoi')
+  assert.deepEqual(capturedTtsBody, { text: 'Nghe ky cau hoi' })
 })

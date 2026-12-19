@@ -7,6 +7,9 @@ import type {
 export function presentationKind(q: { questionTypeCode?: string | null; archetypeCode?: string | null }) {
   if (q.archetypeCode === 'ORAL_CLOZE_READ_ALOUD') return 'READ_ALOUD_CLOZE'
   if (q.archetypeCode === 'AUDIO_PROMPT_ORAL') return 'AUDIO_QA'
+  if (q.archetypeCode === 'AI_ROLEPLAY') return 'AI_ROLEPLAY'
+  if (q.archetypeCode === 'ORAL_REPRODUCTION') return 'ORAL_REPRODUCTION'
+  if (q.archetypeCode === 'TEXT_WRITING') return 'ENGLISH_WRITING'
   return q.questionTypeCode ?? q.archetypeCode
 }
 
@@ -22,8 +25,7 @@ export function resolveQuestionPolicy(
   question: WorkstationExamQuestion | null | undefined,
   ticket: StudentWorkstationTicket,
 ): ResolvedQuestionPolicy {
-  const wordReading = question && presentationKind(question) === 'READ_ALOUD_CLOZE' && question.readingWords?.length
-  const inputMode = wordReading ? 'VoiceOnly' : question?.inputMode ?? ticket.examInputMode ?? 'VoiceOnly'
+  const inputMode = question?.inputMode ?? ticket.examInputMode ?? 'VoiceOnly'
   const allowsTranscriptEdit = inputMode === 'VoiceWithTranscriptEdit'
   const rawBuffer = question?.transcriptBufferSeconds ?? ticket.transcriptBufferSeconds ?? 60
   const transcriptBufferSeconds = allowsTranscriptEdit

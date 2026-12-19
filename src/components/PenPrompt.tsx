@@ -2,7 +2,7 @@ import { TtsFormattedText } from './TtsFormattedText'
 
 export function PenPrompt({ kind, content, dialogue }: { kind?: string | null; content: string; dialogue?: boolean }) {
   if (kind === 'AUDIO_QA' || kind === 'AUDIO_PROMPT_ORAL') return null
-  if (dialogue && kind === 'READING_MULTI_ORAL') {
+  if (dialogue) {
     return <div className="reading-dialogue">
       {content.split(/\r?\n/).filter(line => line.trim()).map((line, index) => {
         const turn = /^([^:]{1,60}):\s*(.+)$/.exec(line)

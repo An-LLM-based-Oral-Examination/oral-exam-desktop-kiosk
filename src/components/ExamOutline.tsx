@@ -33,7 +33,7 @@ export function ExamOutline({ ticket, question, questionIndex, activeQuestionIte
   }, [activeSectionState?.sectionId])
 
   return (
-        <nav className="section-stepper" aria-label={t(`Cấu trúc đề thi gồm ${ticket.sections?.length ?? 0} phần`, `Exam Structurer, ${ticket.sections?.length ?? 0} parts`)}>
+        <nav className="section-stepper" aria-label={t(`Cấu trúc đề thi gồm ${ticket.sections?.length ?? 0} phần`, `Exam structure, ${ticket.sections?.length ?? 0} parts`)}>
           {ticket.sections?.map((section) => {
             const state = ticket.sectionStates?.find((candidate) => candidate.sectionId === section.sectionId)
             const status = state?.status ?? 'NOT_STARTED'

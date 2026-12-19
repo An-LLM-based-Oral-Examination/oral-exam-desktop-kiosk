@@ -48,6 +48,9 @@ export function WritingAnswerPanel({ historyManager, historyKey = '', value, aut
     onChange(next.text)
   }
 
+  const applyHistoryRef = useRef<(command: 'undo' | 'redo') => void>(() => undefined)
+  applyHistoryRef.current = applyHistory
+
   useLayoutEffect(() => {
     const next = restore.current
     if (next && next.text === value) {
@@ -63,23 +66,27 @@ export function WritingAnswerPanel({ historyManager, historyKey = '', value, aut
     function capture(event: InputEvent) {
       if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
         event.preventDefault()
-        applyHistory(event.inputType === 'historyUndo' ? 'undo' : 'redo')
+        applyHistoryRef.current(event.inputType === 'historyUndo' ? 'undo' : 'redo')
       } else {
         before.current = snapshot(event.target as HTMLTextAreaElement)
       }
     }
     field.addEventListener('beforeinput', capture)
     return () => field.removeEventListener('beforeinput', capture)
-  })
+  }, [locked])
 
   const wordCount = value.trim() ? value.trim().split(/\s+/).length : 0
   const limits = parseWritingWordLimits(authoringConfigJson)
   const evaluation = evaluateWritingWordCount(wordCount, limits)
   const { minWords, maxWords } = limits
   const goal = minWords && maxWords ? `Target: ${minWords}–${maxWords} words`
-    : minWords ? `Minimum: ${minWords} words` : `Maximum: ${maxWords} words`
+    : minWords ? `Minimum: ${minWords} words`
+    : maxWords ? `Maximum: ${maxWords} words`
+    : ''
   const status = evaluation.status === 'under' ? `Below minimum by ${(minWords ?? 0) - wordCount}`
-    : evaluation.status === 'over' ? `Above target by ${wordCount - (maxWords ?? 0)}` : 'Target met'
+    : evaluation.status === 'over' ? `Above target by ${wordCount - (maxWords ?? 0)}`
+    : evaluation.status === 'met' ? 'Target met'
+    : ''
   return (
     <div className="v41-writing-panel">
       <div className="v41-writing-header"><div><ExamIcon name="write" size={18} /><strong>{t('Bài viết', 'Your essay')}</strong>

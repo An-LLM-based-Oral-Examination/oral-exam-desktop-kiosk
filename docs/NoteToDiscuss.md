@@ -47,9 +47,18 @@ Tiếp tục theo [kế hoạch Desktop](DESKTOP_KIOSK_WORK_STATUS_AND_BUSINESS_
 ## Cấu trúc đề và nội dung cần thống nhất với Quang Thanh
 
 - Trưởng bộ môn và Giảng viên đối chiếu `OfficialBlueprintEditorPanel.tsx`, `SlotRulesEditor.tsx`, màn soạn, duyệt và audio câu con với `OfficialBlueprintsFeature.cs`, `SlotPresentationRules.cs` và `KioskQuestionPresentation.cs`. Web/API nhận diện nhóm và vai theo archetype, kiểm tra loại câu và CLO còn hoạt động, giới hạn lượt nghe nếu đặt từ 1 đến 5, không cấp lượt nghe cho Writing và Oral Reproduction.
-- **Cần chốt** mã câu tùy chỉnh dùng chung archetype. Desktop còn tra mã cụ thể. Khi nào hiển thị hội thoại, ghi chú riêng cho 2.2, audio ẩn chữ 4C? Cần trường phân biệt nếu một archetype có nhiều cách trình bày. Lượt nghe 4C tính theo bài hay từng clip?
+- **Đã chốt (bản 0.3.0) — Mã loại câu tùy chỉnh (`questionTypeCode`) dùng chung `archetypeCode` & phạm vi lượt nghe Part 4C:**
+  - Desktop chuyển toàn bộ quyết định bố cục và chức năng (`cardNavigation`, `specializedItems`, `allowNotepad`, `dialogue`, `ORAL_REPRODUCTION`, `AI_ROLEPLAY`, `recording-policy.ts`) sang kiểm tra theo `archetypeCode` trước, chỉ giữ `questionTypeCode` làm nhãn phụ và tương thích ngược với fixture cũ.
+  - Phạm vi lượt nghe Part 4C (`AUDIO_PROMPT_ORAL`): chốt đếm theo **Slot (`slotId`)** khớp 100% Backend PR #101 (`POST .../slots/{slotId}/consume-audio-play` trên `TicketSlotState`), không tách đếm theo từng clip ở bản `0.3.0`. Nếu giai đoạn sau cần đếm theo từng clip, Backend phải mở rộng schema và endpoint trước khi đổi Desktop.
 - **Đã chốt** Part 4A vẫn mở và giữ nguyên đề khi bỏ Part 3. Chấm độc lập đủ rubric Speaking. `OfficialExamGradingWorker` nay lấy bài nguồn cho CROSS_BLOCK_CHECK. Xác minh không trừ điểm vì thiếu Writing và phân biệt bỏ trống với sự cố đồng bộ. Thử thêm AudioNativeRubric, chấm hai mô hình và giọng thật. Thay đổi cấu hình mặc định không chứng minh có khóa dịch vụ.
-- **Cần chốt** cách xử lý thời gian mất khi máy chủ đã bắt đầu nhưng chưa tải được đề, ai có quyền bù giờ, quy tắc mở khóa sau mất mạng. Trước khi có quyết định phải giữ hạn máy chủ.
+- **Đã chốt (bản 0.3.0) — Xử lý và bù giờ khi `POST /start` thành công nhưng tải đề `503` kéo dài / khởi động lại app:**
+  - Desktop **tuyệt đối không tự bù giờ** vì đồng hồ máy chủ là nguồn duy nhất. Khi gặp `503` kéo dài sau `/start`, thí sinh báo Giám thị lập biên bản để Khảo thí gia hạn ca (`ExtendShift`) trên Backend.
+  - Phần lưu bền `pendingStart` qua khởi động lại ứng dụng thuộc nhóm Anti-Data-Loss được chuyển sang tài liệu bàn giao `docs/DESKTOP_SECURITY_AND_RECOVERY_HANDOFF.md`.
+
+### Ghi chú phát hành phiên bản `0.3.0`
+
+- **Phối hợp Backend khi triển khai:** Cần nâng `KioskSecurity:MinimumSupportedVersion = "0.3.0"` khi phát hành bản này để chặn bản Kiosk cũ hơn qua HTTP `426`.
+- **Cảnh báo SmartScreen khi đóng gói `.exe`:** Bản cài đặt thử nghiệm chưa ký số Authenticode nên Windows sạch sẽ hiển thị cảnh báo SmartScreen khi chạy lần đầu.
 
 ## Trình tự thực hiện
 

@@ -23,13 +23,13 @@ export function ItemSelector({ cardNavigation, items, active, saved, disabled, s
   const list = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const container = list.current
-    const current = container?.querySelector('.current')
+    const current = container?.querySelector?.('.current')
     if (!container || !current || !container.getBoundingClientRect) return
     const reveal = () => {
       const box = container.getBoundingClientRect()
       const item = current.getBoundingClientRect()
       if (item.top < box.top || item.bottom > box.bottom) {
-        const label = current.querySelector('.item-group-name')
+        const label = current.querySelector?.('.item-group-name')
         container.scrollTop += (label ?? current).getBoundingClientRect().top - box.top
       }
     }

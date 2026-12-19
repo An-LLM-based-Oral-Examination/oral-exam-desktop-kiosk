@@ -131,7 +131,7 @@ export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainin
           </button>
           {children ? <button ref={outlineToggleRef} className="exam-panel-toggle" type="button" aria-expanded={showOutline}
             aria-controls="exam-outline-panel" onClick={() => togglePanel('outline')}>
-            {t('Cấu trúc đề', 'Exam Structurer')}
+            {t('Cấu trúc đề', 'Exam structure')}
             <span className={`exam-disclosure-icon ${showOutline ? 'is-expanded' : ''}`}><ExamIcon name="chevronDown" size={16} /></span>
           </button> : null}
         </div>
@@ -169,8 +169,8 @@ export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainin
             <div><dt>{t('MSSV', 'Student ID')}</dt><dd>{studentCode || '—'}</dd></div>
           </dl>
         </section>
-        {children ? <section id="exam-outline-panel" className="exam-outline-section" hidden={renderedPanel !== 'outline'} aria-label={t('Cấu trúc bài thi', 'Exam Structurer')}>
-          <h3>{t('Cấu trúc bài thi', 'Exam Structurer')}</h3>
+        {children ? <section id="exam-outline-panel" className="exam-outline-section" hidden={renderedPanel !== 'outline'} aria-label={t('Cấu trúc bài thi', 'Exam structure')}>
+          <h3>{t('Cấu trúc bài thi', 'Exam structure')}</h3>
           {children}
         </section> : null}
           </div>
