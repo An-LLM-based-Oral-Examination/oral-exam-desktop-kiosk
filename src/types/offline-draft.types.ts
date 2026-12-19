@@ -30,6 +30,7 @@ export interface TurnDraftMetadata {
   uploadAuthorization?: AudioUploadAuthorization | null
   recordingLeaseToken?: string | null
   expectedRecordingCount?: number
+  queued?: boolean
   reviewCount?: number
   selectedTakeNumber?: number
   stage: TurnDraftStage
@@ -50,6 +51,7 @@ export interface TurnDraft {
 }
 
 export interface LocalWritingDraft {
+  sealedAt?: string
   ticketId: string
   questionId: string
   questionItemId: string | null

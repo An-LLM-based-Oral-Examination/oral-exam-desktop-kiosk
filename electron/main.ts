@@ -602,7 +602,7 @@ function configureApiCorsBridge(): void {
     responseHeaders['Access-Control-Allow-Origin'] = [allowedRendererOrigin]
     if (!hasHeaderIgnoreCase(responseHeaders, 'access-control-allow-headers')) {
       responseHeaders['Access-Control-Allow-Headers'] = [
-        'Authorization, Content-Type, Accept, X-Device-Id, X-Kiosk-Version, X-Kiosk-Session-Token',
+        'Authorization, Content-Type, Accept, X-Device-Id, X-Kiosk-Version, X-Kiosk-Session-Token, X-Kiosk-Recovery, X-Kiosk-Sealed',
       ]
     }
     if (!hasHeaderIgnoreCase(responseHeaders, 'access-control-allow-methods')) {

@@ -1,0 +1,138 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createFakeIndexedDb } from './helpers/fake-indexeddb.mjs'
+import { scheduleSnapshots, KeyedQueue, scheduledAdvance, resolveWritingSnapshot } from '../node_modules/.tmp/test-dist/services/loss-prevention.js'
+import { loadWritingDraft, saveWritingDraft, deleteWritingDraft } from '../node_modules/.tmp/test-dist/services/offline-draft.js'
+import { recordAnswerReceipt, reconcileSubmission, pruneSubmissionReceipts } from '../node_modules/.tmp/test-dist/services/submission-receipts.js'
+
+test('LOSS-02 persists continuous typing and cancels timers on scope changes', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let saves = 0
+  const timer = scheduleSnapshots(() => saves++, 500)
+  for (let i=0; i<20; i++) { timer.change(); t.mock.timers.tick(100) }
+  assert.equal(saves, 1)
+  timer.change()
+  t.mock.timers.tick(499)
+  assert.equal(saves, 1)
+  t.mock.timers.tick(1)
+  assert.equal(saves, 2)
+  timer.change()
+  timer.cancel()
+  t.mock.timers.tick(3000)
+  assert.equal(saves, 2)
+})
+
+test('LOSS-20 a delayed request serializes only its own key and releases after failure', async () => {
+  const queue = new KeyedQueue()
+  const { promise, resolve } = Promise.withResolvers()
+  const results = []
+  const a = queue.run('A', async () => { await promise; results.push(1); throw Error('offline') })
+  const b = queue.run('A', async () => results.push(2))
+  await queue.run('B', async () => results.push(3))
+  assert.deepEqual(results, [3])
+  resolve()
+  await assert.rejects(a)
+  await b
+  assert.deepEqual(results, [3,1,2])
+})
+
+test('LOSS-05 only authorized offline section runs in the original window', () => {
+  const start = new Date(10000).toISOString()
+  const ticket = { id:'t', activeSectionId:'a', sections:[{sectionId:'a'},{sectionId:'b'}],
+    questions:[{sectionId:'b'}], sectionStates:[{sectionId:'a',status:'IN_PROGRESS',deadlineUtc:start},
+      {sectionId:'b',status:'NOT_STARTED'}] }
+  const grant = {ticketId:'t', offlineSections:[{sectionId:'b',startsAt:start,deadlineUtc:new Date(20000).toISOString()}]}
+  assert.equal(scheduledAdvance(ticket, undefined, 10000), null)
+  assert.equal(scheduledAdvance(ticket, {...grant,ticketId:'other'}, 10000), null)
+  assert.equal(scheduledAdvance(ticket, grant, 9999), null)
+  assert.equal(scheduledAdvance(ticket, grant, 20000), null)
+  const next = scheduledAdvance(ticket, grant, 13000)
+  assert.equal(next.activeSectionId, 'b')
+  assert.equal(next.sectionStates[0].status, 'TIMED_OUT')
+  assert.equal(next.sectionStates[1].remainingSeconds, 7)
+})
+
+test('LOSS-08/18/19 keep unsent empty revisions and incidents, expire only acknowledged ticket receipts', async () => {
+  globalThis.indexedDB = createFakeIndexedDb()
+  const draft = { ticketId:'t', questionId:'q',questionItemId:null,writtenAnswerText:'first',draftVersion:1 }
+  await saveWritingDraft(draft)
+  await saveWritingDraft({...draft,writtenAnswerText:'',draftVersion:2})
+  assert.equal((await loadWritingDraft('t','q')).writtenAnswerText, '')
+  assert.equal(await loadWritingDraft('t2','q'), null)
+  await recordAnswerReceipt('t','t:x:root','abc','submission')
+  assert.equal(await reconcileSubmission('t',100,false),false)
+  await deleteWritingDraft('t','q')
+  assert.equal(await reconcileSubmission('t',100,true),false)
+  assert.equal(await reconcileSubmission('t',100,false),true)
+  assert.equal(await pruneSubmissionReceipts(100+7*86400000-1),0)
+  assert.equal(await pruneSubmissionReceipts(100+7*86400000),2)
+})
+
+test('LOSS-16 rejects conflicting drafts and retains the latest deletion', () => {
+  const older = { draftVersion: 1, writtenAnswerText: 'old' }
+  const newer = { draftVersion: 2, writtenAnswerText: '' }
+  assert.equal(resolveWritingSnapshot(older, newer), '')
+  assert.equal(resolveWritingSnapshot(newer, older), '')
+  assert.equal(resolveWritingSnapshot(older, older), 'old')
+  assert.throws(() => resolveWritingSnapshot(older, { ...newer, draftVersion: 1 }), /VERSION_CONFLICT/)
+})
+
+test('LOSS-03/15 request success followed by transaction abort must not acknowledge a write', async () => {
+  const db = createFakeIndexedDb()
+  globalThis.indexedDB = {
+    open(...args) {
+      const request = db.open(...args)
+      queueMicrotask(() => {
+        const create = request.result.transaction
+        request.result.transaction = (...params) => {
+          const tx = create(...params)
+          if (params[2]?.durability === 'strict') {
+            const store = tx.objectStore
+            tx.objectStore = name => {
+              const result = store(name)
+              const put = result.put
+              result.put = value => {
+                const op = put(value)
+                op.onsuccess = () => {
+                  tx.error = new DOMException('Disk full', 'QuotaExceededError')
+                  tx.abort()
+                }
+                return op
+              }
+              return result
+            }
+          }
+          return tx
+        }
+      })
+      return request
+    },
+  }
+  await assert.rejects(saveWritingDraft({ticketId:'abort',questionId:'q',draftVersion:1,
+    writtenAnswerText:'unsafe'}), {name:'QuotaExceededError'})
+})
+
+test('Waiting screen describes a blocked submission without showing server error codes', async () => {
+  const {toStudentMessage} = await import('../node_modules/.tmp/test-dist/utils/student-message.js')
+  const {translateExamMessage} = await import('../node_modules/.tmp/test-dist/i18n/messages.js')
+  const notice = toStudentMessage('UNRESOLVED_EXAM_INCIDENT')
+  assert.match(notice,/chờ xử lý/)
+  assert.match(translateExamMessage(notice),/wait for submission confirmation/)
+  assert.match(translateExamMessage(toStudentMessage('Insufficient storage')),/not enough storage/)
+})
+
+test('LOSS-14 replacement consumes the interrupted attempt and exposes only one refundable capture', async () => {
+  const { resolveCaptureRecovery } = await import('../node_modules/.tmp/test-dist/services/recording-recovery.js')
+  const { recordingAnswerScopeKey } = await import('../node_modules/.tmp/test-dist/services/evidence-audio-recorder.js')
+  const metadata = { ticketId: 't', questionId: 'q', questionItemId: 'word1', priorCount: 0, captureId: 'lost' }
+  const scope = recordingAnswerScopeKey(metadata)
+  const entries = [{ state: 'RECORDING', metadata }]
+  assert.equal(resolveCaptureRecovery(entries, scope, 0, 2).remaining, 1)
+  entries.push({ state: 'STOPPED', metadata: { ...metadata, captureId: 'next', replacesCaptureId: 'lost' } })
+  const replaced = resolveCaptureRecovery(entries, scope, 1, 2)
+  assert.equal(replaced.remaining, 0)
+  assert.equal(replaced.refund.metadata.captureId, 'lost')
+  assert.equal(resolveCaptureRecovery(entries, recordingAnswerScopeKey({ ...metadata, questionItemId: 'word2' }), 0, 2).refund, undefined)
+  entries.push({ state: 'STOPPED', metadata: { ...metadata, captureId: 'last', priorCount: 1, grantedByIncidentId: 'lost' } })
+  assert.equal(resolveCaptureRecovery(entries, scope, 2, 2).refund, undefined)
+})

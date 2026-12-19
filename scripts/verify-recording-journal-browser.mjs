@@ -77,10 +77,15 @@ try {
     let audioWriter
     const session = await startEvidenceAudioRecorder({
       stream: destination.stream,
-      metadata: { ...writer.metadata, captureId: 'real-audio', ticketId: 'audio-ticket' },
+      metadata: { ...writer.metadata, captureId: 'real-audio', ticketId: 'audio-ticket', priorCount: 0 },
       repository: { createCapture: async (scope) => { audioWriter = await journal.createRecordingCapture(scope); return audioWriter } },
     })
-    await new Promise((resolve) => setTimeout(resolve, 1_600))
+    const deadline = performance.now() + 25_000
+    while (performance.now() < deadline) {
+      const [summary] = await journal.listRecordingEvidenceSummaries('audio-ticket', 'test-device')
+      if (summary.chunkCount >= 10) break
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
     await audioWriter.flush()
     window.keepRecordingAlive = { session, oscillator, audioContext, audioWriter }
     // Intentionally omit stop(), as happens if the recording process disappears.
@@ -119,6 +124,41 @@ try {
   assert.ok(recoveredAudio.chunks > 0)
   assert.equal(recoveredAudio.state, 'RECORDING')
   check('real MediaRecorder WebM chunks remain decodable after renderer crash and process restart')
+
+  const recovery = await page.evaluate(async () => {
+    const journal = await import('/src/services/recording-journal.ts')
+    const { recordingAnswerScopeKey } = await import('/src/services/evidence-audio-recorder.ts')
+    const { checkRecordingRecovery, decodeRecoveredAudio } = await import('/src/services/recording-recovery.ts')
+    const [audio] = await journal.loadRecordingCaptures('audio-ticket', 'test-device', 'real-audio')
+    const inspect = (metadata, count, max) => checkRecordingRecovery(metadata.ticketId, metadata.deviceId,
+      recordingAnswerScopeKey(metadata), count, max)
+    const single = await inspect(audio.metadata, 0, 1)
+    const recovered = await decodeRecoveredAudio(single.candidate)
+    const source = { ...audio.metadata, ticketId: 'grant-ticket', captureId: 'grant-source' }
+    await journal.createRecordingCapture(source)
+    const replacement = { ...source, captureId: 'grant-use', replacesCaptureId: 'grant-source', grantedByIncidentId: 'grant-source' }
+    await journal.createRecordingCapture(replacement)
+    let duplicateGrantRejected = false
+    try { await journal.createRecordingCapture({ ...replacement, captureId: 'grant-use-twice' }) }
+    catch { duplicateGrantRejected = true }
+    const afterGrant = await inspect(source, 0, 1)
+    const multi = { ...audio.metadata, ticketId: 'multi', captureId: 'multi-second', priorCount: 1 }
+    const writer = await journal.createRecordingCapture(multi)
+    await writer.append(audio.audio)
+    const interrupted = await inspect(multi, 1, 2)
+    const other = await inspect({ ...multi, questionItemId: 'other' }, 1, 2)
+    await writer.stop()
+    const stopped = await inspect(multi, 1, 2)
+    await journal.markCaptureDisposition(multi.captureId, 'HANDED_OFF')
+    const staged = await inspect(multi, 1, 2)
+    return { playable: recovered?.durationMs >= 1500, singleRemaining: single.remaining,
+      afterGrant: afterGrant.candidate.metadata.captureId, duplicateGrantRejected,
+      interrupted: interrupted.candidate.state, multipleRemaining: interrupted.remaining,
+      other: Boolean(other.candidate), stopped: stopped.candidate.state, staged: Boolean(staged.candidate) }
+  })
+  assert.deepEqual(recovery, { playable: true, singleRemaining: 0, afterGrant: 'grant-use', duplicateGrantRejected: true,
+    interrupted: 'RECORDING', multipleRemaining: 0, other: false, stopped: 'STOPPED', staged: false })
+  check('recovery A/B/C validates audio after crash, scopes takes and consumes grants only once')
 
   const results = await page.evaluate(async () => {
     const journal = await import('/src/services/recording-journal.ts')

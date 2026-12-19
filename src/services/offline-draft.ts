@@ -205,7 +205,7 @@ export async function loadTicketTurnDrafts(ticketId: string, backups = false): P
           audio: new Blob([audioBytes], { type: 'audio/webm' }),
         })
       } catch {
-        // Skip unreadable draft entry rather than crashing recovery.
+        throw new Error('Không đọc được bản ghi trên máy. Vui lòng báo Giám thị.')
       }
     }
 
@@ -517,12 +517,12 @@ function idbPut(database: IDBDatabase, storeName: string, value: unknown): Promi
       settled = true
       reject(err)
     }
-    const transaction = database.transaction(storeName, 'readwrite')
+    const transaction = database.transaction(storeName, 'readwrite', { durability: 'strict' })
     const request = transaction.objectStore(storeName).put(value)
     transaction.onerror = () => finishReject(transaction.error ?? new Error('Không lưu được nhật ký cục bộ.'))
     transaction.onabort = () => finishReject(transaction.error ?? new Error('Giao dịch lưu nhật ký cục bộ bị hủy.'))
     request.onerror = () => finishReject(request.error ?? new Error('Không lưu được nhật ký cục bộ.'))
-    request.onsuccess = () => finishResolve()
+    transaction.oncomplete = () => finishResolve()
   })
 }
 
@@ -539,11 +539,60 @@ function idbDelete(database: IDBDatabase, storeName: string, id: IDBValidKey): P
       settled = true
       reject(err)
     }
-    const transaction = database.transaction(storeName, 'readwrite')
+    const transaction = database.transaction(storeName, 'readwrite', { durability: 'strict' })
     const request = transaction.objectStore(storeName).delete(id)
     transaction.onerror = () => finishReject(transaction.error ?? new Error('Không xóa được nhật ký cục bộ.'))
     transaction.onabort = () => finishReject(transaction.error ?? new Error('Giao dịch xóa nhật ký cục bộ bị hủy.'))
     request.onerror = () => finishReject(request.error ?? new Error('Không xóa được nhật ký cục bộ.'))
-    request.onsuccess = () => finishResolve()
+    transaction.oncomplete = () => finishResolve()
   })
+}
+
+export async function checkLocalStorage(): Promise<void> {
+  const estimate = await navigator.storage?.estimate?.()
+  const reserve = 32 * 1024 * 1024
+  if (estimate?.quota !== undefined && estimate.quota - (estimate.usage ?? 0) < reserve) {
+    throw new Error('Insufficient storage / Không đủ dung lượng lưu bài. Vui lòng báo Giám thị.')
+  }
+  const db = await openDatabase()
+  try {
+    const key = await getEncryptionKey(db)
+    const probe = await encryptBytes(key, new Uint8Array(4096))
+    await idbPut(db, keyStoreName, { id: 'write-probe', ...probe })
+    await idbDelete(db, keyStoreName, 'write-probe')
+  } finally { db.close() }
+}
+
+/** Share the non-exportable journal key without exposing database handles. */
+export async function getReceiptEncryptionKey(): Promise<CryptoKey> {
+  const database = await openDatabase()
+  try { return await getEncryptionKey(database) } finally { database.close() }
+}
+
+/** Only prune secondary copies. Recheck the live queues under the same write lock. */
+export async function cleanReconciledBackups(ticketId: string, confirmedKeys: ReadonlySet<string>): Promise<boolean> {
+  const database = await openDatabase()
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      const stores = [turnDraftStoreName, writingDraftStoreName, legacyDraftStoreName, mediaCacheStoreName]
+      const tx = database.transaction(stores, 'readwrite', { durability: 'strict' })
+      const byTicket = (name: string) => tx.objectStore(name).index('byTicketId').getAll(ticketId)
+      const turns = byTicket(turnDraftStoreName)
+      const writing = byTicket(writingDraftStoreName)
+      const legacy = tx.objectStore(legacyDraftStoreName).get(ticketId)
+      const media = byTicket(mediaCacheStoreName)
+      let safe = false
+      tx.onabort = () => reject(tx.error ?? new Error('Cleanup transaction aborted'))
+      tx.oncomplete = () => resolve(safe)
+      media.onsuccess = () => {
+        if (writing.result.length || legacy.result || turns.result.some(({ id }) => {
+          const match = /^(.+):take:[1-9]\d*$/.exec(id)
+          return !match || !confirmedKeys.has(match[1])
+        })) return
+        for (const { id } of turns.result) tx.objectStore(turnDraftStoreName).delete(id)
+        for (const { id } of media.result) tx.objectStore(mediaCacheStoreName).delete(id)
+        safe = true
+      }
+    })
+  } finally { database.close() }
 }

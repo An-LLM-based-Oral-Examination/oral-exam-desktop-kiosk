@@ -9,6 +9,7 @@ export interface RecordedOption {
 export interface RecordedTake {
   count: number
   audio?: Blob
+  syncing?: boolean
   reviewing?: boolean
   takes?: RecordedOption[]
   selectedTakeNumber?: number
