@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react'
 
-type ExamIconName = 'book' | 'mic' | 'write' | 'headphones' | 'chevron' | 'chevronDown' | 'grip' | 'shield' | 'check' | 'stop'
+type ExamIconName = 'book' | 'mic' | 'write' | 'headphones' | 'chevron' | 'chevronDown' | 'doubleChevron' | 'grip' | 'shield' | 'check' | 'stop'
 
 const paths: Record<ExamIconName, string> = {
   book: 'M4 4h6a3 3 0 0 1 3 3v14a4 4 0 0 0-4-3H4V4Zm16 0h-4a3 3 0 0 0-3 3v14a4 4 0 0 1 4-3h3V4Z',
@@ -9,6 +9,7 @@ const paths: Record<ExamIconName, string> = {
   headphones: 'M4 14v-2a8 8 0 0 1 16 0v2M4 13H2v7h5v-7H4Zm16 0h2v7h-5v-7h3Z',
   chevron: 'm8 5 7 7-7 7',
   chevronDown: 'm6 9 6 6 6-6',
+  doubleChevron: 'm5 6 6 6-6 6m8-12 6 6-6 6',
   grip: 'M9 5v14M15 5v14',
   shield: 'm12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6l9-4Zm-4 10 3 3 5-6',
   check: 'm5 12 4 4L19 6',

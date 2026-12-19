@@ -150,7 +150,9 @@ test('B01 writing controls explain recovery and block editing and submission unt
     if (state.recoveryFailed) assert.match(markup, /Thử khôi phục lại/)
   }
   const ready = renderToStaticMarkup(React.createElement(WritingAnswerPanel, props))
-  assert.doesNotMatch(ready, /disabled=""/)
+  assert.doesNotMatch(ready, /<textarea[^>]*disabled=""|<button[^>]*disabled=""[^>]*>(Lưu bản nháp|Hoàn thành bài viết)/)
+  assert.match(ready, /disabled=""[^>]*title="Hoàn tác"/)
+  assert.match(ready, /disabled=""[^>]*title="Làm lại"/)
   assert.match(ready, /Lưu bản nháp/)
   assert.doesNotMatch(ready, /Ctrl\+S/)
   const saving = renderToStaticMarkup(React.createElement(WritingAnswerPanel, { ...props, savingLocal: true }))
@@ -275,7 +277,7 @@ test('MF-04 v4.1 turn sync forwards questionItemId through authorization, journa
 
 test('M4: saveTurnDraft happens before STT and VoiceOnly skips STT in App.tsx', () => {
   const appSource = read('src/App.tsx')
-  const stopIdx = appSource.indexOf('audio = await stopQuestionRecording(')
+  const stopIdx = appSource.indexOf('audio = recovery?.audio ?? await stopQuestionRecording(')
   const saveDraftIdx = appSource.indexOf('await saveTurnDraft(', stopIdx)
   const transcribeIdx = appSource.indexOf('await apiClient.transcribe(', stopIdx)
 
@@ -284,7 +286,7 @@ test('M4: saveTurnDraft happens before STT and VoiceOnly skips STT in App.tsx', 
   assert.ok(transcribeIdx > saveDraftIdx, 'saveTurnDraft must run BEFORE apiClient.transcribe')
   assert.match(appSource, /const questionPolicy = resolveQuestionPolicy\(question, ticket\)/)
   assert.match(appSource, /const isVoiceOnly = questionPolicy\.inputMode === 'VoiceOnly'/)
-  assert.match(appSource, /if\s*\(!isVoiceOnly\)\s*\{[\s\S]*apiClient\.transcribe/)
+  assert.match(appSource, /if\s*\(!isVoiceOnly && uploadAuthorization\)\s*\{[\s\S]*apiClient\.transcribe/)
 })
 
 test('M4: executeTurnUploadAndSubmit recovers from 412 by re-authorizing, sends sha256Base64, resumes stages, and cleans draft', async () => {
@@ -544,7 +546,7 @@ test('turn recovery removes a replayed item draft only after server state confir
         throw new ApiProblemError({ status: 409, errorCode: 'SUBMISSION_ALREADY_EXISTS' }, 409)
       },
       async getTicketState() {
-        return { followUps: [{ questionId: 'q1', questionItemId: 'item-1', followUpIndex: 0 }] }
+        return { followUps: [{ submissionId:'ack1', audioHashSha256: digest.hex, questionId: 'q1', questionItemId: 'item-1', followUpIndex: 0 }] }
       },
       async requestNextFollowUp() { throw new Error('follow-up not requested') },
     }
@@ -630,7 +632,7 @@ test('UX-06 turn recovery rejects uploaded blob drift and refreshes stale pre-up
   }
 })
 
-test('MF-04 v3: SECTION_LOCKED drops the expired draft and continues flushing valid sections', async () => {
+test('MF-04 v3: SECTION_LOCKED retains the expired draft and continues flushing valid sections', async () => {
   const originalIndexedDb = globalThis.indexedDB
   globalThis.indexedDB = createFakeIndexedDb()
   try {
@@ -701,7 +703,7 @@ test('MF-04 v3: SECTION_LOCKED drops the expired draft and continues flushing va
 
     assert.deepEqual(lockedSections, ['section-1'])
     assert.deepEqual(submitted, ['q-valid'])
-    assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 0)
+    assert.deepEqual((await loadTicketTurnDrafts(ticket.id)).map(d => d.metadata.questionId), ['q-expired'])
   } finally {
     globalThis.indexedDB = originalIndexedDb
   }
@@ -2782,6 +2784,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true,
     value: {
+      onLine: true,
       mediaDevices: {
         getUserMedia: async () => {
           getUserMediaCount += 1
@@ -2846,10 +2849,17 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     }
   }
 
+  const recoveryRequests = []
   const nowIso = new Date().toISOString()
   const endIso = new Date(Date.now() + 600_000).toISOString()
   globalThis.fetch = async (url, init = {}) => {
     const urlStr = String(url)
+    if (urlStr.endsWith('/official-exams/tickets/t-m4/recovery')) {
+      const { incident } = JSON.parse(init.body)
+      if (incident) recoveryRequests.push(incident)
+      return jsonResponse({ ticketId: 't-m4', status: 'IN_PROGRESS', pendingCount: 0, lastSyncAt: nowIso,
+        incidents: incident ? [{ ...incident, status: 'RECORDING_GRANTED' }] : [] })
+    }
     if (urlStr.endsWith('/auth/kiosk/password-login')) {
       return jsonResponse({
         accessToken: 'acc-1',
@@ -3080,9 +3090,25 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     })
     assert.match(container.textContent, /Microphone bị ngắt kết nối đột ngột/)
 
-    // Reconnect mic: clicking "Ghi âm" again re-acquires fresh MediaStream and records without crashing
+    // Reconnecting must not silently issue a new single-attempt recording.
     await act(async () => {
-      clickEl(findButton(container, 'Ghi âm'))
+      const record = findButton(container, 'Ghi âm')
+      if (record && !record.disabled) clickEl(record)
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    assert.ok(findButton(container, 'Yêu cầu giám thị hỗ trợ'))
+    assert.equal(getUserMediaCount, countBeforeDisconnect)
+    assert.equal(submittedAnswers.length, 0)
+    await act(async () => {
+      clickEl(findButton(container, 'Yêu cầu giám thị hỗ trợ'))
+      await new Promise((r) => setTimeout(r, 25))
+    })
+    assert.equal(recoveryRequests.length, 1)
+    assert.equal(recoveryRequests[0].kind, 'RECORDING_INTERRUPTED')
+    assert.equal(recoveryRequests[0].questionId, 'q1')
+    assert.ok(recoveryRequests[0].captureId)
+    await act(async () => {
+      clickEl(findButton(container, 'Dùng lượt được cấp'))
       await new Promise((r) => setTimeout(r, 1_550))
     })
     assert.equal(getUserMediaCount, countBeforeDisconnect + 1)
@@ -3536,7 +3562,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
     const nowIso = new Date(nowMs).toISOString()
     const endIso = new Date(nowMs + (scenario === 'deadline-locked' ? 750 : 600_000)).toISOString()
 
-    globalThis.fetch = async (url) => {
+    globalThis.fetch = async (url, init = {}) => {
       const urlStr = String(url)
       if (urlStr.endsWith('/auth/kiosk/password-login')) {
         return jsonResponse({
@@ -3682,7 +3708,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
           examQuestionId: 'q1',
           followUpIndex: 0,
           audioObjectKey: 'official/s1/t-iter2/q1_0.webm',
-          audioHashSha256: 'a'.repeat(64),
+          audioHashSha256: JSON.parse(init.body).audioHashSha256,
           status: 'RECORDED',
           canRequestFollowUp: false,
         })
@@ -3756,8 +3782,9 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
             if (container.textContent.includes('Bài làm đã được lưu an toàn')) break
           }
         })
-        assert.match(container.textContent, /Bài làm đã được lưu an toàn/)
-        assert.doesNotMatch(container.textContent, /Phiên thi đã tạm dừng/)
+        assert.match(container.textContent, /Còn dữ liệu chưa đối soát/)
+        assert.doesNotMatch(container.textContent, /Bài làm đã được lưu an toàn/)
+        assert.equal((await loadTicketTurnDrafts('t-iter2')).length, 1)
       } else if (scenario === 'submit-409-submitted') {
         await act(async () => {
           clickEl(findButton(container, 'Ghi âm'))
@@ -4267,12 +4294,12 @@ test('M4 Anti-Cheat Audit: useAntiCheatMonitor blocks contextmenu/copy/cut/paste
   }
 })
 
-test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on blur 4 without overwriting SERVER_LOCKED, and handles Lobby LOCKED/cancelled', async () => {
+test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 without overwriting SERVER_LOCKED, and handles Lobby LOCKED/cancelled', async () => {
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
   const App = require('../node_modules/.tmp/test-dist/App.js').default
 
-  async function runAuditScenario(mode) {
+  async function runAuditScenario(mode, threshold = 2) {
     const originals = {
       document: globalThis.document,
       window: globalThis.window,
@@ -4447,7 +4474,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
     let currentTicketCallCount = 0
     let blurApiCount = 0
     let disallowedApiCount = 0
-    let resolveDelayedBlur2 = null
+    let resolveDelayedLock = null
     let antiCheatOffline = mode === 'offline-blur-lock-no-bypass'
 
     const fakeWindow = {
@@ -4638,6 +4665,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
           maxFollowUpQuestions: 0,
           serverNowUtc: nowIso,
           examStartedAt: nowIso,
+          lockThreshold: threshold,
           questions: makeTicket().questions,
         })
       }
@@ -4653,7 +4681,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
         })
       }
       if (urlStr.endsWith('/official-exams/tickets/t-audit') || urlStr.endsWith('/official-exams/tickets/t-lobby-lock')) {
-        const lockedByServerBlur = mode === 'offline-blur-lock-no-bypass' && blurApiCount >= 4
+        const lockedByServerBlur = mode === 'offline-blur-lock-no-bypass' && blurApiCount >= threshold
         return jsonResponse({
           ticketId: mode === 'lobby-locked' ? 't-lobby-lock' : 't-audit',
           shiftId: 's1',
@@ -4661,9 +4689,9 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
           isExamPublished: mode !== 'lobby-locked',
           isKioskLocked: lockedByServerBlur,
           violationCount: blurApiCount,
-          maxViolations: 3,
-          lockThreshold: 4,
-          remainingStrikes: Math.max(0, 4 - blurApiCount),
+          maxViolations: threshold - 1,
+          lockThreshold: threshold,
+          remainingStrikes: Math.max(0, threshold - blurApiCount),
           serverNowUtc: nowIso,
           deviceId: 'oes-win-1234567890abcdef',
           deviceUnlockCount: 0,
@@ -4692,9 +4720,9 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
         if (body.eventType === 'WINDOW_BLUR') {
           blurApiCount += 1
           const currentBlur = blurApiCount
-          if (currentBlur >= 4) {
+          if (currentBlur >= threshold) {
             const lockedResponse = jsonResponse({
-              id: 'log-blur-4',
+              id: `log-blur-${threshold}`,
               clientEventId: body.clientEventId,
               ticketId: body.ticketId,
               shiftId: body.shiftId,
@@ -4704,8 +4732,8 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
               details: body.details,
               violationCount: currentBlur,
               isLocked: true,
-              maxViolations: 3,
-              lockThreshold: 4,
+              maxViolations: threshold - 1,
+              lockThreshold: threshold,
               remainingStrikes: 0,
               occurredAt: nowIso,
             })
@@ -4713,7 +4741,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
               return lockedResponse
             }
             return new Promise((resolve) => {
-              resolveDelayedBlur2 = () => resolve(lockedResponse)
+              resolveDelayedLock = () => resolve(lockedResponse)
             })
           }
           return jsonResponse({
@@ -4723,13 +4751,13 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
             shiftId: body.shiftId,
             studentId: body.studentId,
             eventType: 'WINDOW_BLUR',
-            severity: currentBlur >= 3 ? 'critical' : 'high',
+            severity: currentBlur >= threshold ? 'critical' : 'high',
             details: body.details,
             violationCount: currentBlur,
             isLocked: false,
-            maxViolations: 3,
-            lockThreshold: 4,
-            remainingStrikes: Math.max(0, 4 - currentBlur),
+            maxViolations: threshold - 1,
+            lockThreshold: threshold,
+            remainingStrikes: Math.max(0, threshold - currentBlur),
             occurredAt: nowIso,
           })
         }
@@ -4745,9 +4773,9 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
           details: body.details,
           violationCount: 6, // Simulate 6 right-click/copy logs while blurCount is still 0
           isLocked: false,
-          maxViolations: 3,
-          lockThreshold: 4,
-          remainingStrikes: Math.max(0, 4 - blurApiCount),
+          maxViolations: threshold - 1,
+          lockThreshold: threshold,
+          remainingStrikes: Math.max(0, threshold - blurApiCount),
           occurredAt: nowIso,
         })
       }
@@ -4822,8 +4850,8 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
       })
 
       if (mode === 'offline-blur-lock-no-bypass') {
-        // Trigger 4 blurs while offline -> queued in IndexedDB (after retryOnce backoff), locally locked to BlockedScreen (ANTI_CHEAT)
-        for (let step = 1; step <= 4; step += 1) {
+        // Queue each offline blur in IndexedDB and lock only at the ticket threshold.
+        for (let step = 1; step <= threshold; step += 1) {
           virtualNow += 1_000
           await act(async () => {
             for (const fn of winListeners.get('blur') ?? []) fn()
@@ -4838,15 +4866,15 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
         }
         assert.equal(blurApiCount, 0, 'offline blurs must be queued locally rather than reaching server')
         assert.match(container.textContent, /Phiên thi đã bị tạm khóa/)
-        assert.match(container.textContent, /rời cửa sổ làm bài lần thứ 4/)
+        assert.match(container.textContent, new RegExp(`rời cửa sổ làm bài lần thứ ${threshold}`))
 
-        // Reconnect network and click "Kiểm tra lại trạng thái vé" -> MUST flush all 4 blurs to server and remain locked (NO bypass)
+        // Reconnect and flush every blur before checking the lock.
         antiCheatOffline = false
         await act(async () => {
           clickEl(findButton(container, 'Kiểm tra lại trạng thái vé'))
           await new Promise((r) => setTimeout(r, 60))
         })
-        assert.equal(blurApiCount, 4, 'all 4 queued offline WINDOW_BLUR logs must be flushed to server without wiping')
+        assert.equal(blurApiCount, threshold, 'all queued offline WINDOW_BLUR logs must be flushed to server without wiping')
         assert.match(container.textContent, /Phiên thi đã tạm dừng/)
         assert.doesNotMatch(container.textContent, /Kiểm tra microphone/)
         return
@@ -4865,8 +4893,7 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
       assert.match(warnBannersAfterRightClick[0].textContent, /Giám thị đã nhận được cảnh báo/)
       assert.doesNotMatch(container.textContent, /Mất tiêu điểm: 0\/3/)
 
-      // 2. Blurs #1..#3 hide exam content and show progressive warnings (3/3 is final warning) until focus returns.
-      for (let strike = 1; strike <= 3; strike += 1) {
+      for (let count = 1; count < threshold; count++) {
         virtualNow += 1_000
         await act(async () => {
           for (const fn of winListeners.get('blur') ?? []) fn()
@@ -4876,12 +4903,10 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
           container,
           (n) => n.tagName === 'DIV' && n.className.includes('banner-warning'),
         )
-        assert.equal(banners.length, 1, `blur #${strike} must render banner-warning`)
-        if (strike < 3) {
-          assert.match(banners[0].textContent, new RegExp(`Cảnh báo mất tiêu điểm \\(${strike}/3\\)`))
-        } else {
-          assert.match(banners[0].textContent, /Cảnh báo mất tiêu điểm cuối cùng \(3\/3\)/)
-        }
+        assert.equal(banners.length, 1, 'each warning must render banner-warning')
+        assert.ok(banners[0].textContent.includes('(' + count + '/' + (threshold - 1) + ')'))
+        assert.equal(banners[0].textContent.includes('cuối cùng'), count === threshold - 1)
+        assert.equal(blurApiCount, count)
         assert.match(container.textContent, /Nội dung bài thi đang được bảo vệ/)
         await act(async () => {
           for (const fn of winListeners.get('focus') ?? []) fn()
@@ -4890,13 +4915,13 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
         assert.doesNotMatch(container.textContent, /Nội dung bài thi đang được bảo vệ/)
       }
 
-      // 3. Blur #4 immediately halts recording (even while server response is pending) and settles cleanly as SERVER_LOCKED.
+      // 3. Reaching the threshold immediately halts recording (even while server response is pending) and settles cleanly as SERVER_LOCKED.
       virtualNow += 1_000
       await act(async () => {
         for (const fn of winListeners.get('blur') ?? []) fn()
         await new Promise((r) => setTimeout(r, 15))
       })
-      // Clicking Ghi âm while blur #4 log is still in flight must NOT start recording
+      // Clicking Ghi âm while threshold blur log is still in flight must NOT start recording
       const recBtn = findButton(container, 'Ghi âm')
       if (recBtn) {
         await act(async () => {
@@ -4906,18 +4931,18 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
         assert.equal(
           findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Dừng ghi âm').length,
           0,
-          'recording must be blocked immediately once blur #4 triggers',
+          'recording must be blocked immediately once threshold blur triggers',
         )
       }
 
-      assert.equal(typeof resolveDelayedBlur2, 'function', 'blur #4 anti-cheat request must be in flight')
+      assert.equal(typeof resolveDelayedLock, 'function', 'threshold blur anti-cheat request must be in flight')
       await act(async () => {
-        resolveDelayedBlur2()
+        resolveDelayedLock()
         await new Promise((r) => setTimeout(r, 30))
       })
       // Must preserve SERVER_LOCKED heading ("Phiên thi đã tạm dừng") and NOT overwrite to ANTI_CHEAT ("Phiên thi đã bị tạm khóa")
       assert.match(container.textContent, /Phiên thi đã tạm dừng/)
-      assert.match(container.textContent, /rời cửa sổ làm bài lần thứ 4/)
+      assert.match(container.textContent, /rời cửa sổ làm bài quá số lần cho phép/)
       assert.doesNotMatch(container.textContent, /Phiên thi đã bị tạm khóa/)
     } finally {
       for (const timer of rafTimers.values()) clearTimeout(timer)
@@ -4943,7 +4968,59 @@ test('M4 Anti-Cheat Audit Runtime: App shields blurs 1..3, locks immediately on 
   }
 
   await runAuditScenario('exam-anticheat')
+  await runAuditScenario('exam-anticheat', 4)
   await runAuditScenario('lobby-locked')
   await runAuditScenario('precheck-cancel-mic')
   await runAuditScenario('offline-blur-lock-no-bypass')
+  await runAuditScenario('offline-blur-lock-no-bypass', 4)
+})
+
+test('encrypted take backups never enter the retry queue or overwrite the chosen roleplay audio', async () => {
+  const previous = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  try {
+    const ticketId = 'take-test'
+    const draftKey = buildTurnDraftKey(ticketId, 'roleplay', 0, null)
+    const metadata = { draftKey, ticketId, createdAt: new Date().toISOString(), stage: 'RECORDED' }
+    const first = new Blob(['first'])
+    await saveTurnDraft({ metadata: { ...metadata, reviewCount: 1 }, audio: first })
+    await saveTurnDraft({ metadata: { ...metadata, reviewCount: 2 }, audio: new Blob(['second']) })
+    await saveTurnDraft({ metadata: { ...metadata, reviewCount: 2, selectedTakeNumber: 1 }, audio: first })
+    const queue = await loadTicketTurnDrafts(ticketId)
+    assert.equal(queue.length, 1)
+    assert.equal(await queue[0].audio.text(), 'first')
+    const backups = await loadTicketTurnDrafts(ticketId, true)
+    assert.deepEqual((await Promise.all(backups.map(d => d.audio.text()))).sort(), ['first', 'second'])
+    await clearTicketDrafts(ticketId)
+    assert.equal((await loadTicketTurnDrafts(ticketId, true)).length, 0)
+  } finally {
+    globalThis.indexedDB = previous
+  }
+})
+
+test('local review stays offline during recovery and uploads only the selected audio at part confirmation', async () => {
+  const previous = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  try {
+    const ticket = makeTicket()
+    const draftKey = buildTurnDraftKey(ticket.id, 'q1', 0)
+    const metadata = { ticketId: ticket.id, draftKey, questionId: 'q1', followUpIndex: 0,
+      stage: 'RECORDED', createdAt: new Date().toISOString(), expectedRecordingCount: 0, reviewCount: 2, selectedTakeNumber: 1 }
+    await saveTurnDraft({ metadata, audio: new Blob(['first']) })
+    const uploads = []
+    const answers = []
+    const apiClient = {
+      async createQuestionAudioUploadAuthorization() { return { objectKey: 'selected.webm', uploadUrl: 'https://example.test' } },
+      async uploadAudio(_, audio) { uploads.push(await audio.text()) },
+      async submitQuestionAnswer(_, __, body) { answers.push(body); return { recordingCount: 2, ticketId: ticket.id, questionId: "q1", submissionId:"ack2", followUpIndex:0, audioHashSha256:body.audioHashSha256 } },
+    }
+    await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true })
+    assert.equal(uploads.length, 0)
+    await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: false })
+    assert.deepEqual(uploads, ['first'])
+    assert.equal(answers.length, 1)
+    assert.equal(answers[0].confirmedTakeNumber, 1)
+    assert.equal(answers[0].localRecordingCount, 2)
+    assert.equal(answers[0].enableTakeSelection, undefined)
+  } finally { globalThis.indexedDB = previous }
 })

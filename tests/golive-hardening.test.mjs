@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import React from 'react'
 
@@ -959,6 +959,7 @@ test('R7: upload-audio-to-r2 enforces strict *.r2.cloudflarestorage.com allowlis
       send: () => {},
       setWindowOpenHandler: () => {},
       on: () => {},
+      getURL: () => pathToFileURL(path.join(root, 'dist', 'index.html')).href,
     },
     once: () => {},
     on: () => {},
@@ -1060,7 +1061,8 @@ test('R7: upload-audio-to-r2 enforces strict *.r2.cloudflarestorage.com allowlis
       const uploadHandler = ipcHandlers.get('upload-audio-to-r2')
       assert.ok(uploadHandler, 'upload-audio-to-r2 IPC handler must be registered')
 
-      const fakeEvent = { sender: fakeWindow.webContents }
+      const trustedFrameUrl = pathToFileURL(path.join(root, 'dist', 'index.html')).href
+      const fakeEvent = { sender: fakeWindow.webContents, senderFrame: { url: trustedFrameUrl } }
       const audioBytes = new Uint8Array([1, 2, 3, 4]).buffer
 
       const blockedLocal = await uploadHandler(fakeEvent, {
@@ -1204,6 +1206,7 @@ test('M4 Security: upload-audio-to-r2 hardening, single-instance lock, and trust
         send: () => {},
         setWindowOpenHandler: () => {},
         on: () => {},
+        getURL: () => pathToFileURL(path.join(root, 'dist', 'index.html')).href,
       },
       once: () => {},
       on: (event, listener) => { windowListeners.set(event, listener) },
@@ -1344,7 +1347,8 @@ test('M4 Security: upload-audio-to-r2 hardening, single-instance lock, and trust
       assert.equal(chkHandler(env.fakeWindow.webContents, 'geolocation', 'file://', {}), false)
 
       // Window lifecycle: authentication locks fullscreen; returning to sign-in restores 620x760.
-      const trustedEvent = { sender: env.fakeWindow.webContents }
+      const trustedFrameUrl = pathToFileURL(path.join(root, 'dist', 'index.html')).href
+      const trustedEvent = { sender: env.fakeWindow.webContents, senderFrame: { url: trustedFrameUrl } }
       assert.equal(await env.ipcHandlers.get('enter-authenticated-mode')(trustedEvent), true)
       assert.equal(env.isFullScreen(), true)
       assert.equal(env.isKiosk(), true)

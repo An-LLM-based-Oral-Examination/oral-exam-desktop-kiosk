@@ -206,7 +206,13 @@ function createFakeDom() {
       this.isContentEditable = false
     }
     get value() { return this._value }
-    set value(v) { this._value = String(v ?? '') }
+    set value(v) { this._value = String(v ?? ''); this.dirtyValue = true }
+    // React initializes newly mounted textareas through defaultValue.
+    set defaultValue(v) {
+      this._defaultValue = String(v ?? '')
+      if (this.tagName === 'TEXTAREA' && !this.dirtyValue) this._value = this._defaultValue
+    }
+    get defaultValue() { return this._defaultValue ?? '' }
     get textContent() { return this.childNodes.map((c) => c.textContent ?? '').join('') }
     set textContent(v) {
       for (const c of [...this.childNodes]) this.removeChild(c)
@@ -359,14 +365,14 @@ async function withMountedApp(fetchImpl, runTest, options = {}) {
     kioskApi: {
       getRuntimeInfo: async () => ({
         appName: 'Oral Exam Desktop Kiosk',
-        appVersion: '0.2.0',
+        appVersion: '0.3.0',
         isPackaged: false,
         isKioskMode: false,
         altTabTestMode: false,
         platform: 'win32',
         apiBaseUrl: 'http://127.0.0.1:5000/api/v1',
         deviceId: options.deviceId ?? 'oes-win-r15test11112222333344',
-        kioskVersion: 'desktop-kiosk-0.2.0',
+        kioskVersion: 'desktop-kiosk-0.3.0',
         displayCount: 1,
         isFullscreen: true,
         windowsAgentAvailable: true,
@@ -657,7 +663,7 @@ test('R1: normalizeTicket & normalizeQuestionItems accept empty string content/p
     const emptyContentScreen = renderToStaticMarkup(
       React.createElement(ExamScreen, makeExamProps(lobbyTicket.questions[1], { ticketOverrides: { questions: lobbyTicket.questions } })),
     )
-    assert.match(emptyContentScreen, /exam-cloze-passage/)
+    assert.match(emptyContentScreen, /vocabulary-list/)
 
     // 3. Reject null, undefined, and non-string content on non-audioOnly question
     for (const badContent of [null, undefined, 123, { text: 'bad' }]) {
@@ -899,8 +905,8 @@ test('R2: prepSeconds > 0 with startedAt renders no prep banner, enables mic/aud
       await signInAndEnterPreCheck()
       await completePreCheckAndStartExam()
 
-      await waitUntilInAct(() => Boolean(dom.findButton(container, 'Phát âm thanh (còn 2 lượt)')), 'audio play button')
-      const playBtn = dom.findButton(container, 'Phát âm thanh (còn 2 lượt)')
+      await waitUntilInAct(() => Boolean(dom.findAll(container, (n) => n.getAttribute?.('aria-label') === 'Phát âm thanh (còn 2 lượt)')[0]), 'audio play button')
+      const playBtn = dom.findAll(container, (n) => n.getAttribute?.('aria-label') === 'Phát âm thanh (còn 2 lượt)')[0]
       assert.equal(playBtn.disabled, false)
       await act(async () => {
         dom.clickEl(playBtn)
@@ -1002,7 +1008,7 @@ test('R3: Cloze renders exact instruction and resolveQuestionPolicy honors BE Vo
 // R4: Free Question Navigation Within Part-Only Section, Recording Lock & Slot Guard
 // ─────────────────────────────────────────────────────────────────────────────
 
-test('R4 (unit/component): isStrictSlotTimersSection, ExamOutline clickable tasks, ExamScreen .exam-part-nav, currentSlot tracking & recording lock', () => {
+test('R4 (unit/component): isStrictSlotTimersSection, ExamOutline current task, ExamScreen tabs, currentSlot tracking & recording lock', () => {
   // 1. isStrictSlotTimersSection contract
   const partOnlyTicket = makeTicketPayload({
     activeSectionId: 'sec-part',
@@ -1050,10 +1056,10 @@ test('R4 (unit/component): isStrictSlotTimersSection, ExamOutline clickable task
       navigationDisabled: false,
     }),
   )
-  assert.match(outlineAtQ2, /<button type="button" class="section-task-summary is-clickable "[^>]*><b>Bài 1<\/b><span>1 câu<\/span>/)
-  assert.match(outlineAtQ2, /<button type="button" class="section-task-summary is-clickable is-current"[^>]*aria-current="step"><b>Bài 2<\/b><span>1 câu<\/span>/)
+  assert.match(outlineAtQ2, /section-task-summary "><b>Bài 1<\/b><span>1 câu/)
+  assert.match(outlineAtQ2, /section-task-summary is-current"><b>Bài 2<\/b><span>1 câu/)
 
-  // Multi-question single slot in Part-only renders per-question jump buttons
+  // The outline shows position within a multi-question task
   const multiQSlotTicket = {
     ...partOnlyTicket,
     sections: [{ sectionId: 'sec-part', orderIndex: 1, title: 'Part', durationMinutes: 15, hasStrictSlotTimers: false, slotIds: ['slot-1'], questionIds: ['q1', 'q2'] }],
@@ -1073,10 +1079,10 @@ test('R4 (unit/component): isStrictSlotTimersSection, ExamOutline clickable task
       navigationDisabled: false,
     }),
   )
-  assert.match(multiQOutline, /section-task-question-btn ">Câu 1 · Q1/)
-  assert.match(multiQOutline, /section-task-question-btn is-current"[^>]*aria-current="step">Câu 2 · Q2/)
+  assert.match(multiQOutline, /<span>2 câu<\/span>/)
+  assert.match(multiQOutline, /Câu 2\/2/)
 
-  // 3. ExamScreen renders .exam-part-nav, updates workLocation Bài 2 even when activeSlotId === 'slot-1', uses Part-only advance label, and locks recording for other questions
+  // 3. ExamScreen renders task tabs, updates workLocation Bài 2 even when activeSlotId === 'slot-1', uses Part-only advance label, and locks recording for other questions
   const examAtQ2 = renderToStaticMarkup(
     React.createElement(ExamScreen, makeExamProps(partOnlyTicket.questions[1], {
       ticketOverrides: partOnlyTicket,
@@ -1088,10 +1094,10 @@ test('R4 (unit/component): isStrictSlotTimersSection, ExamOutline clickable task
       activeRecordingQuestionId: 'q1',
     })),
   )
-  assert.match(examAtQ2, /<nav class="exam-part-nav" aria-label="Chuyển câu trong phần">/)
+  assert.match(examAtQ2, /<nav class="section-tabs"/)
   assert.match(examAtQ2, /<span>Bài 2<\/span>/)
   assert.match(examAtQ2, /Nộp bài →/)
-  assert.match(examAtQ2, /class="exam-part-nav-btn[^"]*" disabled=""/)
+  assert.match(examAtQ2, /class="task-tab"[^>]*disabled=""/)
   // Recording active on q1 pauses/disables mic on q2
   assert.match(examAtQ2, /<button[^>]*class="practice-mic-orb[^"]*"[^>]*disabled=""/)
 })
@@ -1120,7 +1126,7 @@ test('R4 (mounted App): free Part-only navigation without completeSlot, undefine
       questionId: 'q-finalized',
       questionItemId: null,
       writtenAnswerText: 'Stale local copy of already submitted writing',
-      draftVersion: 99,
+      draftVersion: 1,
       timeSpentSeconds: 10,
       contentHash: 'stale-hash',
       updatedAt: nowIso,
@@ -1248,7 +1254,7 @@ test('R4 (mounted App): free Part-only navigation without completeSlot, undefine
       // Lands on q-write-untouched (question 1). Switch immediately to Câu 2 (q-write-1) -> verifies undefined pendingText guard!
       await waitUntilInAct(() => /Optional essay 1\./.test(container.textContent), 'q-write-untouched rendered')
       await act(async () => {
-        dom.clickEl(dom.findButton(container, 'Câu 2'))
+        dom.clickEl(dom.findButton(container, 'Bài 2'))
       })
       await waitUntilInAct(() => /Write about CQRS\./.test(container.textContent), 'switched to q-write-1 without TypeError')
       assert.equal(completeSlotCalls.length, 0)
@@ -1260,7 +1266,7 @@ test('R4 (mounted App): free Part-only navigation without completeSlot, undefine
         dom.setInputValue(textarea, 'CQRS separates read and write models.')
       })
       await act(async () => {
-        dom.clickEl(dom.findButton(container, 'Câu 3'))
+        dom.clickEl(dom.findButton(container, 'Bài 3'))
         await new Promise((r) => setTimeout(r, 15))
       })
       await waitUntilInAct(() => /Explain Clean Architecture\./.test(container.textContent), 'switched to q-oral-2')
@@ -1273,13 +1279,13 @@ test('R4 (mounted App): free Part-only navigation without completeSlot, undefine
         dom.clickEl(dom.findButton(container, 'Ghi âm'))
       })
       await waitUntilInAct(() => {
-        const navBtns = dom.findAll(container, (n) => n.tagName === 'BUTTON' && n.className.includes('exam-part-nav-btn'))
+        const navBtns = dom.findAll(container, (n) => n.tagName === 'BUTTON' && n.className.includes('task-tab'))
         return navBtns.length > 0 && navBtns.every((b) => b.disabled)
       }, 'part nav disabled while recording')
 
       // Attempt to click disabled nav button -> stays on q-oral-2
       await act(async () => {
-        dom.clickEl(dom.findButton(container, 'Câu 1'))
+        dom.clickEl(dom.findButton(container, 'Bài 1'))
       })
       assert.match(container.textContent, /Explain Clean Architecture\./)
 
@@ -1293,11 +1299,11 @@ test('R4 (mounted App): free Part-only navigation without completeSlot, undefine
       // Advance section 1 -> wait for writing recovery on q-write-untouched to finish so section-advance-btn is enabled,
       // then advance -> must flush switched-away q-write-1, purge stale q-finalized WITHOUT calling /answers for q-finalized, and never call completeSlot
       await waitUntilInAct(() => {
-        const btn = dom.findButton(container, 'Hoàn thành và sang phần tiếp')
+        const btn = dom.findButton(container, 'Hoàn thành phần →')
         return Boolean(btn && !btn.disabled)
       }, 'advance section button enabled')
       await act(async () => {
-        dom.clickEl(dom.findButton(container, 'Hoàn thành và sang phần tiếp'))
+        dom.clickEl(dom.findButton(container, 'Hoàn thành phần →'))
       })
       await waitUntilInAct(() => Boolean(dom.findButton(container, 'Xác nhận hoàn thành phần')), 'section confirm modal')
       await act(async () => {
@@ -1307,6 +1313,7 @@ test('R4 (mounted App): free Part-only navigation without completeSlot, undefine
 
       assert.equal(completeSlotCalls.length, 0, 'Part-only section must NEVER call POST .../slots/{slotId}/complete')
       assert.deepEqual(completeSectionCalls, ['sec-1'])
+      assert.equal(writingDraftCalls.some(c => c.qId === 'q-write-untouched'), false)
       assert.ok(writingDraftCalls.some((c) => c.qId === 'q-write-1' && c.text === 'CQRS separates read and write models.'))
       assert.ok(answerCalls.some((a) => a.qId === 'q-write-1' && a.writtenAnswerText === 'CQRS separates read and write models.'))
       assert.equal(answerCalls.some((a) => a.qId === 'q-finalized'), false, 'Already-finalized target must be purged without calling /answers')
@@ -1343,7 +1350,7 @@ test('R4 (mounted App): submitExam scope="ticket" flushes pending unsubmitted wr
       questionId: 'q-sec1-already-finalized',
       questionItemId: null,
       writtenAnswerText: 'Stale local draft of finalized question.',
-      draftVersion: 5,
+      draftVersion: 1,
       timeSpentSeconds: 20,
       contentHash: 'stale-fin-hash',
       updatedAt: nowIso,
@@ -1458,10 +1465,10 @@ test('R4 (mounted App): submitExam scope="ticket" flushes pending unsubmitted wr
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
-// R5: DTOs, TEXT_WRITING restore, hide Bài clock, isSuspended precedence & 0.2.0
+// R5: DTOs, TEXT_WRITING restore, hide Bài clock, isSuspended precedence & 0.3.0
 // ─────────────────────────────────────────────────────────────────────────────
 
-test('R5 (unit/component): DTO normalization, isWritingDraftFinalized, ExamScreen writing restore, ExamSessionInfo Bài clock & version 0.2.0', async () => {
+test('R5 (unit/component): DTO normalization, isWritingDraftFinalized, ExamScreen writing restore, ExamSessionInfo Bài clock & version 0.3.0', async () => {
   // 1. ApiClient normalization of isSubmitted/isFinalized, items[].savedWritingDraft, and isSuspended
   const originalFetch = globalThis.fetch
   let nextResponse = null
@@ -1662,12 +1669,12 @@ test('R5 (unit/component): DTO normalization, isWritingDraftFinalized, ExamScree
   assert.match(timedInfoHtml, /aria-label="Thời gian Bài"/)
   assert.match(timedInfoHtml, /00:45/)
 
-  // 4. package.json & package-lock.json version === "0.2.0"
+  // 4. package.json & package-lock.json version === "0.3.0"
   const pkg = readJson('package.json')
   const lock = readJson('package-lock.json')
-  assert.equal(pkg.version, '0.2.0')
-  assert.equal(lock.version, '0.2.0')
-  assert.equal(lock.packages?.['']?.version, '0.2.0')
+  assert.equal(pkg.version, '0.3.0')
+  assert.equal(lock.version, '0.3.0')
+  assert.equal(lock.packages?.['']?.version, '0.3.0')
 })
 
 test('R5 (mounted App): startExam() hydrates progress/saved TEXT_WRITING identically to syncTicketStateFromServer and renders submitted writing disabled', async () => {
@@ -1740,7 +1747,7 @@ test('R5 (mounted App): startExam() hydrates progress/saved TEXT_WRITING identic
       // Jumping back to Câu 1 (q-done-writing) shows submitted writing disabled with saved text visible
       const partNavBtn1 = dom.findAll(
         container,
-        (n) => n.tagName === 'BUTTON' && n.className.includes('exam-part-nav-btn') && n.textContent.includes('Câu 1'),
+        (n) => n.tagName === 'BUTTON' && n.className.includes('task-tab') && n.textContent.includes('Bài 1'),
       )[0]
       assert.ok(partNavBtn1, 'Part nav button Câu 1 must be rendered')
       await act(async () => {

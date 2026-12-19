@@ -176,6 +176,7 @@ export function describeByodConflict(code: ByodConflictCode): string {
 }
 
 interface ApiClientOptions {
+  onConnectivity?: (connected: boolean) => void
   baseUrl: string
   deviceId?: string
   kioskVersion?: string
@@ -262,6 +263,26 @@ interface WindowWithKioskR2Bridge {
   }
 }
 
+export interface RecoveryIncident {
+  id: string
+  kind: 'SESSION_INTERRUPTED' | 'RECORDING_INTERRUPTED' | 'RECORDING_REFUND' | 'SYNC_TIMEOUT' | 'STORAGE_ERROR' | 'VERSION_CONFLICT'
+  questionId?: string | null
+  questionItemId?: string | null
+  captureId?: string | null
+  detectedAt: string
+}
+export interface RecoveryReport {
+  resumeState?: 'ACTIVE' | 'HOLD' | 'RESUME_READY' | 'BLOCKED' | null
+  resumeIncidentId?: string | null
+  compensationSeconds?: number
+  offlineSections?: { sectionId: string; startsAt: string; deadlineUtc: string }[]
+  ticketId: string
+  status: string
+  pendingCount: number
+  lastSyncAt: string
+  incidents: (RecoveryIncident & { status: string; canUseGrant?: boolean; reason?: string | null })[]
+}
+
 export class ApiClient {
   private readonly baseUrl: string
   private deviceId: string | null
@@ -276,7 +297,29 @@ export class ApiClient {
   private sessionEpoch = 0
   private readonly audioAttempts = new Map<string, { id: string; inFlight: boolean }>()
 
+  private readonly onConnectivity?: (connected: boolean) => void
+  private requestSequence = 0
+  private reportedSequence = 0
+
+  private async fetchApi(path: string, init: RequestInit) {
+    const sequence = ++this.requestSequence
+    const report = (connected: boolean) => {
+      if (init.signal?.aborted || sequence < this.reportedSequence) return
+      this.reportedSequence = sequence
+      this.onConnectivity?.(connected)
+    }
+    try {
+      const response = await fetch(this.baseUrl + path, init)
+      report(true)
+      return response
+    } catch (error) {
+      if (error instanceof TypeError) report(false)
+      throw error
+    }
+  }
+
   constructor(options: ApiClientOptions) {
+    this.onConnectivity = options.onConnectivity
     this.baseUrl = normalizeBaseUrl(options.baseUrl)
     const rawDeviceId = options.deviceId?.trim() || null
     const rawKioskVersion = options.kioskVersion?.trim() || null
@@ -449,10 +492,11 @@ export class ApiClient {
     return normalizeTicketState(unwrap<unknown>(payload))
   }
 
-  async checkIn(ticketId: string): Promise<ExamTicketResponse> {
+  async checkIn(ticketId: string, sealed = false): Promise<ExamTicketResponse> {
     const epoch = this.sessionEpoch
     const payload = await this.request<unknown>(`/official-exams/tickets/${encodeURIComponent(ticketId)}/check-in`, {
       method: 'POST',
+      headers: sealed ? { 'X-Kiosk-Sealed': '1' } : undefined,
       body: this.deviceId ? { deviceId: this.deviceId, kioskVersion: this.kioskVersion } : undefined,
     })
     const normalized = normalizeTicketResponse(unwrap<unknown>(payload))
@@ -468,6 +512,7 @@ export class ApiClient {
   async startExam(ticketId: string): Promise<StartExamTicketResponse> {
     const payload = await this.request<unknown>(`/official-exams/tickets/${encodeURIComponent(ticketId)}/start`, {
       method: 'POST',
+      headers: { 'X-Kiosk-Recovery': '2' },
     })
     const record = unwrapRecord(unwrap<unknown>(payload), 'Phản hồi bắt đầu bài thi không hợp lệ.')
     return {
@@ -531,6 +576,22 @@ export class ApiClient {
       { method: 'POST', body: { reason } },
     )
     return normalizeDirectCheckInVerificationResponse(unwrap<unknown>(payload))
+  }
+
+  async resumeTicket(ticketId: string, incidentId: string): Promise<RecoveryReport> {
+    const result = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/resume`,
+      { method: 'POST', signal: AbortSignal.timeout(10000), body: { incidentId } },
+    )
+    return unwrap<RecoveryReport>(result)
+  }
+
+  async reportRecovery(ticketId: string, pendingCount: number, incident?: RecoveryIncident): Promise<RecoveryReport> {
+    const result = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/recovery`,
+      { method: 'POST', signal: AbortSignal.timeout(10000), body: { pendingCount, incident } },
+    )
+    return unwrap<RecoveryReport>(result)
   }
 
   async sendHeartbeat(
@@ -695,16 +756,17 @@ export class ApiClient {
     }
   }
 
-  async synthesizeSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
+  async synthesizeSpeech(text: string, signal?: AbortSignal, voiceName?: string): Promise<Blob> {
     const trimmed = text.trim()
     if (!trimmed) {
       throw new Error('Nội dung văn bản cần đọc không được để trống.')
     }
+    const trimmedVoice = voiceName?.trim()
     return this.requestBinary(
       '/speech/tts',
       {
         method: 'POST',
-        body: { text: trimmed },
+        body: trimmedVoice ? { text: trimmed, voiceName: trimmedVoice } : { text: trimmed },
         headers: { Accept: 'audio/mpeg, audio/wav, audio/*, application/json' },
         signal,
       },
@@ -726,6 +788,7 @@ export class ApiClient {
     followUpIndex: number,
     expectedSha256Base64?: string | null,
     questionItemId?: string | null,
+    expectedRecordingCount?: number,
   ): Promise<AudioUploadAuthorization> {
     const payload = await this.request<unknown>(
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/questions/${encodeURIComponent(questionId)}/audio-upload-authorizations`,
@@ -734,6 +797,7 @@ export class ApiClient {
         body: {
           followUpIndex,
           questionItemId: questionItemId ?? null,
+          ...(expectedRecordingCount !== undefined ? { expectedRecordingCount } : {}),
           ...(expectedSha256Base64 ? { expectedSha256Base64 } : {}),
         },
       },
@@ -827,6 +891,20 @@ export class ApiClient {
     }
   }
 
+  async selectRecording(ticketId: string, body: {
+    questionId: string; questionItemId: string | null; expectedRecordingCount: number
+    takeNumber: number; finalize: boolean
+  }) {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/recording-selection`,
+      { method: 'POST', body },
+    )
+    const result = unwrapRecord(payload, 'Invalid recording choice')
+    if (result.selectedTakeNumber !== body.takeNumber || result.recordingCount !== body.expectedRecordingCount
+      || result.isFinalized !== body.finalize) throw new Error('Recording choice was not confirmed')
+    return requiredString(result, 'submissionId', 'Missing submission id')
+  }
+
   async submitQuestionAnswer(
     ticketId: string,
     questionId: string,
@@ -849,6 +927,8 @@ export class ApiClient {
       audioObjectKey: nullableString(record, 'audioObjectKey'),
       audioHashSha256: nullableString(record, 'audioHashSha256'),
       status: requiredString(record, 'status', 'Phản hồi thiếu trạng thái.'),
+      recordingCount: optionalNumber(record, 'recordingCount') ?? undefined,
+      playbackUrl: nullableString(record, 'playbackUrl'),
       canRequestFollowUp: record.canRequestFollowUp === true,
     }
   }
@@ -934,7 +1014,7 @@ export class ApiClient {
       requestHeaders['Content-Type'] = 'application/json'
     }
 
-    const response = await fetch(`${this.baseUrl}${path}`, {
+    const response = await this.fetchApi(path, {
       method: options.method ?? 'GET',
       headers: requestHeaders,
       body,
@@ -987,7 +1067,7 @@ export class ApiClient {
       requestHeaders['Content-Type'] = 'application/json'
     }
 
-    const response = await fetch(`${this.baseUrl}${path}`, {
+    const response = await this.fetchApi(path, {
       method: options.method ?? 'GET',
       headers: requestHeaders,
       body,
@@ -1355,6 +1435,7 @@ function normalizeDirectVerificationStatus(value: unknown): 'NONE' | 'PENDING' |
 
 function normalizeTicket(payload: unknown): StudentWorkstationTicket {
   const record = unwrapRecord(payload, 'Vé thi tại máy trạm không hợp lệ.')
+  const examStartedAt = nullableString(record, 'examStartedAt')
   const questionsValue = record.questions
   const questions = Array.isArray(questionsValue)
     ? questionsValue.map((value) => {
@@ -1362,12 +1443,36 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
         const questionTypeCode = nullableString(question, 'questionTypeCode')
         const archetypeCode = nullableString(question, 'archetypeCode')
         const audioOnly = questionTypeCode === 'AUDIO_QA' || archetypeCode === 'AUDIO_PROMPT_ORAL'
+        const wordReading = questionTypeCode === 'READ_ALOUD_CLOZE' || archetypeCode === 'ORAL_CLOZE_READ_ALOUD'
         return {
           questionTypeCode,
           questionId: requiredString(question, 'questionId', 'Câu hỏi thiếu mã.'),
           orderIndex: requiredNumber(question, 'orderIndex', 'Câu hỏi thiếu thứ tự.'),
           title: audioOnly ? 'Nghe và trả lời' : requiredString(question, 'title', 'Câu hỏi thiếu tiêu đề.'),
-          content: audioOnly ? '' : requiredStringAllowEmpty(question, 'content', 'Câu hỏi thiếu nội dung.'),
+          maxReRecordings: optionalNumber(question, 'maxReRecordings') ?? 0,
+          allowRecordingPlayback: question.allowRecordingPlayback !== false,
+          recordingStates: examStartedAt && Array.isArray(question.recordingStates)
+            ? question.recordingStates.map(value => {
+                const state = unwrapRecord(value, 'Invalid recording state')
+                return {
+                  questionItemId: nullableString(state, 'questionItemId'),
+                  recordingCount: requiredNumber(state, 'recordingCount', 'Invalid recording count'),
+                  selectedTakeNumber: optionalNumber(state, 'selectedTakeNumber') ?? undefined,
+                  isFinalized: state.isFinalized === true,
+                  takes: Array.isArray(state.takes) ? state.takes.map(raw => {
+                    const take = unwrapRecord(raw, 'Invalid recording')
+                    return {
+                      takeNumber: requiredNumber(take, 'takeNumber', 'Invalid take number'),
+                      playbackUrl: nullableString(take, 'playbackUrl'),
+                    }
+                  }) : [],
+                  playbackUrl: nullableString(state, 'playbackUrl'),
+                }
+              }) : [],
+          content: audioOnly || (wordReading && Array.isArray(question.items) && question.items.length &&
+            !(typeof question.content === 'string' && /\[\d+:[A-Za-z'-]*_+\]/.test(question.content))) ? '' : (examStartedAt ? requiredString : requiredStringAllowEmpty)(
+            question, 'content', 'Câu hỏi thiếu nội dung.',
+          ),
           bloomLevel: requiredString(question, 'bloomLevel', 'Câu hỏi thiếu Bloom.'),
           difficulty: requiredString(question, 'difficulty', 'Câu hỏi thiếu độ khó.'),
           imageUrl: audioOnly ? null : nullableString(question, 'imageUrl'),
@@ -1409,6 +1514,11 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     endTime: requiredString(record, 'endTime', 'Vé thi thiếu giờ kết thúc.'),
     shiftStatus: requiredString(record, 'shiftStatus', 'Vé thi thiếu trạng thái ca.'),
     sessionTitle: requiredString(record, 'sessionTitle', 'Vé thi thiếu tên kỳ thi.'),
+    examDistributionMode: record.examDistributionMode === 'SHARED_PER_SHIFT'
+      || record.examDistributionMode === 'UNIQUE_PER_STUDENT'
+      || record.examDistributionMode === 'LEGACY'
+      ? record.examDistributionMode
+      : null,
     courseCode: nullableString(record, 'courseCode'),
     courseName: nullableString(record, 'courseName'),
     hasCheckInPhoto: record.hasCheckInPhoto === true,
@@ -1454,7 +1564,8 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     examAttemptType: nullableString(record, 'examAttemptType'),
     followUps: normalizeFollowUps(record.followUps),
     sessionSetId: nullableString(record, 'sessionSetId'),
-    examStartedAt: nullableString(record, 'examStartedAt'),
+    resumeState: nullableString(record, 'resumeState'),
+    examStartedAt,
     examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
     remainingExamSeconds: optionalNumber(record, 'remainingExamSeconds') ?? null,
     activeSectionId: nullableString(record, 'activeSectionId'),
@@ -1629,15 +1740,15 @@ function normalizeHeartbeatResponse(payload: unknown): KioskHeartbeatResponse {
     deviceUnlockRequired: record.deviceUnlockRequired === true,
     shouldTerminateExam: record.shouldTerminateExam === true || record.isSuspended === true,
     notice: nullableString(record, 'notice'),
-    examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
+    examDeadlineUtc: record.examDeadlineUtc === undefined ? undefined : nullableString(record, 'examDeadlineUtc'),
     remainingExamSeconds: optionalNumber(record, 'remainingExamSeconds') ?? null,
-    activeSectionId: nullableString(record, 'activeSectionId'),
+    activeSectionId: record.activeSectionId === undefined ? undefined : nullableString(record, 'activeSectionId'),
     activeSectionDeadlineUtc: nullableString(record, 'activeSectionDeadlineUtc'),
     activeSectionRemainingSeconds: optionalNumber(record, 'activeSectionRemainingSeconds') ?? null,
     sectionStates: normalizeSectionStates(record.sectionStates),
-    activeSlotId: nullableString(record, 'activeSlotId'),
-    activeSlotDeadlineUtc: nullableString(record, 'activeSlotDeadlineUtc'),
-    activeSlotRemainingSeconds: optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
+    activeSlotId: record.activeSlotId === undefined ? undefined : nullableString(record, 'activeSlotId'),
+    activeSlotDeadlineUtc: record.activeSlotDeadlineUtc === undefined ? undefined : nullableString(record, 'activeSlotDeadlineUtc'),
+    activeSlotRemainingSeconds: record.activeSlotRemainingSeconds === undefined ? undefined : optionalNumber(record, 'activeSlotRemainingSeconds') ?? null,
     slotStates: normalizeSlotStates(record.slotStates),
     allowMultipleDisplays: record.allowMultipleDisplays === true,
     enableFocusMonitoring: record.enableFocusMonitoring !== false,

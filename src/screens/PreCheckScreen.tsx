@@ -1,3 +1,4 @@
+import { useExamText, useExamMessage } from '../i18n/exam'
 import { DialogTransition } from '../components/DialogTransition'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
@@ -64,6 +65,8 @@ export function PreCheckScreen({
   onCameraUnavailable,
   onReturnToSignIn,
 }: PreCheckScreenProps) {
+  const t = useExamText()
+  const localize = useExamMessage()
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const objectUrlRef = useRef<string | null>(null)
@@ -128,13 +131,13 @@ export function PreCheckScreen({
         audio: false,
       })
       streamRef.current = stream
-      if (!videoRef.current) throw new Error('Không thể mở khung xem camera.')
+      if (!videoRef.current) throw new Error(t('Không thể mở khung xem camera.', 'The camera preview could not open.'))
       videoRef.current.srcObject = stream
       await videoRef.current.play()
       setCameraActive(true)
     } catch (error) {
       stopCamera()
-      const detail = error instanceof Error ? error.message : 'Không thể sử dụng camera.'
+      const detail = error instanceof Error ? error.message : t('Không thể sử dụng camera.', 'Camera unavailable.')
       setCameraError(detail)
     } finally {
       setCameraBusy(false)
@@ -157,7 +160,7 @@ export function PreCheckScreen({
       stopCamera()
     } catch (error) {
       stopCamera()
-      setCameraError(error instanceof Error ? error.message : 'Không thể chụp ảnh.')
+      setCameraError(error instanceof Error ? error.message : t('Không thể chụp ảnh.', 'Could not take a photo.'))
     } finally {
       setCameraBusy(false)
     }
@@ -168,7 +171,7 @@ export function PreCheckScreen({
     setCameraBusy(true)
     setPhotoUploadError('')
     try {
-      if (!onUploadCheckInPhoto) throw new Error('Chức năng lưu ảnh chưa sẵn sàng.')
+      if (!onUploadCheckInPhoto) throw new Error(t('Chức năng lưu ảnh chưa sẵn sàng.', 'Photo upload is unavailable.'))
       await onUploadCheckInPhoto(capturedPhoto)
       setPhotoAccepted(true)
       setPreviewUrl('')
@@ -189,7 +192,7 @@ export function PreCheckScreen({
     setCameraBusy(true)
     setDirectVerificationError('')
     try {
-      if (!onCameraUnavailable) throw new Error('Không thể ghi nhận trạng thái camera.')
+      if (!onCameraUnavailable) throw new Error(t('Không thể ghi nhận trạng thái camera.', 'Could not report the camera status.'))
       await onCameraUnavailable(cameraError)
       stopCamera()
       clearLocalPreview()
@@ -205,7 +208,7 @@ export function PreCheckScreen({
   const clampedDb = Math.max(0, Math.min(100, micLevel))
   const selectedMicrophoneName =
     audioDevices.find((device) => device.deviceId === selectedAudioDeviceId)?.label ??
-    'Chưa phát hiện microphone'
+    t('Chưa phát hiện microphone', 'No microphone detected')
 
   const effectiveDisplayCount = Math.max(displayCount, securitySnapshot?.displayCount ?? 1)
   const agent = securitySnapshot?.windowsAgent ?? null
@@ -214,27 +217,27 @@ export function PreCheckScreen({
 
   const envIssues: string[] = []
   if (effectiveDisplayCount > 1 && !allowMultipleDisplays) {
-    envIssues.push(`Đang kết nối ${effectiveDisplayCount} màn hình (yêu cầu chỉ dùng 1 màn hình).`)
+    envIssues.push(t(`Đang kết nối ${effectiveDisplayCount} màn hình (yêu cầu chỉ dùng 1 màn hình).`, `${effectiveDisplayCount} displays connected. Only one display is allowed.`))
   }
   if (windowsAgentMissing) {
     envIssues.push(
-      'Không kết nối được tác nhân giám sát Windows (Oes.WindowsAgent). Không thể xác minh môi trường thi an toàn.',
+      t('Không kết nối được tác nhân giám sát Windows (Oes.WindowsAgent). Không thể xác minh môi trường thi an toàn.', 'Cannot connect to Oes.WindowsAgent. The exam environment could not be verified.'),
     )
   }
   if (agent?.remoteControlDetected && agent.remoteControlProcesses.length > 0) {
-    envIssues.push(`Đang chạy phần mềm điều khiển từ xa: ${agent.remoteControlProcesses.join(', ')}.`)
+    envIssues.push(t(`Đang chạy phần mềm điều khiển từ xa: ${agent.remoteControlProcesses.join(', ')}.`, `Remote control software detected: ${agent.remoteControlProcesses.join(', ')}.`))
   }
   if (agent?.vmDetected && agent.vmIndicators.length > 0) {
-    envIssues.push(`Phát hiện môi trường máy ảo: ${agent.vmIndicators.join(', ')}.`)
+    envIssues.push(t(`Phát hiện môi trường máy ảo: ${agent.vmIndicators.join(', ')}.`, `Virtual machine detected: ${agent.vmIndicators.join(', ')}.`))
   }
   if (agent && agent.disallowedProcesses.length > 0) {
-    envIssues.push(`Đang mở ứng dụng không được phép: ${agent.disallowedProcesses.join(', ')}.`)
+    envIssues.push(t(`Đang mở ứng dụng không được phép: ${agent.disallowedProcesses.join(', ')}.`, `Disallowed applications are running: ${agent.disallowedProcesses.join(', ')}.`))
   }
   if (agent?.keyboardLockdownRequested && !agent.keyboardLockdownActive) {
     envIssues.push(
       agent.keyboardLockdownError
-        ? `Không thể bật khóa bàn phím an toàn: ${agent.keyboardLockdownError}.`
-        : 'Không thể bật khóa bàn phím an toàn. Hãy báo Giám thị.',
+        ? t(`Không thể bật khóa bàn phím an toàn: ${agent.keyboardLockdownError}.`, `Could not lock the keyboard: ${agent.keyboardLockdownError}.`)
+        : t('Không thể bật khóa bàn phím an toàn. Hãy báo Giám thị.', 'Could not lock the keyboard. Contact your proctor.'),
     )
   }
 
@@ -244,15 +247,15 @@ export function PreCheckScreen({
   return (
     <section className="card precheck-card" aria-labelledby="precheck-heading">
       <div className="screen-header">
-        <h2 className="screen-title" id="precheck-heading">Kiểm tra microphone</h2>
+        <h2 className="screen-title" id="precheck-heading">{t('Kiểm tra microphone', 'Microphone check')}</h2>
       </div>
 
       {cameraCheckEnabled ? <div className="camera-check-panel" aria-labelledby="camera-check-title">
         <div className="camera-check-heading">
           <div>
-            <h3 id="camera-check-title">Ảnh điểm danh</h3>
+            <h3 id="camera-check-title">{t('Ảnh điểm danh', 'Check-in photo')}</h3>
           </div>
-          {photoAccepted ? <span className="camera-status is-ready">Đã xác nhận</span> : null}
+          {photoAccepted ? <span className="camera-status is-ready">{t('Đã xác nhận', 'Confirmed')}</span> : null}
         </div>
 
         <video
@@ -261,68 +264,68 @@ export function PreCheckScreen({
           muted
           playsInline
         />
-        {previewUrl && !photoAccepted ? <img className="camera-preview" src={previewUrl} alt="Ảnh điểm danh của sinh viên" /> : null}
+        {previewUrl && !photoAccepted ? <img className="camera-preview" src={previewUrl} alt={t('Ảnh điểm danh của sinh viên', 'Student check-in photo')} /> : null}
 
         {photoAccepted ? (
           <div className="camera-accepted-summary" role="status">
             <span aria-hidden="true">✓</span>
             <div>
-              <strong>Đã xác nhận ảnh điểm danh</strong>
-              <p>Ảnh đã được lưu để Giám thị đối chiếu.</p>
+              <strong>{t('Đã xác nhận ảnh điểm danh', 'Check-in photo confirmed')}</strong>
+              <p>{t('Ảnh đã được lưu để Giám thị đối chiếu.', 'Your photo has been saved for the proctor to verify.')}</p>
             </div>
           </div>
         ) : null}
 
         {cameraError ? (
           <p className="camera-error" role="alert">
-            Không thể sử dụng camera. Hãy kiểm tra quyền camera hoặc báo Giám thị.
-            <span className="camera-error-detail">{cameraError}</span>
+            {t('Không thể sử dụng camera. Hãy kiểm tra quyền camera hoặc báo Giám thị.', 'Camera unavailable. Check camera permissions or contact your proctor.')}
+            <span className="camera-error-detail">{localize(cameraError)}</span>
           </p>
         ) : null}
         {photoUploadError ? (
           <p className="camera-error" role="alert">
-            Chưa thể lưu ảnh. Hãy thử lại hoặc chụp lại.
-            <span className="camera-error-detail">{photoUploadError}</span>
+            {t('Chưa thể lưu ảnh. Hãy thử lại hoặc chụp lại.', 'Could not save the photo. Try again or take another photo.')}
+            <span className="camera-error-detail">{localize(photoUploadError)}</span>
           </p>
         ) : null}
         {directVerificationError ? (
           <p className="camera-error" role="alert">
-            Chưa thể gửi yêu cầu đối chiếu trực tiếp. Hãy thử lại hoặc báo Giám thị.
-            <span className="camera-error-detail">{directVerificationError}</span>
+            {t('Chưa thể gửi yêu cầu đối chiếu trực tiếp. Hãy thử lại hoặc báo Giám thị.', 'Could not request in-person verification. Try again or contact your proctor.')}
+            <span className="camera-error-detail">{localize(directVerificationError)}</span>
           </p>
         ) : null}
-        {directVerificationPending ? <p className="camera-fallback" role="status">Đang chờ Giám thị xác nhận đối chiếu trực tiếp…</p> : null}
-        {directVerificationConfirmed ? <p className="camera-fallback" role="status">Giám thị đã xác nhận đối chiếu trực tiếp.</p> : null}
+        {directVerificationPending ? <p className="camera-fallback" role="status">{t('Đang chờ Giám thị xác nhận đối chiếu trực tiếp…', 'Waiting for your proctor to verify your identity…')}</p> : null}
+        {directVerificationConfirmed ? <p className="camera-fallback" role="status">{t('Giám thị đã xác nhận đối chiếu trực tiếp.', 'Your proctor has verified your identity.')}</p> : null}
 
         <div className="camera-actions">
           {hasCheckInPhoto && !photoAccepted && !directVerificationConfirmed ? (
             <button className="btn btn-secondary" type="button" onClick={keepSavedPhoto} disabled={busy || cameraBusy}>
-              Giữ ảnh đã lưu
+              {t('Giữ ảnh đã lưu', 'Keep saved photo')}
             </button>
           ) : null}
           {!photoSealed && !directVerificationConfirmed && !cameraActive && !previewUrl ? (
             <button className="btn btn-secondary" type="button" onClick={startCamera} disabled={busy || cameraBusy}>
-              {cameraBusy ? 'Đang mở camera…' : photoAccepted ? 'Chụp lại ảnh điểm danh' : 'Mở camera'}
+              {cameraBusy ? t('Đang mở camera…', 'Opening camera…') : photoAccepted ? t('Chụp lại ảnh điểm danh', 'Retake check-in photo') : t('Mở camera', 'Open camera')}
             </button>
           ) : null}
           {!directVerificationConfirmed && cameraActive ? (
             <button className="btn btn-primary" type="button" onClick={capturePhoto} disabled={busy || cameraBusy}>
-              Chụp ảnh
+              {t('Chụp ảnh', 'Take photo')}
             </button>
           ) : null}
           {!directVerificationConfirmed && capturedPhoto && !photoAccepted ? (
             <button className="btn btn-primary" type="button" onClick={() => setShowPhotoConfirm(true)} disabled={busy || cameraBusy}>
-              Dùng ảnh này
+              {t('Dùng ảnh này', 'Use this photo')}
             </button>
           ) : null}
           {!directVerificationConfirmed && previewUrl && !photoAccepted ? (
             <button className="btn btn-secondary" type="button" onClick={startCamera} disabled={busy || cameraBusy}>
-              Chụp lại
+              {t('Chụp lại', 'Retake')}
             </button>
           ) : null}
           {cameraError && checkInPhotoPolicy === 'REQUIRED_WITH_PROCTOR_FALLBACK' && !directVerificationPending ? (
             <button className="btn btn-secondary" type="button" onClick={requestDirectVerification} disabled={busy || cameraBusy}>
-              Yêu cầu Giám thị đối chiếu
+              {t('Yêu cầu Giám thị đối chiếu', 'Request in-person verification')}
             </button>
           ) : null}
         </div>
@@ -331,9 +334,9 @@ export function PreCheckScreen({
       <DialogTransition>{showPhotoConfirm && capturedPhoto ? (
         <div className="section-modal-backdrop" role="presentation">
           <div className="section-modal" role="dialog" aria-modal="true" aria-labelledby="photo-confirm-title">
-            <p className="practice-buffer-eyebrow">Xác nhận ảnh điểm danh</p>
-            <h2 id="photo-confirm-title">Sử dụng ảnh này?</h2>
-            {previewUrl && <img className="photo-confirm-preview" src={previewUrl} alt="Ảnh điểm danh vừa chụp" />}
+            <p className="practice-buffer-eyebrow">{t('Xác nhận ảnh điểm danh', 'Confirm check-in photo')}</p>
+            <h2 id="photo-confirm-title">{t('Sử dụng ảnh này?', 'Use this photo?')}</h2>
+            {previewUrl && <img className="photo-confirm-preview" src={previewUrl} alt={t('Ảnh điểm danh vừa chụp', 'New check-in photo')} />}
             <div className="section-modal-actions">
               <button
                 className="btn btn-ghost"
@@ -344,7 +347,7 @@ export function PreCheckScreen({
                   void startCamera()
                 }}
               >
-                Chụp lại
+                {t('Chụp lại', 'Retake')}
               </button>
               <button
                 className="btn btn-primary"
@@ -352,7 +355,7 @@ export function PreCheckScreen({
                 disabled={cameraBusy || busy}
                 onClick={() => void acceptPhoto()}
               >
-                {cameraBusy ? 'Đang lưu…' : 'Xác nhận'}
+                {cameraBusy ? t('Đang lưu…', 'Saving…') : t('Xác nhận', 'Confirm')}
               </button>
             </div>
           </div>
@@ -361,7 +364,7 @@ export function PreCheckScreen({
 
       <div className="mic-panel">
         <div className="field mic-device-field">
-          <span className="field-label">Chọn microphone</span>
+          <span className="field-label">{t('Chọn microphone', 'Choose a microphone')}</span>
           <details className="mic-device-picker" id="audio-device">
             <summary
               className={`field-input ${busy || testingMic || audioDevices.length === 0 ? 'is-disabled' : ''}`}
@@ -370,7 +373,7 @@ export function PreCheckScreen({
               {selectedMicrophoneName}
             </summary>
             {audioDevices.length > 0 ? (
-              <div className="mic-device-options" role="listbox" aria-label="Chọn microphone">
+              <div className="mic-device-options" role="listbox" aria-label={t('Chọn microphone', 'Choose a microphone')}>
                 {audioDevices.map((device, index) => (
                   <button
                     key={device.deviceId || `default-${index}`}
@@ -396,18 +399,18 @@ export function PreCheckScreen({
           <div className="mic-check-copy">
             <div className="mic-check-title">
               <span className="mic-status-dot" aria-hidden="true" />
-              <strong>{microphoneReady ? 'Micro đã sẵn sàng' : testingMic ? 'Đang kiểm tra tín hiệu' : 'Kiểm tra microphone'}</strong>
+              <strong>{microphoneReady ? t('Micro đã sẵn sàng', 'Microphone ready') : testingMic ? t('Đang kiểm tra tín hiệu', 'Checking signal') : t('Kiểm tra microphone', 'Microphone check')}</strong>
             </div>
             <p title={selectedMicrophoneName}>
               {microphoneReady
-                ? `${selectedMicrophoneName} · Đã thu được giọng`
+                ? t(`${selectedMicrophoneName} · Đã thu được giọng`, `${selectedMicrophoneName} · Voice detected`)
                 : testingMic
-                  ? 'Thời lượng nhận diện giọng nói khoảng 2 giây.'
-                  : 'Chưa kiểm tra'}
+                  ? t('Thời lượng nhận diện giọng nói khoảng 2 giây.', 'Voice detection takes about two seconds.')
+                  : t('Chưa kiểm tra', 'Not tested')}
             </p>
           </div>
           <button className="btn btn-secondary" type="button" onClick={onTest} disabled={busy || testingMic}>
-            {testingMic ? 'Đang nghe…' : microphoneReady ? 'Kiểm tra lại' : 'Kiểm tra'}
+            {testingMic ? t('Đang nghe…', 'Listening…') : microphoneReady ? t('Kiểm tra lại', 'Test again') : t('Kiểm tra', 'Test')}
           </button>
         </div>
 
@@ -415,7 +418,7 @@ export function PreCheckScreen({
           <div
             className="mic-level-bars"
             role="progressbar"
-            aria-label="Mức âm thanh microphone"
+            aria-label={t('Mức âm thanh microphone', 'Microphone level')}
             aria-valuenow={clampedDb}
             aria-valuemin={0}
             aria-valuemax={100}
@@ -431,7 +434,7 @@ export function PreCheckScreen({
 
       {!recordingFormatSupported ? (
         <div className="env-alert" role="alert">
-          <strong>Không thể ghi âm. Hãy báo Giám thị.</strong>
+          <strong>{t('Không thể ghi âm. Hãy báo Giám thị.', 'Unable to record. Contact your proctor.')}</strong>
         </div>
       ) : null}
 
@@ -439,8 +442,8 @@ export function PreCheckScreen({
         <div className="env-alert" role="alert">
           <strong>
             {enforceStrictEnv
-              ? 'Quay về đăng nhập và tắt các ứng dụng chạy nền.'
-              : 'Môi trường thử nghiệm có cảnh báo.'}
+              ? t('Quay về đăng nhập và tắt các ứng dụng chạy nền.', 'Return to sign-in and close background applications.')
+              : t('Môi trường thử nghiệm có cảnh báo.', 'Test environment warnings')}
           </strong>
           <ul>
             {envIssues.map((issue) => <li key={issue}>{issue}</li>)}
@@ -451,7 +454,7 @@ export function PreCheckScreen({
             disabled={busy || scanningEnvironment}
             onClick={() => void onRefreshEnvironment()}
           >
-            {scanningEnvironment ? 'Đang quét lại…' : 'Tôi đã đóng ứng dụng — kiểm tra lại'}
+            {scanningEnvironment ? t('Đang quét lại…', 'Scanning…') : t('Tôi đã đóng ứng dụng — kiểm tra lại', 'I have closed the applications. Check again')}
           </button>
         </div>
       ) : null}
@@ -464,7 +467,7 @@ export function PreCheckScreen({
             disabled={busy}
             onClick={onReturnToSignIn}
           >
-            Quay về đăng nhập
+            {t('Quay về đăng nhập', 'Back to sign-in')}
           </button>
         ) : null}
         <button
@@ -481,7 +484,7 @@ export function PreCheckScreen({
           }
           onClick={onCheckIn}
         >
-          Hoàn tất kiểm tra và vào phòng chờ →
+          {t('Hoàn tất kiểm tra và vào phòng chờ →', 'Enter waiting room →')}
         </button>
       </div>
     </section>

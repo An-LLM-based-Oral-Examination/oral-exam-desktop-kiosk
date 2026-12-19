@@ -1,3 +1,4 @@
+import { recordAnswerReceipt } from './submission-receipts'
 import {
   ApiClient,
   ApiProblemError,
@@ -12,6 +13,7 @@ import {
   buildTurnDraftKey,
   deletePendingAntiCheatLog,
   deleteTurnDraft,
+  takeBackupKey,
   loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
   saveTurnDraft,
@@ -31,6 +33,7 @@ import type {
   TurnDraftStage,
 } from '../types/offline-draft.types'
 import { retryOnce, sha256HexAndBase64 } from '../utils/crypto'
+import { supportsTakeSelection } from '../utils/recording-policy'
 import { resolveQuestionPolicy } from '../utils/question-policy'
 import { waitForDevelopmentDelay } from '../utils/development-delay'
 
@@ -60,6 +63,10 @@ export interface ExecuteTurnUploadAndSubmitParams {
   resume?: Partial<
     Pick<
       TurnDraftMetadata,
+      | 'queued'
+      | 'reviewCount'
+      | 'selectedTakeNumber'
+      | 'expectedRecordingCount'
       | 'draftKey'
       | 'stage'
       | 'objectKey'
@@ -83,6 +90,9 @@ export interface FlushPendingTurnDraftsParams {
     | 'getTicketState'
   >
   ticket: StudentWorkstationTicket
+  queuedOnly?: boolean
+  onAccepted?: (draft: TurnDraft, answer: SubmitQuestionAnswerResponse) => void
+  onTakeAccepted?: (key: string, count: number, audio: Blob) => void
   requestFollowUp: boolean
   nowMs?: number
   onDraftsCountChange?: (count: number) => void
@@ -125,6 +135,7 @@ async function uploadAudioWith412Recovery(
   authorization: AudioUploadAuthorization,
   audio: Blob,
   usedCachedAuthorization: boolean,
+  expectedRecordingCount: number | undefined,
   onAuthorizationRefreshed: (fresh: AudioUploadAuthorization) => Promise<void>,
 ): Promise<AudioUploadAuthorization> {
   const putAudio = (authz: AudioUploadAuthorization) => apiClient.uploadAudio(authz, audio)
@@ -137,6 +148,7 @@ async function uploadAudioWith412Recovery(
         followUpIndex,
         sha256Base64,
         questionItemId,
+        expectedRecordingCount,
       ),
     )
     await onAuthorizationRefreshed(freshAuthorization)
@@ -248,11 +260,14 @@ export async function executeTurnUploadAndSubmit({
     uploadAuthorization = null
   }
 
-  const saveStage = async () => {
+  const localCount = resume?.reviewCount
+  const enableTakeSelection = !localCount && supportsTakeSelection(question, followUpIndex)
+    && (resume?.expectedRecordingCount ?? 0) > 0
+  const saveStage = async (key = draftKey) => {
     const nowIso = new Date(Date.now()).toISOString()
     await saveTurnDraft({
       metadata: {
-        draftKey,
+        draftKey: key,
         ticketId: ticket.id,
         shiftId: ticket.shiftId,
         studentId: ticket.studentId,
@@ -274,6 +289,10 @@ export async function executeTurnUploadAndSubmit({
         uploadAuthorization,
         recordingLeaseToken,
         stage,
+        queued: resume?.queued,
+        reviewCount: localCount,
+        selectedTakeNumber: resume?.selectedTakeNumber ?? localCount,
+        expectedRecordingCount: resume?.expectedRecordingCount,
         createdAt,
         updatedAt: nowIso,
       },
@@ -298,6 +317,7 @@ export async function executeTurnUploadAndSubmit({
             followUpIndex,
             sha256Base64,
             questionItemId,
+            resume?.expectedRecordingCount,
           ),
         )
         recordingLeaseToken = uploadAuthorization.recordingLeaseToken ?? recordingLeaseToken
@@ -316,6 +336,7 @@ export async function executeTurnUploadAndSubmit({
         uploadAuthorization,
         audio,
         usedCachedAuthorization,
+        resume?.expectedRecordingCount,
         async (freshAuthorization) => {
           uploadAuthorization = freshAuthorization
           recordingLeaseToken = freshAuthorization.recordingLeaseToken ?? recordingLeaseToken
@@ -333,6 +354,8 @@ export async function executeTurnUploadAndSubmit({
 
     const response = await retryOnce(() =>
       apiClient.submitQuestionAnswer(ticket.id, questionId, {
+        ...(localCount ? { localRecordingCount: localCount, confirmedTakeNumber: resume?.selectedTakeNumber ?? localCount }
+          : enableTakeSelection ? { enableTakeSelection } : {}),
         followUpIndex,
         parentSubmissionId,
         questionItemId,
@@ -345,9 +368,20 @@ export async function executeTurnUploadAndSubmit({
         isManuallyEdited,
         recordingLeaseToken,
       }),
+      // A replacement already has a durable upload. Reuse that same lease after a short disconnect.
+      enableTakeSelection ? 4000 : 600,
     )
 
+    if (response.audioHashSha256 && response.audioHashSha256.toLowerCase() !== sha256) {
+      throw new Error('Audio receipt mismatch')
+    }
+    if (response.ticketId !== ticket.id || response.questionId !== questionId || response.followUpIndex !== followUpIndex ||
+        (response.questionItemId ?? null) !== (questionItemId ?? null)) throw new Error('Unexpected audio receipt')
+    await recordAnswerReceipt(ticket.id, draftKey, digestPair.hex, response.submissionId)
     stage = 'ANSWER_SUBMITTED'
+    if (enableTakeSelection && response.recordingCount) {
+      await saveStage(takeBackupKey(draftKey, response.recordingCount)).catch(() => undefined)
+    }
     await deleteTurnDraft(draftKey)
     return response
   } catch (turnError) {
@@ -368,6 +402,9 @@ export async function flushPendingTurnDraftsQueue({
   apiClient,
   ticket,
   requestFollowUp,
+  onTakeAccepted,
+  onAccepted,
+  queuedOnly,
   nowMs = Date.now(),
   onDraftsCountChange,
   onByodConflict,
@@ -380,9 +417,10 @@ export async function flushPendingTurnDraftsQueue({
 
   for (const draft of drafts) {
     const { metadata, audio } = draft
+    if (queuedOnly && !metadata.queued) continue
+    if (metadata.reviewCount && requestFollowUp && !metadata.queued) continue
     if (audio.size === 0) {
-      await deleteTurnDraft(metadata.draftKey)
-      continue
+      throw new Error('Empty recording · Vui lòng báo Giám thị.')
     }
 
     let answerResult: SubmitQuestionAnswerResponse
@@ -403,6 +441,10 @@ export async function flushPendingTurnDraftsQueue({
         timeSpentSeconds: metadata.timeSpentSeconds,
         nowMs,
         resume: {
+          queued: metadata.queued,
+          reviewCount: metadata.reviewCount,
+          selectedTakeNumber: metadata.selectedTakeNumber,
+          expectedRecordingCount: metadata.expectedRecordingCount,
           draftKey: metadata.draftKey,
           stage: metadata.stage,
           objectKey: metadata.objectKey,
@@ -417,13 +459,16 @@ export async function flushPendingTurnDraftsQueue({
     } catch (turnError) {
       if (isSubmissionAlreadyExistsError(turnError)) {
         const state = await apiClient.getTicketState(ticket.id)
-        const wasAccepted = state.followUps.some(
+        const wasAccepted = state.followUps.find(
           (submission) =>
+            metadata.sha256 && submission.audioHashSha256 === metadata.sha256 &&
             submission.questionId === metadata.questionId &&
             submission.followUpIndex === metadata.followUpIndex &&
             (submission.questionItemId ?? null) === (metadata.questionItemId ?? null),
         )
         if (wasAccepted) {
+          await recordAnswerReceipt(ticket.id, metadata.draftKey, metadata.sha256!, wasAccepted.submissionId)
+          onAccepted?.(draft, { ...wasAccepted, ticketId: ticket.id, status: "RECORDED", canRequestFollowUp: false } as SubmitQuestionAnswerResponse)
           await deleteTurnDraft(metadata.draftKey)
           const remainingAfterReplay = await loadTicketTurnDrafts(ticket.id)
           onDraftsCountChange?.(remainingAfterReplay.length)
@@ -431,7 +476,6 @@ export async function flushPendingTurnDraftsQueue({
         }
       }
       if (isSectionLockedError(turnError)) {
-        await deleteTurnDraft(metadata.draftKey)
         await onSectionLocked?.(metadata.sectionId ?? null, turnError)
         const remainingAfterLockedSection = await loadTicketTurnDrafts(ticket.id)
         onDraftsCountChange?.(remainingAfterLockedSection.length)
@@ -452,6 +496,7 @@ export async function flushPendingTurnDraftsQueue({
       throw turnError
     }
 
+    onAccepted?.(draft, answerResult)
     const hasSubsequentFollowUpDraft = drafts.some(
       (candidate) =>
         candidate.metadata.questionId === metadata.questionId &&
@@ -460,9 +505,13 @@ export async function flushPendingTurnDraftsQueue({
     )
 
     const question = ticket.questions.find((candidate) => candidate.questionId === metadata.questionId)
+    if (!metadata.reviewCount && supportsTakeSelection(question, metadata.followUpIndex) && answerResult.recordingCount) {
+      onTakeAccepted?.(metadata.draftKey, answerResult.recordingCount, audio)
+      continue
+    }
     const questionPolicy = question ? resolveQuestionPolicy(question, ticket) : null
     if (
-      requestFollowUp &&
+      !metadata.queued && requestFollowUp &&
       questionPolicy?.hasFollowUp === true &&
       answerResult.canRequestFollowUp &&
       !hasSubsequentFollowUpDraft

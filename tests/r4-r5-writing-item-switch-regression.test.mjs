@@ -242,14 +242,14 @@ test('R4/R5 regression: switching sub-items within multi-item TEXT_WRITING befor
     kioskApi: {
       getRuntimeInfo: async () => ({
         appName: 'Oral Exam Desktop Kiosk',
-        appVersion: '0.2.0',
+        appVersion: '0.3.0',
         isPackaged: false,
         isKioskMode: false,
         altTabTestMode: false,
         platform: 'win32',
         apiBaseUrl: 'http://127.0.0.1:5000/api/v1',
         deviceId: 'oes-win-regtest111222333444',
-        kioskVersion: 'desktop-kiosk-0.2.0',
+        kioskVersion: 'desktop-kiosk-0.3.0',
         displayCount: 1,
         isFullscreen: true,
         windowsAgentAvailable: true,

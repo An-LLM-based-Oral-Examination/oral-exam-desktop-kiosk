@@ -29,6 +29,10 @@ export interface TurnDraftMetadata {
   sha256Base64?: string | null
   uploadAuthorization?: AudioUploadAuthorization | null
   recordingLeaseToken?: string | null
+  expectedRecordingCount?: number
+  queued?: boolean
+  reviewCount?: number
+  selectedTakeNumber?: number
   stage: TurnDraftStage
   createdAt: string
   updatedAt: string
@@ -47,6 +51,7 @@ export interface TurnDraft {
 }
 
 export interface LocalWritingDraft {
+  sealedAt?: string
   ticketId: string
   questionId: string
   questionItemId: string | null

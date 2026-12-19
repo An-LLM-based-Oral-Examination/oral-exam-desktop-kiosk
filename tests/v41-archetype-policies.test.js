@@ -184,7 +184,8 @@ function createInteractiveDom() {
       this.isContentEditable = false
     }
     get value() { return this._value }
-    set value(v) { this._value = String(v ?? '') }
+    set defaultValue(value) { if (!this._dirty) this._value = String(value ?? '') }
+    set value(v) { this._dirty = true; this._value = String(v ?? '') }
     get textContent() { return this.childNodes.map((c) => c.textContent ?? '').join('') }
     set textContent(v) {
       for (const c of [...this.childNodes]) this.removeChild(c)
@@ -409,9 +410,9 @@ test('QuestionStimulusPanel displays audio play counter and disables button when
       onPlayMedia: async () => {},
     }),
   )
-  assert.match(activeHtml, /Đã nghe 1 \/ 2 lượt/)
+  assert.match(activeHtml, /Còn 1\/2 lượt nghe/)
   assert.match(activeHtml, /Phát âm thanh \(còn 1 lượt\)/)
-  assert.doesNotMatch(activeHtml, /<button[^>]*disabled=""[^>]*>.*Phát âm thanh/)
+  assert.doesNotMatch(activeHtml, /<button[^>]*disabled=""[^>]*aria-label="Phát âm thanh/)
 
   const exhaustedHtml = renderToStaticMarkup(
     React.createElement(QuestionStimulusPanel, {
@@ -427,9 +428,9 @@ test('QuestionStimulusPanel displays audio play counter and disables button when
       onPlayMedia: async () => {},
     }),
   )
-  assert.match(exhaustedHtml, /Đã nghe 2 \/ 2 lượt/)
-  assert.match(exhaustedHtml, /Đã hết lượt nghe/)
-  assert.match(exhaustedHtml, /<button[^>]*disabled=""[^>]*>.*Đã hết lượt nghe/)
+  assert.match(exhaustedHtml, /Còn 0\/2 lượt nghe/)
+  assert.match(exhaustedHtml, /Phát âm thanh \(còn 0 lượt\)/)
+  assert.match(exhaustedHtml, /<button[^>]*disabled=""[^>]*aria-label="Phát âm thanh \(còn 0 lượt\)/)
 
   const unlimitedHtml = renderToStaticMarkup(
     React.createElement(QuestionStimulusPanel, {
@@ -446,7 +447,7 @@ test('QuestionStimulusPanel displays audio play counter and disables button when
     }),
   )
   assert.match(unlimitedHtml, /Nghe âm thanh/)
-  assert.doesNotMatch(unlimitedHtml, /Đã nghe .* lượt/)
+  assert.doesNotMatch(unlimitedHtml, /Còn .* lượt nghe/)
 })
 
 test('prep countdown and prep locks are removed even when prepSeconds > 0, mic & audio are immediately enabled, and keepStimulusVisible: false hides only once recording or answering starts', async () => {
@@ -680,6 +681,7 @@ test('allowNotepad renders collapsible per-slot scratchpad and clears cleanly on
     imageUrl: null,
     imageDescription: null,
     archetypeCode: 'STIMULUS_MULTI_ORAL',
+    questionTypeCode: 'LISTENING_SPEAKING',
     allowNotepad: true,
     items: [],
   }
@@ -695,14 +697,9 @@ test('allowNotepad renders collapsible per-slot scratchpad and clears cleanly on
       root.render(React.createElement(ExamScreen, makeExamProps(slotAQuestion)))
     })
 
-    const toggleBtn = dom.findButton(container, 'Bảng ghi chú nháp (không chấm điểm)')
-    assert.ok(toggleBtn)
-    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
-
-    await act(async () => { dom.click(toggleBtn) })
-    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
-
-    const textareaA = dom.findTextarea(container, 'Bảng ghi chú nháp')
+    const details = dom.findAll(container, n => n.tagName === 'DETAILS')[0]
+    assert.ok(details && !details.open)
+    const textareaA = dom.findTextarea(container, 'Ghi chú cá nhân')
     assert.ok(textareaA)
     await act(async () => { dom.type(textareaA, 'Key point for Slot A') })
     assert.equal(textareaA.value, 'Key point for Slot A')
@@ -711,7 +708,7 @@ test('allowNotepad renders collapsible per-slot scratchpad and clears cleanly on
     await act(async () => {
       root.render(React.createElement(ExamScreen, makeExamProps(slotBQuestion)))
     })
-    const textareaB = dom.findTextarea(container, 'Bảng ghi chú nháp')
+    const textareaB = dom.findTextarea(container, 'Ghi chú cá nhân')
     assert.equal(textareaB.value, '')
     await act(async () => { dom.type(textareaB, 'Notes for Slot B') })
 
@@ -719,7 +716,7 @@ test('allowNotepad renders collapsible per-slot scratchpad and clears cleanly on
     await act(async () => {
       root.render(React.createElement(ExamScreen, makeExamProps(slotAQuestion)))
     })
-    assert.equal(dom.findTextarea(container, 'Bảng ghi chú nháp').value, 'Key point for Slot A')
+    assert.equal(dom.findTextarea(container, 'Ghi chú cá nhân').value, 'Key point for Slot A')
 
     // Change ticket.id (next student) -> wipes all notes and collapses scratchpad
     await act(async () => {
@@ -730,11 +727,8 @@ test('allowNotepad renders collapsible per-slot scratchpad and clears cleanly on
         ),
       )
     })
-    assert.equal(dom.findTextarea(container, 'Bảng ghi chú nháp').value, '')
-    assert.equal(
-      dom.findButton(container, 'Bảng ghi chú nháp (không chấm điểm)').getAttribute('aria-expanded'),
-      'false',
-    )
+    assert.equal(dom.findTextarea(container, 'Ghi chú cá nhân').value, '')
+    assert.ok(!dom.findAll(container, n => n.tagName === 'DETAILS')[0].open)
 
     await act(async () => { root.unmount() })
   } finally {
@@ -1214,8 +1208,8 @@ test('Cloze Read-Aloud, Oral Reproduction, and AI Role-Play render dedicated cal
   const path = require('node:path')
   assert.equal(
     existsSync(path.resolve(process.cwd(), 'src/components/RoleplayCard.tsx')),
-    false,
-    'Dead RoleplayCard.tsx must stay removed while ExamScreen renders .exam-roleplay-stage',
+    true,
+    'RoleplayCard renders the localized role and situation',
   )
 
   const roleplayFollowUpHtml = renderToStaticMarkup(
@@ -1249,7 +1243,7 @@ test('Cloze Read-Aloud, Oral Reproduction, and AI Role-Play render dedicated cal
     ),
   )
   assert.match(roleplayFollowUpHtml, /Lượt 2 \/ 3/)
-  assert.match(roleplayFollowUpHtml, /AI Giám khảo · Lượt 2\/3/)
+  assert.match(roleplayFollowUpHtml, /Product Manager · Lượt 2 \/ 3/)
   assert.match(roleplayFollowUpHtml, /What if traffic spikes tonight\?/)
   assert.match(roleplayFollowUpHtml, /We can deploy read replicas first\./)
 })
@@ -1585,10 +1579,9 @@ test('Unified RAM-only notepad is keyed by (ticketId, slotId), clears on ticket 
   const screenSource = readFileSync(new URL('../src/screens/ExamScreen.tsx', import.meta.url), 'utf8')
   const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 
-  // Both listening (.pen-notes) and non-listening (.exam-scratchpad) share notepadKey = `${ticket.id}:${question.structureSlotId ?? question.questionId}`
-  assert.match(screenSource, /const notepadKey = `\$\{ticket\.id\}:\$\{question\.structureSlotId \?\? question\.questionId\}`/)
-  assert.match(screenSource, /useEffect\(\(\) => \{\s*setNotepadByKey\(\{\}\)\s*setNotepadOpen\(false\)\s*\}, \[ticket\.id\]\)/)
-  assert.doesNotMatch(screenSource, /const \[notes,\s*setNotes\]/)
+  assert.match(screenSource, /const noteKey = \[ticket\.id, question\.structureSlotId \?\? question\.questionId\]/)
+  assert.match(screenSource, /setNotes\(\{\}\), \[ticket\.id, ticket\.activeSectionId\]/)
+  assert.match(screenSource, /listening && question\.allowNotepad/)
   assert.doesNotMatch(appSource, /notepad|scratchpad/i)
 
   // Listening mode renders unified .pen-notes bound to notepadValue and wipes on ticket change
@@ -1712,7 +1705,7 @@ test('QuestionStimulusPanel calls audio.play() before onCommitMediaPlay so NotAl
       )
     })
 
-    const playBtn = dom.findButton(container, 'Phát âm thanh (còn 2 lượt)')
+    const playBtn = dom.findAll(container, (n) => n.getAttribute?.('aria-label') === 'Phát âm thanh (còn 2 lượt)')[0]
     assert.ok(playBtn, 'Play button should be rendered')
     await act(async () => {
       dom.click(playBtn)
@@ -1858,7 +1851,7 @@ test('QuestionStimulusPanel pauses, resets currentTime, exits playing state, and
         root.render(renderPanel(false))
       })
 
-      const playBtn = dom.findButton(container, 'Phát âm thanh (còn 2 lượt)')
+      const playBtn = dom.findAll(container, (n) => n.getAttribute?.('aria-label') === 'Phát âm thanh (còn 2 lượt)')[0]
       assert.ok(playBtn)
       await act(async () => {
         dom.click(playBtn)
@@ -1873,7 +1866,7 @@ test('QuestionStimulusPanel pauses, resets currentTime, exits playing state, and
       assert.equal(audioInst.currentTime, 0, 'Audio currentTime must reset to 0')
       assert.ok(audioInst.removedAttrs.includes('src'))
       assert.equal(playingHistory.at(-1), false, 'Must exit playing state')
-      assert.ok(dom.findButton(container, 'Phát âm thanh (còn 2 lượt)'), 'Button must exit loading/playing state')
+      assert.ok(dom.findAll(container, (n) => n.getAttribute?.('aria-label') === 'Phát âm thanh (còn 2 lượt)')[0], 'Button must exit loading/playing state')
       assert.doesNotMatch(container.textContent, /Đang phát…/)
       assert.ok(
         container.textContent.includes(expectedErr.message),
@@ -1894,4 +1887,33 @@ test('QuestionStimulusPanel pauses, resets currentTime, exits playing state, and
     globalThis.URL = originals.URL
     globalThis.IS_REACT_ACT_ENVIRONMENT = originals.IS_REACT_ACT_ENVIRONMENT
   }
+})
+
+test('Workstation tickets retain the assigned distribution mode without inferring it from the course', async () => {
+  const originalFetch = globalThis.fetch
+  try {
+    const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+    for (const mode of ['SHARED_PER_SHIFT', 'UNIQUE_PER_STUDENT', 'LEGACY', undefined, 'UNKNOWN']) {
+      globalThis.fetch = async () => Response.json(makeTicket({ courseCode: 'ENT402', examDistributionMode: mode }))
+      const ticket = await client.getCurrentTicket()
+      assert.equal(ticket.examDistributionMode, mode && mode !== 'UNKNOWN' ? mode : null)
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Shared papers keep prompt audio caches separate for each ticket', async () => {
+  const memoryCache = new Map()
+  const item = { id: 'same-item', promptTtsAudioKey: 'same-prompt' }
+  const reads = []
+  const loadPreCachedBlob = async (ticketId) => {
+    reads.push(ticketId)
+    return new Blob([ticketId])
+  }
+  for (const ticketId of ['a', 'b', 'a']) {
+    const { blob } = await resolveItemPromptAudio({ ticketId, item, memoryCache, loadPreCachedBlob })
+    assert.equal(await blob.text(), ticketId)
+  }
+  assert.deepEqual(reads, ['a', 'b'])
 })

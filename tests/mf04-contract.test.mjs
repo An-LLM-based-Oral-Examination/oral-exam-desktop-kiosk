@@ -89,7 +89,7 @@ test('MF-04 renderer enforces per-turn SHA-256 audio verification, follow-up flo
   assert.match(combinedSource, /submitQuestionAnswer/)
   assert.match(combinedSource, /requestNextFollowUp/)
   assert.match(appSource, /followUpResponse\.isProcessing/)
-  assert.match(appSource, /FOLLOW_UP_WAIT_BUDGET_MS = 15_000/)
+  assert.match(appSource, /getFollowUpWaitBudgetMs/)
   assert.match(appSource, /while \(followUpResponse\.isProcessing && Date\.now\(\) < followUpWaitDeadlineMs\)/)
   assert.match(appSource, /useKioskHeartbeat/)
   assert.match(appSource, /useAntiCheatMonitor/)
@@ -97,7 +97,7 @@ test('MF-04 renderer enforces per-turn SHA-256 audio verification, follow-up flo
   assert.match(appSource, /setScreen\('sign-in'\)/)
   assert.match(cryptoSource, /SHA-256/)
   assert.match(appSource, /submittedStatuses\.has\(response\.status\)/)
-  assert.match(appSource, /clearTicketDrafts\(ticket\.id\)/)
+  assert.match(appSource, /reconcileSubmission\(ticketId, serverNow\(\), unresolved\)/)
   assert.match(submittedSource, /không hiển thị điểm/i)
   assert.match(blockedSource, /Vui lòng giữ nguyên trạng thái máy và báo ngay cho Giám thị/)
 })
@@ -114,10 +114,10 @@ test('MF-04 recovery syncs ticket state from server and clears local evidence af
     source,
     /isDisciplinaryOrAuditedStatus = \(status: string\): boolean => status === 'LOCKED' \|\| status === 'AUDITED'/,
   )
-  assert.match(source, /clearTicketDrafts\(ticket\.id\)/)
+  assert.match(source, /reconcileSubmission\(ticketId, serverNow\(\), unresolved\)/)
 })
 
-test('MF-04 anti-cheat shields focus losses below lockThreshold and locks the session on the 4th strike by default', async () => {
+test('MF-04 anti-cheat shields focus loss and applies the ticket threshold', async () => {
   const source = await read('src/App.tsx')
   assert.match(source, /DEFAULT_WINDOW_BLUR_LOCK_THRESHOLD = 4/)
   assert.match(source, /blurCountRef\.current \+= 1/)

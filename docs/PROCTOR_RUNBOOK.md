@@ -14,7 +14,7 @@
 
 | Hiện tượng trên máy sinh viên | Sinh viên thực hiện | Giám thị thực hiện | Chuyển Cán bộ Khảo thí khi | Hệ thống hiện có |
 | --- | --- | --- | --- | --- |
-| `Quay về đăng nhập và tắt các ứng dụng chạy nền.` | Quay về đăng nhập; đóng ứng dụng bị cấm; mở lại luồng kiểm tra | Kiểm tra Task Manager, phần mềm điều khiển từ xa, máy ảo và màn hình phụ | Cần cho phép nhiều màn hình phục vụ demo, Agent vẫn báo lỗi sau khi máy đã sạch hoặc cần đổi máy | Windows Agent quét tiến trình, VM/RDP/remote control/màn hình; pre-check chặn điểm danh trong chế độ nghiêm ngặt |
+| `Quay về đăng nhập và tắt các ứng dụng chạy nền.` | Quay về đăng nhập; đóng ứng dụng bị cấm; mở lại luồng kiểm tra | Kiểm tra Task Manager, phần mềm điều khiển từ xa, máy ảo và màn hình phụ | Agent vẫn báo lỗi sau khi đã đóng ứng dụng bị cấm và ngắt màn hình phụ, hoặc cần đổi máy | Windows Agent quét tiến trình, VM/RDP/remote control/màn hình; pre-check chặn điểm danh trong chế độ nghiêm ngặt |
 | `Không thể ghi âm. Hãy báo Giám thị.` | Không điểm danh; giữ màn hình kiểm tra | Chọn đúng micro, kiểm tra quyền Windows, kết nối lại thiết bị rồi cho kiểm tra lại | Phải đổi máy hoặc vé đã bị khóa với thiết bị cũ | Pre-check fail-closed nếu codec/micro không dùng được |
 | `Ca thi chưa bắt đầu. Vui lòng chờ Giám thị.` | Chờ tại phòng thi | Đối chiếu giờ, trạng thái ca và việc phát đề | Ca đúng giờ nhưng chưa mở/phát đề | Lobby tự lấy lại trạng thái; Khảo thí quản lý lịch và phát đề |
 | `Không thể tải âm thanh. Hãy thử lại hoặc báo Giám thị.` | Thử lại một lần; không bắt đầu bài khi vẫn lỗi | Kiểm tra mạng và ghi thời điểm/object bài thi liên quan từ log vận hành | Nhiều máy cùng lỗi hoặc thử lại vẫn thất bại | Media được tải trước và mã hóa; nút bắt đầu bị khóa khi cache lỗi |

@@ -186,30 +186,6 @@ Mỗi thay đổi Backend phục vụ Desktop phải cập nhật file này tron
 5. Success case, failure case và test đã chạy.
 6. Trạng thái `IMPLEMENTED`, `TESTED`, `E2E PASS` hoặc `BLOCKED` riêng biệt.
 
-# Bổ sung 2026-12-07 — Chính sách nhiều màn hình theo ca thi
-
-## Lý do thay đổi Backend
-
-Kiosk mặc định chặn máy có nhiều hơn một màn hình. Một số buổi demo hoặc phòng thi được phê duyệt cần dùng nhiều màn hình, nhưng ngoại lệ phải do Cán bộ Khảo thí quyết định và không được làm yếu các kiểm tra máy ảo, điều khiển từ xa hoặc process bị cấm.
-
-## Thay đổi
-
-- Thêm API đọc `GET /api/v1/official-exams/shifts/{shiftId}/kiosk-environment-policy` cho `student`, `proctor`, `examination_officer`.
-- Thêm API cập nhật `PUT /api/v1/official-exams/shifts/{shiftId}/kiosk-environment-policy` chỉ cho `examination_officer`.
-- Heartbeat trả thêm `allowMultipleDisplays` và không sinh cảnh báo `MULTI_MONITOR` khi ngoại lệ của đúng ca đang bật.
-- Mọi lần cập nhật được ghi `AuditLog` với giá trị cũ/mới và người thao tác.
-- Web quản trị ca thi có công tắc bật/tắt, ghi rõ phạm vi chỉ áp dụng cho ca hiện tại.
-
-## Dữ liệu và migration
-
-Không thêm bảng, cột hoặc migration. Chính sách dùng bảng `system_configs` hiện hữu với khóa `OfficialExam:{shiftId}:AllowMultipleDisplays`. Khi chưa có khóa hoặc Backend không đọc được cấu hình, Kiosk mặc định `false` để giữ fail-closed.
-
-## Móc nối Desktop
-
-- Sau khi lấy vé, Desktop đọc chính sách của `shiftId` trước khi vào pre-check.
-- `PreCheckScreen` và `useAntiCheatMonitor` chỉ bỏ tín hiệu nhiều màn hình khi `allowMultipleDisplays=true`.
-- Heartbeat cập nhật lại chính sách trong phiên, nên thay đổi từ Cán bộ Khảo thí được áp dụng mà không cần đăng nhập lại.
-
 # Bổ sung 2026-12-07 — UX-07 chính sách mất focus và môi trường nghiêm trọng
 
 ## Lý do thay đổi Backend
@@ -229,7 +205,6 @@ Desktop có thể tự che nội dung hoặc khóa cục bộ, nhưng client kh�
 - Lần mất focus đầu: `App.tsx` che toàn bộ đề và chặn tương tác; `useAntiCheatMonitor` bỏ lớp che khi cửa sổ visible/focus trở lại. Đồng hồ thi vẫn chạy.
 - Lần mất focus thứ hai: Desktop dừng microphone và khóa cục bộ ngay, không chờ round-trip mạng; log được gửi hoặc xếp hàng để Backend khóa vé theo cùng ngưỡng.
 - VM, phần mềm điều khiển từ xa hoặc mất Windows Agent: Desktop khóa ngay và gửi sự kiện tương ứng để Backend ghi log, audit và khóa vé.
-- Ngoại lệ nhiều màn hình vẫn là cấu hình riêng theo ca do Cán bộ Khảo thí quản lý; UX-07 không làm yếu kiểm tra VM, remote-control hay Agent.
 
 ## Dữ liệu và tương thích
 

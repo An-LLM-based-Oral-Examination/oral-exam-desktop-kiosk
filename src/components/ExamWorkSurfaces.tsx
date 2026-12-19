@@ -1,3 +1,4 @@
+import { useExamText } from '../i18n/exam'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ExamIcon } from './ExamIcon'
 
@@ -16,6 +17,7 @@ export function clampExamSplitShare(share: number, width: number) {
 
 /** Presentation-only split sizing. Answer state and persistence remain in ExamScreen. */
 export function ExamWorkSurfaces({ resizable, collapsed = false, initialShare = DEFAULT_SHARE, children }: { resizable: boolean; collapsed?: boolean; initialShare?: number; children: readonly [ReactNode, ReactNode] }) {
+  const t = useExamText()
   const rootRef = useRef<HTMLDivElement>(null)
   const pointerRef = useRef<number | null>(null)
   const [share, setShare] = useState(initialShare)
@@ -41,9 +43,9 @@ export function ExamWorkSurfaces({ resizable, collapsed = false, initialShare = 
     style={resizable ? { gridTemplateColumns: `minmax(0, ${collapsed ? 0 : share}%) ${collapsed ? 0 : HANDLE_WIDTH}px minmax(320px, 1fr)` } : undefined}>
     {children[0]}
     <div className="exam-pane-resizer" hidden={!resizable} role="separator" aria-orientation="vertical"
-      aria-label="Điều chỉnh độ rộng đề bài và câu trả lời" aria-controls="exam-question-pane exam-answer-pane"
+      aria-label={t('Điều chỉnh độ rộng đề bài và câu trả lời', 'Resize the prompt and answer areas')} aria-controls="exam-question-pane exam-answer-pane"
       aria-valuemin={Math.floor(bounds.min)} aria-valuemax={Math.ceil(bounds.max)} aria-valuenow={Math.round(share)}
-      aria-valuetext={`Độ rộng vùng đề ${Math.round(share)}%`}
+      aria-valuetext={t(`Độ rộng vùng đề ${Math.round(share)}%`, `Prompt width ${Math.round(share)}%`)}
       tabIndex={resizable ? 0 : -1}
       onDoubleClick={() => setShare(DEFAULT_SHARE)}
       onKeyDown={(event) => {

@@ -91,12 +91,26 @@ export function canRequestFollowUpForActiveScope(
   nowMs: number,
 ): boolean {
   if (!canRequestFollowUpForActiveSection(ticket, nowMs)) return false
-  if (!ticket.activeSlotId) return true
-  const activeSlot = ticket.slotStates?.find(
-    (slot) => slot.slotId === ticket.activeSlotId || slot.status === 'IN_PROGRESS',
-  )
-  if (!activeSlot?.deadlineUtc) return true
-  return remainingSecondsUntil(activeSlot.deadlineUtc, nowMs) >= 15
+  return getFollowUpWaitBudgetMs(ticket, nowMs, true) >= 15_000
+}
+
+// Backend allows 15s for generation plus 12s for STT when the answer has no transcript.
+export function getFollowUpWaitBudgetMs(
+  ticket: StudentWorkstationTicket,
+  nowMs: number,
+  hasTranscript: boolean,
+): number {
+  const slot = ticket.activeSlotId
+    ? ticket.slotStates?.find(s => s.slotId === ticket.activeSlotId)
+    : undefined
+  const deadlines = [
+    getExamDeadlineMs(ticket),
+    validTimestamp(getActiveSectionState(ticket)?.deadlineUtc),
+    ticket.activeSlotId ? validTimestamp(slot?.deadlineUtc ?? ticket.activeSlotDeadlineUtc) : null,
+  ]
+  const budget = hasTranscript ? 15_000 : 27_000 + 2_000 // Allow for audio request transport.
+  return deadlines.reduce<number>((remaining, deadline) =>
+    deadline === null ? remaining : Math.min(remaining, Math.max(0, deadline - nowMs)), budget)
 }
 
 export function requiresSectionAdvanceConfirmation(unansweredQuestionCount: number): boolean {

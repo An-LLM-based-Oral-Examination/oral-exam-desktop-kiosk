@@ -107,7 +107,7 @@ test('audio player pauses and resumes the same play and stops on unmount', async
   const require = createRequire(import.meta.url)
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
-  const { QuestionStimulusPanel } = require('../node_modules/.tmp/test-dist/components/QuestionStimulusPanel.js')
+  const { QuestionStimulusPanel, PausedPlaybackContext, releaseAudio } = require('../node_modules/.tmp/test-dist/components/QuestionStimulusPanel.js')
   const dom = createFakeDomForRuntime()
   const originals = { document: globalThis.document, window: globalThis.window, Audio: globalThis.Audio, act: globalThis.IS_REACT_ACT_ENVIRONMENT }
   const revoke = URL.revokeObjectURL
@@ -126,10 +126,14 @@ test('audio player pauses and resumes the same play and stops on unmount', async
   const container = dom.doc.createElement('div'); dom.doc.body.appendChild(container)
   const rootInstance = createRoot(container)
   try {
-    await act(async () => rootInstance.render(React.createElement(QuestionStimulusPanel, {
-      audioObjectKey: 'audio', submittedItemIds: new Set(), submittedItemAnswers: {}, playingMedia: false,
-      interactionBusy: false, onPlayMedia: async () => { requests += 1; return 'blob:test' },
-    })))
+    const paused = new Map()
+    const showPlayer = () => rootInstance.render(React.createElement(React.StrictMode, null,
+      React.createElement(PausedPlaybackContext.Provider, { value: paused },
+        React.createElement(QuestionStimulusPanel, {
+          playbackId: 'listening', audioObjectKey: 'audio', submittedItemIds: new Set(), submittedItemAnswers: {}, playingMedia: false,
+          interactionBusy: false, onPlayMedia: async () => { requests += 1; return 'blob:test' },
+        }))))
+    await act(async () => showPlayer())
     const button = () => dom.findAll(container, (node) => node.tagName === 'BUTTON')[0]
     await act(async () => { await dom.clickEl(button()); await Promise.resolve() })
     assert.equal(requests, 1); assert.equal(audio.paused, false)
@@ -137,9 +141,16 @@ test('audio player pauses and resumes the same play and stops on unmount', async
     assert.match(container.textContent, /00:15/); assert.match(container.textContent, /02:05/)
     assert.equal(dom.findAll(container, (node) => node.tagName === 'INPUT').length, 0)
     await act(async () => dom.clickEl(button())); assert.equal(audio.paused, true)
+    await act(async () => rootInstance.render(null))
+    assert.equal(paused.size, 1)
+    await act(async () => showPlayer())
+    assert.match(container.textContent, /00:15/)
+    assert.equal(paused.size, 0)
     await act(async () => { await dom.clickEl(button()); await Promise.resolve() })
     assert.equal(audio.paused, false); assert.equal(requests, 1)
-    await act(async () => rootInstance.unmount()); assert.equal(audio.paused, true); assert.equal(revoked, 1)
+    await act(async () => rootInstance.unmount())
+    paused.forEach(releaseAudio)
+    assert.equal(audio.paused, true); assert.equal(revoked, 1)
   } finally {
     URL.revokeObjectURL = revoke
     globalThis.document = originals.document; globalThis.window = originals.window
@@ -149,8 +160,8 @@ test('audio player pauses and resumes the same play and stops on unmount', async
 
 test('completed main items keep the recording panel available for an active follow-up', () => {
   const question = {
-    questionId: 'q-follow-up', orderIndex: 1, title: 'Audio prompt', content: 'Explain your solution',
-    archetypeCode: 'AUDIO_PROMPT_ORAL', inputMode: 'VoiceWithTranscriptEdit',
+    questionId: 'q-follow-up', orderIndex: 1, title: 'Follow up', content: 'Explain your solution',
+    archetypeCode: 'STIMULUS_MULTI_ORAL', inputMode: 'VoiceWithTranscriptEdit',
     items: [{ id: 'item-1', orderIndex: 1, promptText: 'Main item' }],
   }
   const completed = {
@@ -210,7 +221,7 @@ test('DK-1: ExamScreen renders Audio, sub-items, and opt-in allowNotepad scratch
     ),
   )
   assert.match(audioPromptHtml, /Nghe âm thanh/)
-  assert.match(audioPromptHtml, /Bảng ghi chú nháp \(không chấm điểm\)/)
+  assert.doesNotMatch(audioPromptHtml, /pen-notes|textarea/)
   assert.match(audioPromptHtml, /Nguyễn Văn A/)
   assert.match(audioPromptHtml, /SE180001/)
   assert.match(audioPromptHtml, /aria-label="Tổng thời gian còn lại của bài thi">30:00/)
@@ -296,11 +307,11 @@ test('DK-12: photo confirmation hides the accepted preview and offers an explici
   assert.match(source, /Đã xác nhận ảnh điểm danh/)
 })
 
-test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps textarea editable, and uses 3s local / 45s server cadence', () => {
-  assert.equal(WRITING_LOCAL_DEBOUNCE_MS, 3_000)
+test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps textarea editable, and uses 500ms local / 15s server cadence', () => {
+  assert.equal(WRITING_LOCAL_DEBOUNCE_MS, 500)
   assert.ok(
-    WRITING_SERVER_SYNC_INTERVAL_MS >= 45_000 && WRITING_SERVER_SYNC_INTERVAL_MS <= 60_000,
-    `Expected server sync interval between 45s and 60s, got ${WRITING_SERVER_SYNC_INTERVAL_MS}`,
+    WRITING_SERVER_SYNC_INTERVAL_MS === 15_000,
+    `Expected server sync interval 15s, got ${WRITING_SERVER_SYNC_INTERVAL_MS}`,
   )
 
   const writingQuestion = {
@@ -335,6 +346,12 @@ test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps texta
   assert.ok(editableTextarea.length > 0, 'Writing textarea must render')
   assert.doesNotMatch(editableTextarea, /\bdisabled\b/, 'Textarea must NOT be disabled during background sync or non-finalizing busy state')
 
+  const switchingHtml = renderToStaticMarkup(React.createElement(WritingAnswerPanel, {
+    value: 'During navigation', transitioning: true, busy: true, finalizing: false,
+    submitted: false, onChange() {}, onSubmit() {},
+  }))
+  assert.match(switchingHtml, /<textarea[^>]*disabled=""/)
+
   // When finalizingWriting is true, textarea IS disabled
   const finalizingHtml = renderToStaticMarkup(
     React.createElement(
@@ -355,7 +372,7 @@ test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps texta
   assert.ok(backgroundBranchEnd > 0)
   const backgroundBranch = saveBody.slice(0, backgroundBranchEnd)
   assert.doesNotMatch(backgroundBranch, /setBusy\(true\)/, 'Background writing auto-save must never toggle setBusy(true)')
-  assert.match(backgroundBranch, /lastSyncedWritingHashByKeyRef\.current\.get\(draftKey\) === digest\.hex/)
+  assert.match(backgroundBranch, /lastSyncedWritingHashByKeyRef\.current\.get\(key\) !== local\.contentHash/)
   assert.match(saveBody, /setFinalizingWriting\(true\)/)
   assert.match(saveBody, /setFinalizingWriting\(false\)/)
 
@@ -611,7 +628,7 @@ test('Copy & v4.1 compliance: concise section confirmation, BYOD seat/room wordi
   const intervalIdx = examSource.lastIndexOf('WRITING_SERVER_SYNC_INTERVAL_MS')
   assert.ok(intervalIdx > 0)
   const intervalEffectStart = examSource.lastIndexOf('useEffect(() => {', intervalIdx)
-  const intervalEffectEnd = examSource.indexOf('}, [hasSavedWritingDraft, isOnline', intervalIdx)
+  const intervalEffectEnd = examSource.indexOf('}, [sealedWriting, writingRecoveryKey, hasSavedWritingDraft, isOnline', intervalIdx)
   assert.ok(intervalEffectStart >= 0 && intervalEffectEnd > intervalEffectStart)
   const intervalEffect = examSource.slice(intervalEffectStart, intervalEffectEnd)
   assert.match(intervalEffect, /let cancelled = false/)
@@ -1467,7 +1484,7 @@ test('AUDITED and LOCKED ticket statuses route to BlockedScreen (not SubmittedSc
   }
 })
 
-test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and completeActiveSection(MANUAL_NEXT) finalize active recording without deadlocking', async () => {
+test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and completeActiveSection(MANUAL_NEXT) finalize a pending transcript after recording stops', async () => {
   const require = createRequire(import.meta.url)
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
@@ -1891,7 +1908,7 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
         questionItemId: null,
         followUpIndex: 0,
         audioObjectKey: `kiosk/${qId}.webm`,
-        audioHashSha256: 'a'.repeat(64),
+        audioHashSha256: JSON.parse(init.body).audioHashSha256,
         status: 'RECORDED',
         canRequestFollowUp: false,
       })
@@ -1983,13 +2000,6 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
       await new Promise((r) => setTimeout(r, 20))
     })
 
-    // Start recording on Slot 1 (VoiceWithTranscriptEdit) and advance fakePerfNow >= 2s
-    await act(async () => {
-      dom.clickEl(dom.findButton(container, 'Ghi âm'))
-      await new Promise((r) => setTimeout(r, 25))
-    })
-    fakePerfNow += 2_500
-
     const waitUntilInAct = async (predicate, label) => {
       for (let attempt = 0; attempt < 100 && !predicate(); attempt += 1) {
         await act(async () => {
@@ -1999,7 +2009,16 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
       assert.ok(predicate(), `Timed out waiting for: ${label}`)
     }
 
-    // Click "Sang Bài kế tiếp →" while recording -> confirm dialog -> must finalize q-1 WITHOUT deadlocking in transcriptReviewPending
+    async function stopRecordingBeforeAdvance(label) {
+      assert.ok(dom.findButton(container, label).disabled)
+      await act(async () => { dom.clickEl(dom.findButton(container, 'Dừng')) })
+      await waitUntilInAct(() => Boolean(dom.findButton(container, 'Xác nhận và lưu câu trả lời')), 'review pending')
+    }
+    // Await the recording state before advancing the fake clock, as on Slot 2.
+    await act(async () => { dom.clickEl(dom.findButton(container, 'Ghi âm')) })
+    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Dừng')), 'recording active on Slot 1')
+    fakePerfNow += 2_500
+    await stopRecordingBeforeAdvance('Sang Bài kế tiếp')
     await act(async () => {
       const nextSlotBtn = dom.findButton(container, 'Sang Bài kế tiếp')
       assert.ok(
@@ -2010,9 +2029,9 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
       )
       dom.clickEl(nextSlotBtn)
     })
-    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Xác nhận sang Bài kế tiếp')), 'confirm next slot dialog')
+    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Xác nhận sang bài kế tiếp')), 'confirm next slot dialog')
     await act(async () => {
-      dom.clickEl(dom.findButton(container, 'Xác nhận sang Bài kế tiếp'))
+      dom.clickEl(dom.findButton(container, 'Xác nhận sang bài kế tiếp'))
     })
     await waitUntilInAct(
       () =>
@@ -2028,14 +2047,15 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
     await act(async () => {
       dom.clickEl(dom.findButton(container, 'Ghi âm'))
     })
-    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Hoàn thành Phần')), 'recording active on Slot 2')
+    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Dừng')), 'recording active on Slot 2')
     fakePerfNow += 2_500
+    await stopRecordingBeforeAdvance('Hoàn thành Phần')
     await act(async () => {
       dom.clickEl(dom.findButton(container, 'Hoàn thành Phần'))
     })
-    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Xác nhận hoàn thành Phần')), 'confirm complete section dialog')
+    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Xác nhận hoàn thành phần')), 'confirm complete section dialog')
     await act(async () => {
-      dom.clickEl(dom.findButton(container, 'Xác nhận hoàn thành Phần'))
+      dom.clickEl(dom.findButton(container, 'Xác nhận hoàn thành phần'))
     })
     await waitUntilInAct(
       () =>
