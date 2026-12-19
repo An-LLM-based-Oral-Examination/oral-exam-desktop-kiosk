@@ -61,3 +61,18 @@ jobs:
         uses: wagoid/commitlint-github-action@v6
         with:
           configFile: commitlint.config.mjs
+
+  required-gate:
+    name: Enterprise CI Gate (Required)
+    if: always() && github.event_name == 'pull_request'
+    needs: [desktop-kiosk-ci, commitlint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require successful kiosk verification and commit lint
+        env:
+          KIOSK_RESULT: ${{ needs.desktop-kiosk-ci.result }}
+          LINT_RESULT: ${{ needs.commitlint.result }}
+        run: |
+          echo "Desktop=$KIOSK_RESULT commitlint=$LINT_RESULT"
+          test "$KIOSK_RESULT" = success && test "$LINT_RESULT" = success
