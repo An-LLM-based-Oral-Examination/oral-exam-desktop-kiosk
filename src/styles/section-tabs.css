@@ -33,19 +33,10 @@
   padding: 0 18px;
   border-radius: 12px 12px 0 0;
 }
-.task-tab span {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  border-radius: 12px;
-  padding: 3px 8px;
-  font-size: 12px;
-  background: #d6e5f8;
-  font-variant-numeric: tabular-nums;
-}
+
 .task-tab[aria-current] { background: #fff; color: #164c9a; }
-.task-tab[aria-current] span { background: #eaf3ff; }
-.task-tab span[data-complete=true] { background: #d6f5eb; color: #076049; }
+
+
 .task-tab[aria-current]::before, .task-tab[aria-current]::after {
   content: '';
   position: absolute;
@@ -81,7 +72,15 @@
   .section-tabs button { transition: background-color 150ms ease, color 150ms ease; }
   .task-questions { animation: reveal-questions 160ms ease-out; }
   @keyframes reveal-questions {
-    from { opacity: .5; transform: translateY(-3px); }
-    to { opacity: 1; transform: translateY(0); }
+    from { opacity: .5; }
+    to { opacity: 1; }
   }
 }
+
+
+
+.task-tabs .task-tab { gap: 6px; }
+.task-tabs .task-tab:not([aria-current])[data-complete=false] { background: #ffdeb2; color: #793707; box-shadow: inset 0 3px #e17b19; }
+.task-tabs .task-tab:not([aria-current])[data-complete=true] { background: #d6f5eb; color: #076049; }
+.task-tabs .task-tab[aria-current] { background: white; color: #164c9a; box-shadow: inset 0 3px #2463c9; }
+.task-tabs .task-tab[data-complete=true] svg { color: #087952; }
