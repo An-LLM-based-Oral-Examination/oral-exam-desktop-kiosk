@@ -1,6 +1,6 @@
 .annotation-text { display: contents; user-select: text; }
 @media (min-width: 961px) {
-  [data-kind=LISTENING_SPEAKING] .annotation-text > .practice-question-prompt {
+  :is([data-kind=LISTENING_SPEAKING], [data-archetype=STIMULUS_MULTI_ORAL]:not([data-kind=READING_MULTI_ORAL]):not([data-kind=CUE_CARD_MULTI])) .annotation-text > .practice-question-prompt {
     flex: 1 1 auto;
     min-height: 110px;
     overflow-y: auto;

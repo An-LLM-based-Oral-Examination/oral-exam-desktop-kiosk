@@ -1439,8 +1439,12 @@ function App() {
       setPendingTurnDraftsCount(remainingDrafts.length)
       return response
     } catch (turnError) {
-      const remainingDrafts = await loadTicketTurnDrafts(currentTicket.id)
-      setPendingTurnDraftsCount(remainingDrafts.length)
+      try {
+        const remainingDrafts = await loadTicketTurnDrafts(currentTicket.id)
+        setPendingTurnDraftsCount(remainingDrafts.length)
+      } catch {
+        setPendingTurnDraftsCount((current) => Math.max(current, 1))
+      }
       throw turnError
     }
   }
@@ -1740,28 +1744,34 @@ function App() {
       await clearTicketDrafts(loadedTicket.id).catch(() => undefined)
       setPendingTurnDraftsCount(0)
     } else {
-      localDrafts = await loadTicketTurnDrafts(loadedTicket.id)
-      const archived = await loadTicketTurnDrafts(loadedTicket.id, true)
-      const restored: Record<string, RecordedTake> = {}
-      for (const { metadata, audio } of localDrafts) {
-        const { draftKey, reviewCount } = metadata
-        if (!reviewCount) continue
-        const options = archived.filter(d => d.metadata.draftKey.startsWith(draftKey + ':take:'))
-          .map(d => ({ takeNumber: d.metadata.reviewCount!, audio: d.audio }))
-        restored[draftKey] = { count: reviewCount, audio, reviewing: true,
-          selectedTakeNumber: metadata.selectedTakeNumber ?? reviewCount, takes: options }
+      try {
+        localDrafts = await loadTicketTurnDrafts(loadedTicket.id)
+        const archived = await loadTicketTurnDrafts(loadedTicket.id, true)
+        const restored: Record<string, RecordedTake> = {}
+        for (const { metadata, audio } of localDrafts) {
+          const { draftKey, reviewCount } = metadata
+          if (!reviewCount) continue
+          const options = archived.filter(d => d.metadata.draftKey.startsWith(draftKey + ':take:'))
+            .map(d => ({ takeNumber: d.metadata.reviewCount!, audio: d.audio }))
+          restored[draftKey] = { count: reviewCount, audio, reviewing: true,
+            selectedTakeNumber: metadata.selectedTakeNumber ?? reviewCount, takes: options }
+        }
+        for (const { metadata, audio } of archived) {
+          if (metadata.reviewCount || metadata.sectionId !== loadedTicket.activeSectionId) continue
+          const [key, number] = metadata.draftKey.split(':take:')
+          const state = loadedTicket.questions.find(q => q.questionId === metadata.questionId)
+            ?.recordingStates?.find(r => r.questionItemId === (metadata.questionItemId ?? null))
+          if (!state || state.isFinalized || !state.takes?.some(t => t.takeNumber === Number(number))) continue
+          const take = restored[key] ??= { count: state.recordingCount, selectedTakeNumber: state.selectedTakeNumber }
+          ;(take.takes ??= []).push({ takeNumber: Number(number), audio })
+        }
+        setTakes(restored)
+        setPendingTurnDraftsCount(localDrafts.length)
+      } catch (draftError) {
+        setTakes({})
+        setPendingTurnDraftsCount((current) => Math.max(current, 1))
+        setError(errorMessage(draftError))
       }
-      for (const { metadata, audio } of archived) {
-        if (metadata.reviewCount || metadata.sectionId !== loadedTicket.activeSectionId) continue
-        const [key, number] = metadata.draftKey.split(':take:')
-        const state = loadedTicket.questions.find(q => q.questionId === metadata.questionId)
-          ?.recordingStates?.find(r => r.questionItemId === (metadata.questionItemId ?? null))
-        if (!state || state.isFinalized || !state.takes?.some(t => t.takeNumber === Number(number))) continue
-        const take = restored[key] ??= { count: state.recordingCount, selectedTakeNumber: state.selectedTakeNumber }
-        ;(take.takes ??= []).push({ takeNumber: Number(number), audio })
-      }
-      setTakes(restored)
-      setPendingTurnDraftsCount(localDrafts.length)
     }
 
     if (
@@ -2436,6 +2446,46 @@ function App() {
       try {
         const isCurrentLobby = () =>
           ticketRef.current?.id === ticket.id && !examTerminatedRef.current && screenRef.current === 'lobby'
+        if (pendingStart?.ticketId !== ticket.id && window.kioskApi?.getSecuritySnapshot) {
+          const freshSnapshot = await window.kioskApi.getSecuritySnapshot(true).catch(() => null)
+          if (!isCurrentLobby()) return
+          if (freshSnapshot) {
+            setSecuritySnapshot(freshSnapshot)
+            syncClientDeviceId(freshSnapshot.deviceId)
+          }
+          if (runtimeInfo.isKioskMode && !runtimeInfo.altTabTestMode) {
+            const agent = freshSnapshot?.windowsAgent ?? null
+            const effectiveDisplays = Math.max(runtimeInfo.displayCount, freshSnapshot?.displayCount ?? 1)
+            if (effectiveDisplays > 1 && !allowMultipleDisplays) {
+              setError(`Đang kết nối ${effectiveDisplays} màn hình (yêu cầu chỉ dùng 1 màn hình). Vui lòng ngắt màn hình phụ trước khi bắt đầu làm bài.`)
+              return
+            }
+            if (runtimeInfo.platform === 'win32' && !agent) {
+              setError('Không kết nối được tác nhân giám sát Windows (Oes.WindowsAgent). Không thể xác minh môi trường thi an toàn.')
+              return
+            }
+            if (agent?.remoteControlDetected && agent.remoteControlProcesses.length > 0) {
+              setError(`Đang chạy phần mềm điều khiển từ xa: ${agent.remoteControlProcesses.join(', ')}. Vui lòng đóng trước khi bắt đầu làm bài.`)
+              return
+            }
+            if (agent?.vmDetected && agent.vmIndicators.length > 0) {
+              setError(`Phát hiện môi trường máy ảo: ${agent.vmIndicators.join(', ')}. Không thể bắt đầu làm bài.`)
+              return
+            }
+            if (agent && agent.disallowedProcesses.length > 0) {
+              setError(`Đang mở ứng dụng không được phép: ${agent.disallowedProcesses.join(', ')}. Vui lòng đóng trước khi bắt đầu làm bài.`)
+              return
+            }
+            if (agent?.keyboardLockdownRequested && !agent.keyboardLockdownActive) {
+              setError(
+                agent.keyboardLockdownError
+                  ? `Không thể bật khóa bàn phím an toàn: ${agent.keyboardLockdownError}.`
+                  : 'Không thể bật khóa bàn phím an toàn. Hãy báo Giám thị.',
+              )
+              return
+            }
+          }
+        }
         const started = pendingStart?.ticketId === ticket.id
           ? pendingStart
           : await apiClient.startExam(ticket.id)
@@ -2821,9 +2871,9 @@ function App() {
                   takes: [...(activeTake?.takes ?? []), { takeNumber: reviewCount, audio }] }
                 setTakes(current => ({ ...current, [draftKey]: preview }))
               }
-              if (reviewCount && isVoiceOnly) return null
               const savedDrafts = await loadTicketTurnDrafts(ticket.id)
               setPendingTurnDraftsCount(savedDrafts.length)
+              if (reviewCount && isVoiceOnly) return null
             } catch (error) {
               if (reviewCount) throw error
               if (answerScopeIsCurrent()) {
@@ -2876,7 +2926,8 @@ function App() {
                 const hint = activeFollowUp
                   ? `${question.title} ${activeFollowUp.prompt}`
                   : `${question.title} ${question.content}`
-                const transcription = await apiClient.transcribe(audio, hint, question.englishStt ? 'lang:en' : '')
+                const effectiveHint = question.englishStt ? 'lang:en' : hint
+                const transcription = await apiClient.transcribe(audio, effectiveHint, '')
                 rawVoiceTranscript = transcription.text.trim()
                 if (!isAutoBufferFinalize && isPromptEcho(rawVoiceTranscript, `${question.title} ${question.content}`)) {
                   await deleteTurnDraft(draftKey).catch(() => undefined)
@@ -2913,7 +2964,7 @@ function App() {
                   sha256Base64: digestPair.base64,
                   uploadAuthorization,
                   recordingLeaseToken: uploadAuthorization.recordingLeaseToken ?? null,
-                  expectedRecordingCount,
+                  expectedRecordingCount, reviewCount,
                   stage: 'UPLOAD_AUTHORIZED',
                   createdAt: nowIso,
                   updatedAt: new Date(serverNow()).toISOString(),
@@ -3631,12 +3682,16 @@ function App() {
     let objectUrl: string | null = null
 
     try {
+      const ownerQuestion = currentTicket.questions.find((q) =>
+        q.items?.some((candidate) => candidate.id === item.id),
+      ) ?? currentQuestion
+      const ttsVoiceName = ownerQuestion?.englishStt ? 'en-US-JennyNeural' : 'vi-VN-HoaiMyNeural'
       const resolved = await resolveItemPromptAudio({
         ticketId: startTicketId,
         item,
         memoryCache: itemAudioBlobCacheRef.current,
         loadPreCachedBlob: loadCachedMediaBlob,
-        synthesizeSpeech: (text, signal) => apiClient.synthesizeSpeech(text, signal),
+        synthesizeSpeech: (text, signal) => apiClient.synthesizeSpeech(text, signal, ttsVoiceName),
         signal: abortController.signal,
       })
       if (
@@ -4234,11 +4289,18 @@ function App() {
       followUpIndex,
       activeQuestionItemId,
     )
-    const existingDraft = (await loadTicketTurnDrafts(currentTicket.id))
-      .find((draft) => draft.metadata.draftKey === draftKey)
+    let existingDraft: Awaited<ReturnType<typeof loadTicketTurnDrafts>>[number] | undefined
+    try {
+      existingDraft = (await loadTicketTurnDrafts(currentTicket.id))
+        .find((draft) => draft.metadata.draftKey === draftKey)
+    } catch {
+      existingDraft = undefined
+    }
     const nowIso = new Date(serverNow()).toISOString()
     const expectedRecordingCount = existingDraft?.metadata.expectedRecordingCount ??
       recordingPolicy(question, activeQuestionItemId, followUpIndex, false, takes[draftKey]).serverCount
+    const preservedReviewCount = existingDraft?.metadata.reviewCount
+    const preservedSelectedTakeNumber = existingDraft?.metadata.selectedTakeNumber
     if (!existingDraft) {
       await saveTurnDraft({
         metadata: {
@@ -4260,6 +4322,8 @@ function App() {
           isManuallyEdited: false,
           objectKey: null,
           expectedRecordingCount,
+          reviewCount: preservedReviewCount,
+          selectedTakeNumber: preservedSelectedTakeNumber,
           sha256: digest.hex,
           sha256Base64: digest.base64,
           uploadAuthorization: null,
@@ -4269,7 +4333,7 @@ function App() {
           updatedAt: nowIso,
         },
         audio,
-      })
+      }, false)
     }
     const uploadAuthorization = existingDraft?.metadata.uploadAuthorization ??
       await apiClient.createQuestionAudioUploadAuthorization(
@@ -4303,15 +4367,21 @@ function App() {
         sha256Base64: digest.base64,
         uploadAuthorization,
         expectedRecordingCount,
+        reviewCount: preservedReviewCount,
+        selectedTakeNumber: preservedSelectedTakeNumber,
         recordingLeaseToken: existingDraft?.metadata.recordingLeaseToken ?? uploadAuthorization.recordingLeaseToken ?? null,
         stage: existingDraft?.metadata.stage ?? 'UPLOAD_AUTHORIZED',
         createdAt: existingDraft?.metadata.createdAt ?? nowIso,
         updatedAt: nowIso,
       },
       audio,
-    })
-    const savedDrafts = await loadTicketTurnDrafts(currentTicket.id)
-    setPendingTurnDraftsCount(savedDrafts.length)
+    }, false)
+    try {
+      const savedDrafts = await loadTicketTurnDrafts(currentTicket.id)
+      setPendingTurnDraftsCount(savedDrafts.length)
+    } catch {
+      setPendingTurnDraftsCount((current) => Math.max(current, 1))
+    }
     pendingTranscriptAudioRef.current = null
     pendingTimestampsRef.current = null
     setTranscriptReviewPending(false)
@@ -4342,11 +4412,35 @@ function App() {
         : 'Đang lưu câu trả lời và chuyển sang Bài tiếp theo.')
       await flushActiveWritingDraftBeforeTransition(currentTicket, true)
       if (reason === 'SLOT_TIMEOUT') {
-        if (!completeQuestionPromiseRef.current) {
+        const inFlightTurn = completeQuestionPromiseRef.current
+        if (inFlightTurn) {
+          let inFlightTimeoutId: number | undefined
+          try {
+            await Promise.race([
+              inFlightTurn.catch(() => undefined),
+              new Promise<void>((resolve) => {
+                inFlightTimeoutId = window.setTimeout(resolve, 4_000)
+              }),
+            ])
+          } finally {
+            if (inFlightTimeoutId !== undefined) window.clearTimeout(inFlightTimeoutId)
+          }
+        } else {
           await sealActiveVoiceDraftForSlotTimeout(currentTicket)
-          // Start replay independently. Slot navigation must not wait for STT/upload;
-          // a locked-slot response keeps the encrypted journal for later reconciliation.
-          void flushPendingTurnDrafts(currentTicket, false).catch(() => undefined)
+          // Flush sealed drafts before locking the slot to prevent 409 SLOT_LOCKED races,
+          // capped at 4s inside the 5s server grace window so slow networks never stall slot navigation.
+          const flushPromise = flushPendingTurnDrafts(currentTicket, false).catch(() => undefined)
+          let flushTimeoutId: number | undefined
+          try {
+            await Promise.race([
+              flushPromise,
+              new Promise<void>((resolve) => {
+                flushTimeoutId = window.setTimeout(resolve, 4_000)
+              }),
+            ])
+          } finally {
+            if (flushTimeoutId !== undefined) window.clearTimeout(flushTimeoutId)
+          }
         }
       } else if (recordingRef.current || pendingTranscriptAudioRef.current) {
         const savedAnswer = await completeQuestion(true)

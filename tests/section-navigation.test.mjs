@@ -64,6 +64,8 @@ test('saving the third item first keeps its local number and leaves the first tw
   assert.match(review, /Bài 1<\/span> Câu 1, 2<\/div>/)
 })
 
+import { ExamLanguageContext } from '../node_modules/.tmp/test-dist/i18n/exam.js'
+
 test('question cards replace item tabs by archetype regardless of part number', () => {
   for (const kind of ['READING_MULTI_ORAL', 'LISTENING_SPEAKING', 'CUE_CARD_MULTI']) {
     const q = { ...question, questionTypeCode: kind }
@@ -71,4 +73,28 @@ test('question cards replace item tabs by archetype regardless of part number', 
     assert.equal(html.includes('class="task-questions"'), kind === 'CUE_CARD_MULTI')
     assert.match(html, /class="item-hit"/)
   }
+})
+
+test('SectionReview separates pending-confirmation takes from unanswered items without forbidden strings', () => {
+  const entries = sectionEntries(
+    [question, another],
+    [],
+    new Set(['a']),
+    ['reading', 'listening'],
+    (questionId, itemId) => questionId === 'q' && itemId === 'b',
+  )
+  const htmlVi = renderToStaticMarkup(createElement(SectionReview, { entries }))
+  assert.match(htmlVi, /Câu chờ xác nhận[\s\S]*Bài 1<\/span> Câu 2/)
+  assert.match(htmlVi, /Câu chưa trả lời[\s\S]*Bài 2<\/span> Câu 1/)
+  assert.doesNotMatch(htmlVi, /Câu chưa trả lời[\s\S]*Bài 1/)
+  assert.doesNotMatch(htmlVi, /Đã trả lời|ghi chú/)
+
+  const htmlEn = renderToStaticMarkup(createElement(ExamLanguageContext.Provider, { value: 'en' },
+    createElement(SectionReview, { entries })))
+  assert.match(htmlEn, /Pending confirmation[\s\S]*Task 1<\/span> Question 2/)
+  assert.match(htmlEn, /Unanswered questions[\s\S]*Task 2<\/span> Question 1/)
+
+  const savedPending = entries.map(entry => ({ ...entry, saved: true }))
+  const htmlSaved = renderToStaticMarkup(createElement(SectionReview, { entries: savedPending }))
+  assert.doesNotMatch(htmlSaved, /Câu chờ xác nhận|Câu chưa trả lời/)
 })

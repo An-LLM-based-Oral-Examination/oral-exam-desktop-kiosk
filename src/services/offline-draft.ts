@@ -198,14 +198,18 @@ export async function loadTicketTurnDrafts(ticketId: string, backups = false): P
         const metadataBytes = await decryptBytes(key, record.metadataIv, record.metadataCiphertext)
         const audioBytes = await decryptBytes(key, record.audioIv, record.audioCiphertext)
         const payload = JSON.parse(new TextDecoder().decode(metadataBytes)) as TurnDraftPayload
-        if (!payload.metadata || payload.metadata.ticketId !== ticketId) continue
+        if (!payload.metadata || payload.metadata.ticketId !== ticketId) {
+          throw new Error('Bản ghi âm dự phòng trên máy không khớp mã vé thi.')
+        }
         const stage = isTurnDraftStage(payload.metadata.stage) ? payload.metadata.stage : 'RECORDED'
         drafts.push({
           metadata: { ...payload.metadata, stage },
           audio: new Blob([audioBytes], { type: 'audio/webm' }),
         })
       } catch {
-        // Skip unreadable draft entry rather than crashing recovery.
+        throw new Error(
+          'Không thể đọc lại bản ghi âm đã lưu trên máy. Bài thi chưa được phép nộp; vui lòng báo Giám thị.',
+        )
       }
     }
 

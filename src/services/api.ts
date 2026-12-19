@@ -695,16 +695,17 @@ export class ApiClient {
     }
   }
 
-  async synthesizeSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
+  async synthesizeSpeech(text: string, signal?: AbortSignal, voiceName?: string): Promise<Blob> {
     const trimmed = text.trim()
     if (!trimmed) {
       throw new Error('Nội dung văn bản cần đọc không được để trống.')
     }
+    const trimmedVoice = voiceName?.trim()
     return this.requestBinary(
       '/speech/tts',
       {
         method: 'POST',
-        body: { text: trimmed },
+        body: trimmedVoice ? { text: trimmed, voiceName: trimmedVoice } : { text: trimmed },
         headers: { Accept: 'audio/mpeg, audio/wav, audio/*, application/json' },
         signal,
       },
@@ -1382,19 +1383,11 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
         const archetypeCode = nullableString(question, 'archetypeCode')
         const audioOnly = questionTypeCode === 'AUDIO_QA' || archetypeCode === 'AUDIO_PROMPT_ORAL'
         const wordReading = questionTypeCode === 'READ_ALOUD_CLOZE' || archetypeCode === 'ORAL_CLOZE_READ_ALOUD'
-        const words = examStartedAt && wordReading ? question.readingWords : null
-        if (words != null && (!Array.isArray(words) || !words.length ||
-            !words.every(word => typeof word === 'string' && word.trim()) ||
-            (Array.isArray(question.items) && question.items.length > 0))) {
-          throw new Error('Danh sách từ cần đọc không hợp lệ. Vui lòng báo Giám thị.')
-        }
-        const readingWords = Array.isArray(words) ? words.map((word: string) => word.trim()) : undefined
         return {
           questionTypeCode,
           questionId: requiredString(question, 'questionId', 'Câu hỏi thiếu mã.'),
           orderIndex: requiredNumber(question, 'orderIndex', 'Câu hỏi thiếu thứ tự.'),
           title: audioOnly ? 'Nghe và trả lời' : requiredString(question, 'title', 'Câu hỏi thiếu tiêu đề.'),
-          readingWords,
           maxReRecordings: optionalNumber(question, 'maxReRecordings') ?? 0,
           allowRecordingPlayback: question.allowRecordingPlayback !== false,
           recordingStates: examStartedAt && Array.isArray(question.recordingStates)
@@ -1415,7 +1408,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
                   playbackUrl: nullableString(state, 'playbackUrl'),
                 }
               }) : [],
-          content: audioOnly || readingWords || (wordReading && Array.isArray(question.items) && question.items.length) ? '' : (examStartedAt ? requiredString : requiredStringAllowEmpty)(
+          content: audioOnly || (wordReading && Array.isArray(question.items) && question.items.length > 0) ? '' : (examStartedAt ? requiredString : requiredStringAllowEmpty)(
             question, 'content', 'Câu hỏi thiếu nội dung.',
           ),
           bloomLevel: requiredString(question, 'bloomLevel', 'Câu hỏi thiếu Bloom.'),

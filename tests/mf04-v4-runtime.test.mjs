@@ -8,7 +8,7 @@ test('private media download stays behind the Electron trust boundary', () => {
   const main = read('electron/main.ts')
   const preload = read('electron/preload.ts')
   assert.match(main, /download-media-from-r2/)
-  assert.match(main, /isTrustedSender\(event\.sender\)/)
+  assert.match(main, /isTrustedSender\(event\.sender,\s*event\.senderFrame\)/)
   assert.match(main, /redirect: 'error'/)
   assert.match(main, /MAX_R2_DOWNLOAD_BYTES/)
   assert.match(main, /isAllowedR2UploadHostname/)
@@ -119,14 +119,20 @@ test('A05 caps follow-up processing at 15 seconds and releases the student safel
   assert.doesNotMatch(app, /Câu hỏi phụ chưa sẵn sàng trong 15 giây\. Câu trả lời đã được lưu/)
 })
 
-test('slot timeout seals local audio and advances without waiting for STT or upload', () => {
+test('slot timeout seals local audio, flushes with bounded grace timeout before completeSlot, and never hangs', () => {
   const app = read('src/App.tsx')
   assert.match(app, /async function sealActiveVoiceDraftForSlotTimeout/)
   assert.match(app, /reason === 'SLOT_TIMEOUT'[\s\S]*sealActiveVoiceDraftForSlotTimeout\(currentTicket\)/)
   assert.match(app, /stage: existingDraft\?\.metadata\.stage \?\? 'UPLOAD_AUTHORIZED'/)
   assert.match(app, /recordingLeaseToken: existingDraft\?\.metadata\.recordingLeaseToken/)
-  assert.match(app, /void flushPendingTurnDrafts\(currentTicket, false\)\.catch\(\(\) => undefined\)/)
+  assert.match(app, /const flushPromise = flushPendingTurnDrafts\(currentTicket, false\)\.catch\(\(\) => undefined\)/)
+  assert.match(app, /await Promise\.race\(\[\s*flushPromise,/)
   assert.match(app, /apiClient\.completeSlot\(currentTicket\.id, activeSlot\.slotId/)
+  assert.ok(
+    app.indexOf('const flushPromise = flushPendingTurnDrafts(currentTicket, false)') <
+      app.indexOf('apiClient.completeSlot(currentTicket.id, activeSlot.slotId'),
+    'SLOT_TIMEOUT must await bounded flush before calling completeSlot',
+  )
   assert.match(app, /ticketRef\.current\?\.id === ticket\.id &&\s+ticketRef\.current\.activeSectionId === ticket\.activeSectionId &&\s+\(ticketRef\.current\.activeSlotId \?\? null\) === answerScopeSlotId/)
   assert.match(app, /if \(!answerScopeIsCurrent\(\)\) \{/)
   assert.doesNotMatch(

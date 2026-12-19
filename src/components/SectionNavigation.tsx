@@ -104,8 +104,15 @@ export function SectionNavigation({ entries, active, disabled, onSelect, showIte
 
 export function SectionReview({ entries }: { entries: Entries }) {
   const t = useExamText()
-  const unanswered = byTask(entries.filter(entry => !entry.saved))
+  const pending = byTask(entries.filter(entry => !entry.saved && entry.pending))
+  const unanswered = byTask(entries.filter(entry => !entry.saved && !entry.pending))
   return <>
+    {pending.length > 0 && <div className="task-unanswered task-pending">
+      <strong>{t('Câu chờ xác nhận', 'Pending confirmation')}</strong>
+      {pending.map(([slot, group]) => <div key={slot}>
+        <span>{t('Bài', 'Task')} {slot}</span> {t('Câu', 'Question')} {group.map(entry => entry.number).join(', ')}
+      </div>)}
+    </div>}
     {unanswered.length > 0 && <div className="task-unanswered">
       <strong>{t('Câu chưa trả lời', 'Unanswered questions')}</strong>
       {unanswered.map(([slot, group]) => <div key={slot}>

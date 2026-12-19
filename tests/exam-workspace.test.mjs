@@ -179,20 +179,18 @@ test('a visible dialogue belongs only to an explicitly marked reading passage', 
   assert.doesNotMatch(audioOnly, /Good morning/)
 })
 
-test('public word list uses one voice turn and never renders the source passage', () => {
-  const words = ['customs', 'must', 'respect', 'local', 'culture']
-  const q = { ...question, questionTypeCode: 'READ_ALOUD_CLOZE', readingWords: words, inputMode: 'VoiceWithTranscriptEdit' }
+test('cloze fallback uses one voice turn without exposing an editable field', () => {
+  const q = { ...question, questionTypeCode: 'READ_ALOUD_CLOZE', content: '(1) c______', inputMode: 'VoiceOnly' }
   const render = extra => renderToStaticMarkup(React.createElement(ExamScreen, {
     ...props, ticket: { ...ticket, activeSlotId: null, questions: [q] }, question: q,
     onSelectQuestion() {}, ...extra,
   }))
   const html = render({})
-  assert.ok(words.every((word, i) => html.indexOf('>' + word + '<') > (i ? html.indexOf('>' + words[i - 1] + '<') : 0)))
+  assert.match(html, /pen-cloze/)
   assert.equal(html.match(/aria-label="Bắt đầu ghi âm"/g)?.length, 1)
-  assert.match(html, /Ghi âm một lần cho cả 5 từ/)
+  assert.match(html, /Câu hỏi chỉ ghi âm một lần\./)
   assert.doesNotMatch(html, /Describe your daily routine|Chuẩn bị ·|<textarea|Thời gian Bài/)
   assert.doesNotMatch(render({ completedMainIds: [q.questionId], completedMainCount: 1 }), /Bắt đầu ghi âm/)
-  assert.match(render({question: {...q, readingWords: undefined, content: '(1) c______'}}), /pen-cloze/)
 })
 
 const { examLanguage, ExamLanguageContext } = require('../node_modules/.tmp/test-dist/i18n/exam.js')
@@ -249,7 +247,7 @@ test('individual word tasks retain a single selector and separate recorder at an
     const items = Array.from({ length: size }, (_, i) => ({
       id: 'item-' + i, promptText: 'target-' + i, orderIndex: i + 1,
     }))
-    const q = { ...question, archetypeCode: 'ORAL_CLOZE_READ_ALOUD', items, readingWords: ['legacy'] }
+    const q = { ...question, archetypeCode: 'ORAL_CLOZE_READ_ALOUD', items }
     const html = renderToStaticMarkup(React.createElement(ExamScreen, {
       ...props, question: q, ticket: { ...ticket, questions: [q], activeSlotId: null },
       onSelectQuestion() {}, activeQuestionItemId: items.at(-1).id, recording: true,
@@ -293,4 +291,92 @@ test('multi-take selection respects playback policy and server locks across relo
   assert.equal(sealed.selectedTakeNumber, 1)
   assert.equal(sealed.canChoose, false)
   assert.equal(sealed.remaining, 0)
+})
+
+test('custom questionTypeCodes follow archetypeCode presentation rules across STIMULUS_MULTI_ORAL, ORAL_REPRODUCTION, and AI_ROLEPLAY', () => {
+  const stimulusItems = [
+    { id: 's1', orderIndex: 1, promptText: 'Summarize the main point.' },
+    { id: 's2', orderIndex: 2, promptText: 'Explain the speaker stance.' },
+  ]
+  const customStimulus = {
+    ...question,
+    questionTypeCode: 'PART2_READING_CUSTOM',
+    archetypeCode: 'STIMULUS_MULTI_ORAL',
+    allowNotepad: true,
+    content: 'Alex: Welcome!\nSam: Glad to join.',
+    authoringConfigJson: JSON.stringify({ presentation: { version: 1, textFormat: 'dialogue' } }),
+    items: stimulusItems,
+  }
+  const stimulusHtml = renderToStaticMarkup(React.createElement(ExamScreen, {
+    ...props,
+    question: customStimulus,
+    ticket: { ...ticket, questions: [customStimulus] },
+    activeQuestionItemId: 's1',
+    onSelectQuestionItem() {},
+  }))
+  assert.match(stimulusHtml, /data-archetype="STIMULUS_MULTI_ORAL"/)
+  assert.match(stimulusHtml, /class="reading-dialogue"/)
+  assert.match(stimulusHtml, /<strong>Alex<\/strong>.*<strong>Sam<\/strong>/s)
+  assert.match(stimulusHtml, /class="item-hit"/)
+  assert.match(stimulusHtml, /class="pen-notes"/)
+  assert.match(stimulusHtml, /class="exam-pane-resizer"/)
+
+  const customRepro = {
+    ...question,
+    questionTypeCode: 'PART4A_REPRO_CUSTOM',
+    archetypeCode: 'ORAL_REPRODUCTION',
+    content: 'Summarize your earlier essay.',
+  }
+  const reproHtml = renderToStaticMarkup(React.createElement(ExamScreen, {
+    ...props,
+    question: customRepro,
+    ticket: { ...ticket, questions: [customRepro] },
+  }))
+  assert.match(reproHtml, /data-kind="ORAL_REPRODUCTION"/)
+  assert.match(reproHtml, /data-archetype="ORAL_REPRODUCTION"/)
+  assert.match(reproHtml, /data-centered="true"/)
+  assert.match(reproHtml, /Bài viết Phần 3 đã được ẩn theo quy chế/)
+  assert.doesNotMatch(reproHtml, /annotation-toggle/)
+
+  const customRoleplay = {
+    ...question,
+    questionTypeCode: 'PART4B_ROLEPLAY_CUSTOM',
+    archetypeCode: 'AI_ROLEPLAY',
+    content: 'A delayed shipment inquiry.',
+    authoringConfigJson: JSON.stringify({
+      presentation: { version: 1, studentRole: 'Buyer', examinerRole: 'Support agent', cues: ['Ask for ETA'] },
+    }),
+  }
+  const roleplayHtml = renderToStaticMarkup(React.createElement(ExamScreen, {
+    ...props,
+    question: customRoleplay,
+    ticket: { ...ticket, questions: [customRoleplay] },
+    activeFollowUp: { followUpIndex: 1, prompt: 'What is your order number?' },
+  }))
+  assert.match(roleplayHtml, /data-kind="AI_ROLEPLAY"/)
+  assert.match(roleplayHtml, /data-archetype="AI_ROLEPLAY"/)
+  for (const text of ['Buyer', 'Support agent', 'A delayed shipment inquiry.', 'Ask for ETA', 'What is your order number?']) {
+    assert.ok(roleplayHtml.includes(text), text)
+  }
+})
+
+test('English outline uses Exam structure and Writing panel without word limits avoids null text', () => {
+  const { WritingAnswerPanel } = require('../node_modules/.tmp/test-dist/components/WritingAnswerPanel.js')
+  const { readFileSync } = require('node:fs')
+
+  const enHtml = renderToStaticMarkup(React.createElement(ExamLanguageContext.Provider, { value: 'en' },
+    React.createElement(ExamScreen, { ...props, ticket: { ...ticket, courseCode: 'PEN401' } })))
+  assert.match(enHtml, /Exam structure/)
+  assert.doesNotMatch(enHtml, /Exam Structurer/)
+
+  const writingHtml = renderToStaticMarkup(React.createElement(ExamLanguageContext.Provider, { value: 'en' },
+    React.createElement(WritingAnswerPanel, {
+      value: 'Draft text', authoringConfigJson: null, busy: false, finalizing: false, submitted: false,
+      onChange() {}, onSubmit() {},
+    })))
+  assert.doesNotMatch(writingHtml, /Maximum: null words|Target met/)
+
+  const annotationMenuSource = readFileSync(new URL('../src/features/reading-annotation/AnnotationMenu.tsx', import.meta.url), 'utf8')
+  assert.match(annotationMenuSource, /t\('Xong', 'Done'\)/)
+  assert.doesNotMatch(annotationMenuSource, />Xong</)
 })

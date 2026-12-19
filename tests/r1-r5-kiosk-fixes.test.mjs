@@ -365,14 +365,14 @@ async function withMountedApp(fetchImpl, runTest, options = {}) {
     kioskApi: {
       getRuntimeInfo: async () => ({
         appName: 'Oral Exam Desktop Kiosk',
-        appVersion: '0.2.0',
+        appVersion: '0.3.0',
         isPackaged: false,
         isKioskMode: false,
         altTabTestMode: false,
         platform: 'win32',
         apiBaseUrl: 'http://127.0.0.1:5000/api/v1',
         deviceId: options.deviceId ?? 'oes-win-r15test11112222333344',
-        kioskVersion: 'desktop-kiosk-0.2.0',
+        kioskVersion: 'desktop-kiosk-0.3.0',
         displayCount: 1,
         isFullscreen: true,
         windowsAgentAvailable: true,
@@ -1464,10 +1464,10 @@ test('R4 (mounted App): submitExam scope="ticket" flushes pending unsubmitted wr
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
-// R5: DTOs, TEXT_WRITING restore, hide Bài clock, isSuspended precedence & 0.2.0
+// R5: DTOs, TEXT_WRITING restore, hide Bài clock, isSuspended precedence & 0.3.0
 // ─────────────────────────────────────────────────────────────────────────────
 
-test('R5 (unit/component): DTO normalization, isWritingDraftFinalized, ExamScreen writing restore, ExamSessionInfo Bài clock & version 0.2.0', async () => {
+test('R5 (unit/component): DTO normalization, isWritingDraftFinalized, ExamScreen writing restore, ExamSessionInfo Bài clock & version 0.3.0', async () => {
   // 1. ApiClient normalization of isSubmitted/isFinalized, items[].savedWritingDraft, and isSuspended
   const originalFetch = globalThis.fetch
   let nextResponse = null
@@ -1668,12 +1668,12 @@ test('R5 (unit/component): DTO normalization, isWritingDraftFinalized, ExamScree
   assert.match(timedInfoHtml, /aria-label="Thời gian Bài"/)
   assert.match(timedInfoHtml, /00:45/)
 
-  // 4. package.json & package-lock.json version === "0.2.0"
+  // 4. package.json & package-lock.json version === "0.3.0"
   const pkg = readJson('package.json')
   const lock = readJson('package-lock.json')
-  assert.equal(pkg.version, '0.2.0')
-  assert.equal(lock.version, '0.2.0')
-  assert.equal(lock.packages?.['']?.version, '0.2.0')
+  assert.equal(pkg.version, '0.3.0')
+  assert.equal(lock.version, '0.3.0')
+  assert.equal(lock.packages?.['']?.version, '0.3.0')
 })
 
 test('R5 (mounted App): startExam() hydrates progress/saved TEXT_WRITING identically to syncTicketStateFromServer and renders submitted writing disabled', async () => {
