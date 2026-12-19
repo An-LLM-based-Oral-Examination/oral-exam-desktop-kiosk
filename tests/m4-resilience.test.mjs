@@ -3092,9 +3092,11 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
 
     // Reconnecting must not silently issue a new single-attempt recording.
     await act(async () => {
-      clickEl(findButton(container, 'Ghi âm'))
+      const record = findButton(container, 'Ghi âm')
+      if (record && !record.disabled) clickEl(record)
       await new Promise((r) => setTimeout(r, 30))
     })
+    assert.ok(findButton(container, 'Yêu cầu giám thị hỗ trợ'))
     assert.equal(getUserMediaCount, countBeforeDisconnect)
     assert.equal(submittedAnswers.length, 0)
     await act(async () => {
