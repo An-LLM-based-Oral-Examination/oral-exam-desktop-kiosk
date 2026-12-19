@@ -10,6 +10,7 @@ export function sectionEntries(
   completed: string[],
   submitted: ReadonlySet<string>,
   slotIds: string[] = [],
+  pending?: (id: string, item?: string) => boolean,
 ) {
   const order = new Map(slotIds.map((id, i) => [id, i + 1]))
   const sorted = [...questions].sort((a, b) => a.orderIndex - b.orderIndex).flatMap(question => {
@@ -19,6 +20,7 @@ export function sectionEntries(
     order.set(key, slot)
     const ids = items?.length ? [...items].sort((a, b) => a.orderIndex - b.orderIndex).map(item => item.id) : [undefined]
     return ids.map(itemId => ({
+      ...(pending?.(questionId, itemId) ? { pending: true } : {}),
       slot, questionId, itemId, saved: itemId ? submitted.has(itemId) : completed.includes(questionId),
     }))
   }).sort((a, b) => a.slot - b.slot)
@@ -45,7 +47,8 @@ function matches(entry: SectionTarget, target?: SectionTarget) {
   return entry.questionId === target?.questionId && entry.itemId === target.itemId
 }
 
-export function SectionNavigation({ entries, active, disabled, onSelect }: {
+export function SectionNavigation({ entries, active, disabled, onSelect, showItemTabs = true }: {
+  showItemTabs?: boolean
   entries: Entries
   active: SectionTarget
   disabled: boolean
@@ -64,14 +67,14 @@ export function SectionNavigation({ entries, active, disabled, onSelect }: {
     nav.current?.querySelectorAll?.('[aria-current]').forEach(button =>
       button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }))
   }, [slot, active.questionId, active.itemId])
-  if (entries.length < 2) return null
+  if (entries.length < 2 || (!showItemTabs && tasks.length < 2)) return null
 
   return <nav ref={nav} className="section-tabs" aria-label={t('Câu hỏi trong phần', 'Questions in this part')}>
     {tasks.length > 1 && <div className="task-tabs">
       {tasks.map(([id, group]) => {
         const count = group.filter(entry => entry.saved).length
         const complete = count === group.length
-        return <button key={id} type="button" className="task-tab"
+        return <button key={id} type="button" className="task-tab" data-complete={complete}
           aria-label={t(`Bài ${id}, ${count}/${group.length} câu đã lưu`, `Task ${id}, ${count}/${group.length} saved`)}
           aria-current={slot === id ? 'page' : undefined} disabled={disabled}
           onClick={() => {
@@ -82,19 +85,17 @@ export function SectionNavigation({ entries, active, disabled, onSelect }: {
             onSelect({ questionId: target.questionId, itemId: target.itemId })
           }}>
           {t('Bài', 'Task')} {id}
-          <span data-complete={complete}>
-            {complete && <ExamIcon name="check" size={14} />}
-            {count}/{group.length}
-          </span>
+          {complete && <ExamIcon name="check" size={15} />}
         </button>
       })}
     </div>}
-    {selected.length > 1 && <div className="task-questions" key={slot}>
+    {showItemTabs && selected.length > 1 && <div className="task-questions" key={slot}>
       {selected.map(entry => <button key={entry.itemId ?? entry.questionId} type="button"
         aria-label={`${t('Câu', 'Question')} ${entry.number}${entry.saved ? t(', đã lưu', ', saved') : ''}`}
         aria-current={current === entry ? 'step' : undefined} disabled={disabled}
         onClick={() => current !== entry && onSelect({ questionId: entry.questionId, itemId: entry.itemId })}>
         {t('Câu', 'Question')} {entry.number}
+        {entry.pending && <span className="pending-dot" title={t('Chờ xác nhận', 'Pending confirmation')}>●</span>}
         {entry.saved && <ExamIcon name="check" size={15} />}
       </button>)}
     </div>}

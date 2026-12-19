@@ -43,6 +43,8 @@ interface VoiceAnswerPanelProps {
   stream?: MediaStream | null
   wordCount?: number
   pausedByTask?: boolean
+  remaining?: number
+  retrying?: boolean
   recording: boolean
   busy: boolean
   transcribing: boolean
@@ -52,7 +54,7 @@ interface VoiceAnswerPanelProps {
   onToggleRecording: () => void
 }
 
-export function VoiceAnswerPanel({ wordCount, stream, pausedByTask, recording, busy, transcribing, generatingFollowUp, elapsedSeconds,
+export function VoiceAnswerPanel({ retrying, remaining = 1, wordCount, stream, pausedByTask, recording, busy, transcribing, generatingFollowUp, elapsedSeconds,
   allowsTranscriptEdit, onToggleRecording }: VoiceAnswerPanelProps) {
   const t = useExamText()
   const processingMessage = generatingFollowUp
@@ -63,11 +65,13 @@ export function VoiceAnswerPanel({ wordCount, stream, pausedByTask, recording, b
 
   return (
     <div className={`practice-voice-stage ${recording ? 'is-recording' : ''} ${processingMessage ? 'is-processing' : ''}`}>
-      {!allowsTranscriptEdit ? (
-        <div className="voice-once-notice" role="status" aria-label={t('Quy định ghi âm một lần', 'One recording only')}>
-          <strong aria-label={t('Sau khi dừng, bạn không thể ghi lại hoặc sửa nội dung nhận diện', 'Once you stop, you cannot record again or edit the transcript')}>{wordCount ? t(`Ghi âm một lần cho cả ${wordCount} từ.`, `Record all ${wordCount} words in one take.`) : t('Câu hỏi chỉ ghi âm một lần.', 'Only one recording is allowed for this question.')}</strong>
-        </div>
-      ) : null}
+      <div className="voice-policy">
+        {retrying ? <span className="field-hint">{t('Lượt ghi còn lại', 'Recordings remaining')}: {remaining}</span> : remaining > 1 ? <span className="field-hint">{t('Số lần được ghi lại', 'Re-recordings available')}: {remaining - 1}</span> : !allowsTranscriptEdit ? (
+          <div className="voice-once-notice" role="status" aria-label={t('Quy định ghi âm một lần', 'One recording only')}>
+            <strong aria-label={t('Sau khi dừng, bạn không thể ghi lại hoặc sửa nội dung nhận diện', 'Once you stop, you cannot record again or edit the transcript')}>{wordCount ? t(`Ghi âm một lần cho cả ${wordCount} từ.`, `Record all ${wordCount} words in one take.`) : t('Câu hỏi chỉ ghi âm một lần.', 'Only one recording is allowed for this question.')}</strong>
+          </div>
+        ) : null}
+      </div>
       <div className="exam-voice-controls">
         <button type="button"
           className={`practice-mic-orb ${recording ? 'is-recording' : ''} ${transcribing || busy ? 'is-busy' : ''}`}
@@ -76,8 +80,10 @@ export function VoiceAnswerPanel({ wordCount, stream, pausedByTask, recording, b
           <ExamIcon name={recording ? 'stop' : 'mic'} size={26} />
           <span className="practice-mic-label">{recording ? t('Dừng · ', 'Stop · ') + formatRecordingTimer(elapsedSeconds) : t('Ghi âm', 'Record')}</span>
         </button>
-        {recording && stream ? <InputLevel stream={stream} /> : null}
-        {processingMessage && !recording ? <p className="practice-mic-status" role="status">{processingMessage}</p> : null}
+        <div className="voice-feedback">
+          {recording && stream ? <InputLevel stream={stream} /> : null}
+          {processingMessage && !recording ? <p className="practice-mic-status" role="status">{processingMessage}</p> : null}
+        </div>
       </div>
     </div>
   )

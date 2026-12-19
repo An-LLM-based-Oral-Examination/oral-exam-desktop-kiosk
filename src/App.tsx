@@ -45,6 +45,7 @@ import {
   loadTicketWritingDrafts,
   loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
+  takeBackupKey,
   savePendingAntiCheatLog,
   saveTurnDraft,
   saveWritingDraft,
@@ -83,6 +84,7 @@ import {
 } from './utils/audio-playback'
 import { retryOnce, sha256HexAndBase64 } from './utils/crypto'
 import { errorMessage, isStudentRole, normalizeShiftStatus } from './utils/formatters'
+import { supportsTakeSelection, recordingPolicy, type RecordedTake } from './utils/recording-policy'
 import { resolveQuestionPolicy } from './utils/question-policy'
 import {
   canRequestFollowUpForActiveScope,
@@ -336,6 +338,25 @@ function App() {
       sectionSession.paused.clear()
     })
   }, [sectionSession])
+  const [takes, setTakes] = useState<Record<string, RecordedTake>>({})
+  const activeTakeKey = ticket && ticket.questions[questionIndex]
+    ? buildTurnDraftKey(ticket.id, ticket.questions[questionIndex].questionId, activeFollowUp?.followUpIndex ?? 0, activeQuestionItemId)
+    : ''
+  const activeTake = takes[activeTakeKey]
+  // Closed parts cannot be revisited. Keep their audio out of memory and local recovery.
+  const previousPart = useRef<string | null>(null)
+  useEffect(() => {
+    const part = ticket?.activeSectionId
+    if (!ticket || !part) { previousPart.current = null; return }
+    const closed = previousPart.current
+    previousPart.current = part
+    if (!closed || closed === part) return
+    const keys = new Set(ticket.questions.filter(q => q.sectionId === closed).map(q => q.questionId))
+    setTakes(current => Object.fromEntries(Object.entries(current).filter(([key]) => !keys.has(key.split(':')[1]))))
+    void loadTicketTurnDrafts(ticket.id, true).then(drafts => Promise.all(drafts
+      .filter(d => d.metadata.sectionId === closed)
+      .map(d => deleteTurnDraft(d.metadata.draftKey)))).catch(() => undefined)
+  }, [ticket?.activeSectionId, ticket?.id])
   const pendingFollowUps = useRef(new Map<string, ActiveFollowUpState>())
   const switchingQuestion = useRef(false)
   const activeQuestionItemIds = ticket?.questions[questionIndex]?.items?.map((item) => item.id).join('|') ?? ''
@@ -347,7 +368,7 @@ function App() {
         ? submittedQuestionItemIdsRef.current
         : (ticket?.submittedQuestionItemIds ?? [])
     setActiveQuestionItemId((current) =>
-      current && !ticket?.activeSlotId && question?.items?.some(item => item.id === current)
+      current && ticket && !isStrictSlotTimersSection(ticket) && question?.items?.some(item => item.id === current)
         ? current
         : resolveFirstUnsubmittedQuestionItemId(question, submittedItems, current),
     )
@@ -682,6 +703,7 @@ function App() {
     setEnableFocusMonitoring(true)
     ticketRef.current = null
     setPendingStart(null)
+    setTakes({})
     setTicket(null)
     completedMainIdsRef.current = []
     setCompletedMainIds([])
@@ -1240,7 +1262,15 @@ function App() {
 
   useEffect(() => {
     if (screen !== 'exam') return
-    const intervalId = window.setInterval(() => setClockNow(serverNow()), 250)
+    let lastSecond = -1
+    const intervalId = window.setInterval(() => {
+      const now = serverNow()
+      const second = Math.floor(now / 1000)
+      if (second !== lastSecond) {
+        lastSecond = second
+        setClockNow(now)
+      }
+    }, 250)
     return () => window.clearInterval(intervalId)
   }, [screen])
 
@@ -1391,6 +1421,9 @@ function App() {
         nowMs: serverNow(),
         resume: existingDraft
           ? {
+              reviewCount: existingDraft.metadata.reviewCount,
+              selectedTakeNumber: existingDraft.metadata.selectedTakeNumber,
+              expectedRecordingCount: existingDraft.metadata.expectedRecordingCount,
               stage: existingDraft.metadata.stage,
               objectKey: existingDraft.metadata.objectKey,
               sha256: existingDraft.metadata.sha256,
@@ -1422,6 +1455,15 @@ function App() {
       requestFollowUp,
       nowMs: serverNow(),
       onDraftsCountChange: setPendingTurnDraftsCount,
+      onTakeAccepted: (key, count, audio) => {
+        if (ticketRef.current?.id !== currentTicket.id) return
+        setTakes(current => {
+          const previous = current[key]
+          if (previous?.isFinalized || (previous?.count ?? 0) >= count) return current
+          return { ...current, [key]: { count, selectedTakeNumber: count,
+            takes: [...(previous?.takes ?? []), { takeNumber: count, audio }] } }
+        })
+      },
       onByodConflict: (conflict) => handleByodConflict(conflict, describeByodConflict(conflict)),
       onTicketLocked: (lockError) => lockWithReason('SERVER_LOCKED', errorMessage(lockError)),
       onSectionLocked: async () => {
@@ -1699,6 +1741,26 @@ function App() {
       setPendingTurnDraftsCount(0)
     } else {
       localDrafts = await loadTicketTurnDrafts(loadedTicket.id)
+      const archived = await loadTicketTurnDrafts(loadedTicket.id, true)
+      const restored: Record<string, RecordedTake> = {}
+      for (const { metadata, audio } of localDrafts) {
+        const { draftKey, reviewCount } = metadata
+        if (!reviewCount) continue
+        const options = archived.filter(d => d.metadata.draftKey.startsWith(draftKey + ':take:'))
+          .map(d => ({ takeNumber: d.metadata.reviewCount!, audio: d.audio }))
+        restored[draftKey] = { count: reviewCount, audio, reviewing: true,
+          selectedTakeNumber: metadata.selectedTakeNumber ?? reviewCount, takes: options }
+      }
+      for (const { metadata, audio } of archived) {
+        if (metadata.reviewCount || metadata.sectionId !== loadedTicket.activeSectionId) continue
+        const [key, number] = metadata.draftKey.split(':take:')
+        const state = loadedTicket.questions.find(q => q.questionId === metadata.questionId)
+          ?.recordingStates?.find(r => r.questionItemId === (metadata.questionItemId ?? null))
+        if (!state || state.isFinalized || !state.takes?.some(t => t.takeNumber === Number(number))) continue
+        const take = restored[key] ??= { count: state.recordingCount, selectedTakeNumber: state.selectedTakeNumber }
+        ;(take.takes ??= []).push({ takeNumber: Number(number), audio })
+      }
+      setTakes(restored)
       setPendingTurnDraftsCount(localDrafts.length)
     }
 
@@ -2476,8 +2538,10 @@ function App() {
       examTerminatedRef.current ||
       screenRef.current !== 'exam' ||
       switchingQuestion.current ||
-      (!recording && !activeFollowUp && Boolean(activeQuestionItemId && submittedQuestionItemIdsRef.current.includes(activeQuestionItemId))) ||
-      (!activeFollowUp && Boolean(activeQuestion && completedMainIdsRef.current.includes(activeQuestion.questionId))) ||
+      (!recording && activeQuestion && recordingPolicy(activeQuestion, activeQuestionItemId,
+        activeFollowUp?.followUpIndex ?? 0, !activeFollowUp && (activeQuestionItemId
+          ? submittedQuestionItemIdsRef.current.includes(activeQuestionItemId)
+          : completedMainIdsRef.current.includes(activeQuestion.questionId)), activeTake).remaining === 0) ||
       busy ||
       transcribing ||
       generatingFollowUp ||
@@ -2595,7 +2659,48 @@ function App() {
     setNotice('')
   }
 
-  async function completeQuestion(isAutoBufferFinalize = false): Promise<{
+  async function chooseTake(takeNumber: number, finalize: boolean) {
+    if (!ticket || busyRef.current || recordingRef.current || sectionTransitionInFlightRef.current || submitInFlightRef.current) return
+    const question = ticket.questions[questionIndex]
+    const policy = recordingPolicy(question, activeQuestionItemId, activeFollowUp?.followUpIndex ?? 0, false, activeTake)
+    if (!policy.canChoose || !policy.takes.some(t => t.takeNumber === takeNumber)) return
+    busyRef.current = true
+    setBusy(true)
+    setError('')
+    try {
+      let audio = activeTake?.takes?.find(t => t.takeNumber === takeNumber)?.audio
+      let submissionId: string | undefined
+      if (policy.reviewing) {
+        const backups = await loadTicketTurnDrafts(ticket.id, true)
+        const draft = backups.find(d => d.metadata.draftKey === takeBackupKey(activeTakeKey, takeNumber))
+        if (!draft || finalize) throw new Error('Recording unavailable')
+        audio = draft.audio
+        await saveTurnDraft({ audio, metadata: { ...draft.metadata, draftKey: activeTakeKey,
+          reviewCount: policy.count, selectedTakeNumber: takeNumber } })
+      } else {
+        submissionId = await apiClient.selectRecording(ticket.id, {
+          questionId: question.questionId, questionItemId: activeQuestionItemId,
+          expectedRecordingCount: policy.count, takeNumber, finalize,
+        })
+      }
+      if (ticketRef.current?.id !== ticket.id || ticketRef.current.activeSectionId !== ticket.activeSectionId) return
+      setTakes(current => ({ ...current, [activeTakeKey]: {
+        ...activeTake, audio, count: policy.count, selectedTakeNumber: takeNumber, isFinalized: finalize,
+        takes: finalize ? [{ takeNumber, audio }] : activeTake?.takes,
+      } }))
+      if (finalize && submissionId) {
+        await Promise.all(policy.takes.map(t => deleteTurnDraft(takeBackupKey(activeTakeKey, t.takeNumber)).catch(() => undefined)))
+        await completeQuestion(false, false, submissionId)
+      }
+    } catch (error) {
+      setError(errorMessage(error))
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
+
+  async function completeQuestion(isAutoBufferFinalize = false, sendReview = false, confirmedId?: string): Promise<{
     questionId: string
     followUpIndex: number
     rawVoiceTranscript: string
@@ -2634,42 +2739,106 @@ function App() {
       setBusy(true)
       setError('')
       try {
-        let audio = pendingTranscriptAudioRef.current
+        let audio = sendReview ? activeTake?.audio : pendingTranscriptAudioRef.current
+        if (sendReview && (!activeTake?.reviewing || !audio || recordingRef.current)) return null
         let rawVoiceTranscript = initialTranscriptRef.current
         let finalTranscript = transcriptDraftRef.current.trim()
         let timestampsWhisper = pendingTimestampsRef.current
         const questionPolicy = resolveQuestionPolicy(question, ticket)
-        const isVoiceOnly = questionPolicy.inputMode === 'VoiceOnly'
+        const policy = recordingPolicy(question, activeQuestionItemId, activeFollowUp?.followUpIndex ?? 0, false, activeTake)
+        const isVoiceOnly = questionPolicy.inputMode === 'VoiceOnly' || policy.reviewBeforeSending
+        const localReview = policy.reviewBeforeSending || (supportsTakeSelection(question, activeFollowUp?.followUpIndex ?? 0)
+          && (policy.count === 0 || policy.reviewing))
+        const reviewCount = localReview && !isAutoBufferFinalize && !sendReview ? policy.count + 1 : undefined
+        const expectedRecordingCount = localReview ? 0 : policy.serverCount
         const elapsed = questionStartedAt ? Math.max(1, Math.round((serverNow() - questionStartedAt) / 1000)) : 1
         const currentFollowUpIndex = activeFollowUp ? activeFollowUp.followUpIndex : 0
         const currentParentId = activeFollowUp ? activeFollowUp.parentSubmissionId : null
         const currentPrompt = activeFollowUp ? activeFollowUp.prompt : null
 
-        if (!audio) {
-          const captureDurationMs =
-            recordingStartedAtRef.current === null ? 0 : performance.now() - recordingStartedAtRef.current
-          const capturePeakLevel = recordingPeakLevelRef.current
-          audio = await stopQuestionRecording(recordingAnswerScopeKey({
-            ticketId: ticket.id, questionId: question.questionId, questionItemId: activeQuestionItemId,
-            sectionId: question.sectionId ?? null, slotId: answerScopeSlotId, followUpIndex: currentFollowUpIndex,
-          }))
-          recordingStartedAtRef.current = null
-          recordingPeakLevelRef.current = null
-          if (!isAutoBufferFinalize) {
-            const captureFailure = evaluateAudioCapture(captureDurationMs, capturePeakLevel)
-            if (captureFailure) throw new Error(describeAudioGuardFailure(captureFailure))
-          }
-          if (audio.size === 0) {
-            if (submitInFlightRef.current) return null
-            throw new Error('Không thu được dữ liệu âm thanh cho lượt trả lời này. Vui lòng kiểm tra micro.')
-          }
+        let answerResult: { submissionId: string; canRequestFollowUp?: boolean; recordingCount?: number }
+        const selectable = !localReview && supportsTakeSelection(question, currentFollowUpIndex)
+        if (confirmedId) {
+          answerResult = { submissionId: confirmedId, canRequestFollowUp: questionPolicy.hasFollowUp }
+        } else {
+          if (!audio) {
+            const captureDurationMs =
+              recordingStartedAtRef.current === null ? 0 : performance.now() - recordingStartedAtRef.current
+            const capturePeakLevel = recordingPeakLevelRef.current
+            audio = await stopQuestionRecording(recordingAnswerScopeKey({
+              ticketId: ticket.id, questionId: question.questionId, questionItemId: activeQuestionItemId,
+              sectionId: question.sectionId ?? null, slotId: answerScopeSlotId, followUpIndex: currentFollowUpIndex,
+            }))
+            recordingStartedAtRef.current = null
+            recordingPeakLevelRef.current = null
+            if (!isAutoBufferFinalize) {
+              const captureFailure = evaluateAudioCapture(captureDurationMs, capturePeakLevel)
+              if (captureFailure) throw new Error(describeAudioGuardFailure(captureFailure))
+            }
+            if (audio.size === 0) {
+              if (submitInFlightRef.current) return null
+              throw new Error('Không thu được dữ liệu âm thanh cho lượt trả lời này. Vui lòng kiểm tra micro.')
+            }
 
-          // Persist encrypted RECORDED draft BEFORE STT so network failures never lose recorded audio.
-          const draftKey = buildTurnDraftKey(ticket.id, question.questionId, currentFollowUpIndex, activeQuestionItemId)
-          const digestPair = await sha256HexAndBase64(audio)
-          const nowIso = new Date(serverNow()).toISOString()
-          let uploadAuthorization = null as Awaited<ReturnType<typeof apiClient.createQuestionAudioUploadAuthorization>> | null
-          try {
+            // Persist encrypted RECORDED draft BEFORE STT so network failures never lose recorded audio.
+            const draftKey = buildTurnDraftKey(ticket.id, question.questionId, currentFollowUpIndex, activeQuestionItemId)
+            const digestPair = await sha256HexAndBase64(audio)
+            const nowIso = new Date(serverNow()).toISOString()
+            let uploadAuthorization = null as Awaited<ReturnType<typeof apiClient.createQuestionAudioUploadAuthorization>> | null
+            try {
+              await saveTurnDraft({
+                metadata: {
+                  draftKey,
+                  ticketId: ticket.id,
+                  shiftId: ticket.shiftId,
+                  studentId: ticket.studentId,
+                  questionId: question.questionId,
+                  questionItemId: activeQuestionItemId,
+                  sectionId: question.sectionId ?? null,
+                  structureSlotId: question.structureSlotId ?? null,
+                  followUpIndex: currentFollowUpIndex,
+                  parentSubmissionId: currentParentId,
+                  followUpPrompt: currentPrompt,
+                  initialVoiceTranscript: null,
+                  transcriptWhisper: '',
+                  timestampsWhisper: null,
+                  timeSpentSeconds: elapsed,
+                  isManuallyEdited: false,
+                  objectKey: null,
+                  sha256: digestPair.hex,
+                  sha256Base64: digestPair.base64,
+                  uploadAuthorization: null,
+                  recordingLeaseToken: null,
+                  expectedRecordingCount, reviewCount,
+                  stage: 'RECORDED',
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                },
+                audio,
+              })
+              if (reviewCount && isVoiceOnly && answerScopeIsCurrent()) {
+                const preview = { count: reviewCount, audio, reviewing: true, selectedTakeNumber: reviewCount,
+                  takes: [...(activeTake?.takes ?? []), { takeNumber: reviewCount, audio }] }
+                setTakes(current => ({ ...current, [draftKey]: preview }))
+              }
+              if (reviewCount && isVoiceOnly) return null
+              const savedDrafts = await loadTicketTurnDrafts(ticket.id)
+              setPendingTurnDraftsCount(savedDrafts.length)
+            } catch (error) {
+              if (reviewCount) throw error
+              if (answerScopeIsCurrent()) {
+                setNotice('Chưa thể tạo bản lưu dự phòng trên máy. Hệ thống vẫn đang xử lý câu trả lời; nếu cảnh báo lặp lại, hãy báo Giám thị.')
+              }
+            }
+
+            uploadAuthorization = await apiClient.createQuestionAudioUploadAuthorization(
+              ticket.id,
+              question.questionId,
+              currentFollowUpIndex,
+              digestPair.base64,
+              activeQuestionItemId,
+              expectedRecordingCount,
+            )
             await saveTurnDraft({
               metadata: {
                 draftKey,
@@ -2688,184 +2857,172 @@ function App() {
                 timestampsWhisper: null,
                 timeSpentSeconds: elapsed,
                 isManuallyEdited: false,
-                objectKey: null,
-                sha256: digestPair.hex,
-                sha256Base64: digestPair.base64,
-                uploadAuthorization: null,
-                recordingLeaseToken: null,
-                stage: 'RECORDED',
-                createdAt: nowIso,
-                updatedAt: nowIso,
-              },
-              audio,
-            })
-            const savedDrafts = await loadTicketTurnDrafts(ticket.id)
-            setPendingTurnDraftsCount(savedDrafts.length)
-          } catch {
-            if (answerScopeIsCurrent()) {
-              setNotice('Chưa thể tạo bản lưu dự phòng trên máy. Hệ thống vẫn đang xử lý câu trả lời; nếu cảnh báo lặp lại, hãy báo Giám thị.')
-            }
-          }
-
-          uploadAuthorization = await apiClient.createQuestionAudioUploadAuthorization(
-            ticket.id,
-            question.questionId,
-            currentFollowUpIndex,
-            digestPair.base64,
-            activeQuestionItemId,
-          )
-          await saveTurnDraft({
-            metadata: {
-              draftKey,
-              ticketId: ticket.id,
-              shiftId: ticket.shiftId,
-              studentId: ticket.studentId,
-              questionId: question.questionId,
-              questionItemId: activeQuestionItemId,
-              sectionId: question.sectionId ?? null,
-              structureSlotId: question.structureSlotId ?? null,
-              followUpIndex: currentFollowUpIndex,
-              parentSubmissionId: currentParentId,
-              followUpPrompt: currentPrompt,
-              initialVoiceTranscript: null,
-              transcriptWhisper: '',
-              timestampsWhisper: null,
-              timeSpentSeconds: elapsed,
-              isManuallyEdited: false,
-              objectKey: uploadAuthorization.objectKey,
-              sha256: digestPair.hex,
-              sha256Base64: digestPair.base64,
-              uploadAuthorization,
-              recordingLeaseToken: uploadAuthorization.recordingLeaseToken ?? null,
-              stage: 'UPLOAD_AUTHORIZED',
-              createdAt: nowIso,
-              updatedAt: new Date(serverNow()).toISOString(),
-            },
-            audio,
-          })
-
-          if (!isVoiceOnly) {
-            if (answerScopeIsCurrent()) setTranscribing(true)
-            try {
-              const hint = activeFollowUp
-                ? `${question.title} ${activeFollowUp.prompt}`
-                : `${question.title} ${question.content}`
-              const transcription = await apiClient.transcribe(audio, hint, question.englishStt ? 'lang:en' : '')
-              rawVoiceTranscript = transcription.text.trim()
-              if (!isAutoBufferFinalize && isPromptEcho(rawVoiceTranscript, `${question.title} ${question.content}`)) {
-                await deleteTurnDraft(draftKey).catch(() => undefined)
-                setPendingTurnDraftsCount((current) => Math.max(0, current - 1))
-                throw new Error(describeAudioGuardFailure('PROMPT_ECHO'))
-              }
-              finalTranscript = rawVoiceTranscript
-              timestampsWhisper = transcription.timestampsJson ?? null
-              if (answerScopeIsCurrent()) pendingTimestampsRef.current = timestampsWhisper
-            } finally {
-              if (answerScopeIsCurrent()) setTranscribing(false)
-            }
-
-            await saveTurnDraft({
-              metadata: {
-                draftKey,
-                ticketId: ticket.id,
-                shiftId: ticket.shiftId,
-                studentId: ticket.studentId,
-                questionId: question.questionId,
-                questionItemId: activeQuestionItemId,
-                sectionId: question.sectionId ?? null,
-                structureSlotId: question.structureSlotId ?? null,
-                followUpIndex: currentFollowUpIndex,
-                parentSubmissionId: currentParentId,
-                followUpPrompt: currentPrompt,
-                initialVoiceTranscript: rawVoiceTranscript,
-                transcriptWhisper: finalTranscript,
-                timestampsWhisper,
-                timeSpentSeconds: elapsed,
-                isManuallyEdited: false,
                 objectKey: uploadAuthorization.objectKey,
                 sha256: digestPair.hex,
                 sha256Base64: digestPair.base64,
                 uploadAuthorization,
                 recordingLeaseToken: uploadAuthorization.recordingLeaseToken ?? null,
+                expectedRecordingCount, reviewCount,
                 stage: 'UPLOAD_AUTHORIZED',
                 createdAt: nowIso,
                 updatedAt: new Date(serverNow()).toISOString(),
               },
               audio,
-            }).catch(() => undefined)
-          } else {
-            rawVoiceTranscript = ''
-            finalTranscript = ''
-            timestampsWhisper = null
-            if (answerScopeIsCurrent()) pendingTimestampsRef.current = null
+            })
+
+            if (!isVoiceOnly) {
+              if (answerScopeIsCurrent()) setTranscribing(true)
+              try {
+                const hint = activeFollowUp
+                  ? `${question.title} ${activeFollowUp.prompt}`
+                  : `${question.title} ${question.content}`
+                const transcription = await apiClient.transcribe(audio, hint, question.englishStt ? 'lang:en' : '')
+                rawVoiceTranscript = transcription.text.trim()
+                if (!isAutoBufferFinalize && isPromptEcho(rawVoiceTranscript, `${question.title} ${question.content}`)) {
+                  await deleteTurnDraft(draftKey).catch(() => undefined)
+                  setPendingTurnDraftsCount((current) => Math.max(0, current - 1))
+                  throw new Error(describeAudioGuardFailure('PROMPT_ECHO'))
+                }
+                finalTranscript = rawVoiceTranscript
+                timestampsWhisper = transcription.timestampsJson ?? null
+                if (answerScopeIsCurrent()) pendingTimestampsRef.current = timestampsWhisper
+              } finally {
+                if (answerScopeIsCurrent()) setTranscribing(false)
+              }
+
+              await saveTurnDraft({
+                metadata: {
+                  draftKey,
+                  ticketId: ticket.id,
+                  shiftId: ticket.shiftId,
+                  studentId: ticket.studentId,
+                  questionId: question.questionId,
+                  questionItemId: activeQuestionItemId,
+                  sectionId: question.sectionId ?? null,
+                  structureSlotId: question.structureSlotId ?? null,
+                  followUpIndex: currentFollowUpIndex,
+                  parentSubmissionId: currentParentId,
+                  followUpPrompt: currentPrompt,
+                  initialVoiceTranscript: rawVoiceTranscript,
+                  transcriptWhisper: finalTranscript,
+                  timestampsWhisper,
+                  timeSpentSeconds: elapsed,
+                  isManuallyEdited: false,
+                  objectKey: uploadAuthorization.objectKey,
+                  sha256: digestPair.hex,
+                  sha256Base64: digestPair.base64,
+                  uploadAuthorization,
+                  recordingLeaseToken: uploadAuthorization.recordingLeaseToken ?? null,
+                  expectedRecordingCount,
+                  stage: 'UPLOAD_AUTHORIZED',
+                  createdAt: nowIso,
+                  updatedAt: new Date(serverNow()).toISOString(),
+                },
+                audio,
+              }).catch(() => undefined)
+            } else {
+              rawVoiceTranscript = ''
+              finalTranscript = ''
+              timestampsWhisper = null
+              if (answerScopeIsCurrent()) pendingTimestampsRef.current = null
+            }
+
+            if (
+              !isAutoBufferFinalize &&
+              questionPolicy.inputMode === 'VoiceWithTranscriptEdit' &&
+              !submitInFlightRef.current &&
+              answerScopeIsCurrent()
+            ) {
+              pendingTranscriptAudioRef.current = audio
+              const bufferSeconds = questionPolicy.transcriptBufferSeconds
+              initialTranscriptRef.current = rawVoiceTranscript
+              transcriptDraftRef.current = finalTranscript
+              setInitialTranscript(rawVoiceTranscript)
+              setTranscriptDraft(finalTranscript)
+              lastValidTranscriptRef.current = finalTranscript
+              setTranscriptReviewPending(true)
+              setTranscriptBufferRemaining(bufferSeconds)
+              setNotice(`Nội dung nhận diện đã sẵn sàng. Bạn có ${bufferSeconds} giây để kiểm tra thuật ngữ (tối đa 35%).`)
+              return null
+            }
           }
 
-          if (
-            !isAutoBufferFinalize &&
-            questionPolicy.inputMode === 'VoiceWithTranscriptEdit' &&
-            !submitInFlightRef.current &&
-            answerScopeIsCurrent()
-          ) {
-            pendingTranscriptAudioRef.current = audio
-            const bufferSeconds = questionPolicy.transcriptBufferSeconds
-            initialTranscriptRef.current = rawVoiceTranscript
-            transcriptDraftRef.current = finalTranscript
-            setInitialTranscript(rawVoiceTranscript)
-            setTranscriptDraft(finalTranscript)
-            lastValidTranscriptRef.current = finalTranscript
-            setTranscriptReviewPending(true)
-            setTranscriptBufferRemaining(bufferSeconds)
-            setNotice(`Nội dung nhận diện đã sẵn sàng. Bạn có ${bufferSeconds} giây để kiểm tra thuật ngữ (tối đa 35%).`)
+          if (sendReview && !isVoiceOnly) {
+            const chosen = (await loadTicketTurnDrafts(ticket.id)).find(d => d.metadata.draftKey === activeTakeKey)
+            if (!chosen) throw new Error('Recording unavailable')
+            rawVoiceTranscript = chosen.metadata.initialVoiceTranscript ?? ''
+            finalTranscript = chosen.metadata.transcriptWhisper
+            timestampsWhisper = chosen.metadata.timestampsWhisper ?? null
+          }
+          let isManuallyEdited = false
+          if (isVoiceOnly) {
+            finalTranscript = rawVoiceTranscript
+            isManuallyEdited = false
+          } else {
+            const editEval = evaluateTranscriptEdit(rawVoiceTranscript, finalTranscript)
+            if (editEval.isExceeded) {
+              if (isAutoBufferFinalize || submitInFlightRef.current) {
+                finalTranscript = (lastValidTranscriptRef.current || rawVoiceTranscript).trim()
+                isManuallyEdited = evaluateTranscriptEdit(rawVoiceTranscript, finalTranscript).isManuallyEdited
+              } else {
+                throw new Error(
+                  `Mức độ chỉnh sửa (${editEval.percent.toFixed(1)}%) vượt quá giới hạn tối đa 35.0%. Vui lòng giảm chỉnh sửa hoặc khôi phục bản gốc.`,
+                )
+              }
+            } else {
+              isManuallyEdited = editEval.isManuallyEdited
+            }
+          }
+
+          if (audio.size === 0) {
+            if (submitInFlightRef.current) return null
+            throw new Error('Không thu được dữ liệu âm thanh cho lượt trả lời này. Vui lòng kiểm tra micro.')
+          }
+
+          if (answerScopeIsCurrent()) setNotice('')
+          if (reviewCount && !isVoiceOnly) {
+            const draft = (await loadTicketTurnDrafts(ticket.id)).find(d => d.metadata.draftKey === activeTakeKey)
+            if (!draft) throw new Error('Recording unavailable')
+            await saveTurnDraft({ audio, metadata: { ...draft.metadata, reviewCount, expectedRecordingCount: 0,
+              initialVoiceTranscript: rawVoiceTranscript, transcriptWhisper: finalTranscript, isManuallyEdited } })
+            const preview = { count: reviewCount, audio, reviewing: true, selectedTakeNumber: reviewCount,
+              takes: [...(activeTake?.takes ?? []), { takeNumber: reviewCount, audio }] }
+            setTakes(current => ({ ...current, [activeTakeKey]: preview }))
+            pendingTranscriptAudioRef.current = null
+            setTranscriptReviewPending(false)
+            setTranscriptBufferRemaining(0)
             return null
           }
-        }
+          answerResult = await uploadAndSubmitTurn(
+            ticket,
+            question.questionId,
+            currentFollowUpIndex,
+            currentParentId,
+            currentPrompt,
+            audio,
+            rawVoiceTranscript,
+            finalTranscript,
+            isManuallyEdited,
+            elapsed,
+            timestampsWhisper,
+            activeQuestionItemId,
+          )
 
-        let isManuallyEdited = false
-        if (isVoiceOnly) {
-          finalTranscript = rawVoiceTranscript
-          isManuallyEdited = false
-        } else {
-          const editEval = evaluateTranscriptEdit(rawVoiceTranscript, finalTranscript)
-          if (editEval.isExceeded) {
-            if (isAutoBufferFinalize || submitInFlightRef.current) {
-              finalTranscript = (lastValidTranscriptRef.current || rawVoiceTranscript).trim()
-              isManuallyEdited = evaluateTranscriptEdit(rawVoiceTranscript, finalTranscript).isManuallyEdited
-            } else {
-              throw new Error(
-                `Mức độ chỉnh sửa (${editEval.percent.toFixed(1)}%) vượt quá giới hạn tối đa 35.0%. Vui lòng giảm chỉnh sửa hoặc khôi phục bản gốc.`,
-              )
+          if (answerScopeIsCurrent()) {
+            if (sendReview) {
+              await Promise.all(policy.takes.map(t => deleteTurnDraft(takeBackupKey(activeTakeKey, t.takeNumber)).catch(() => undefined)))
             }
-          } else {
-            isManuallyEdited = editEval.isManuallyEdited
+            const count = answerResult.recordingCount ?? policy.serverCount + 1
+            const playback = question.allowRecordingPlayback === false ? undefined : audio
+            const take = { count, audio: playback, selectedTakeNumber: sendReview ? policy.selectedTakeNumber : count, isFinalized: !selectable,
+              takes: selectable ? [...(activeTake?.takes ?? []), { takeNumber: count, audio: playback }] : [] }
+            setTakes(current => ({ ...current, [activeTakeKey]: take }))
+            pendingTranscriptAudioRef.current = null
+            pendingTimestampsRef.current = null
+            setTranscriptReviewPending(false)
+            setTranscriptBufferRemaining(0)
           }
-        }
 
-        if (audio.size === 0) {
-          if (submitInFlightRef.current) return null
-          throw new Error('Không thu được dữ liệu âm thanh cho lượt trả lời này. Vui lòng kiểm tra micro.')
-        }
-
-        if (answerScopeIsCurrent()) setNotice('')
-        const answerResult = await uploadAndSubmitTurn(
-          ticket,
-          question.questionId,
-          currentFollowUpIndex,
-          currentParentId,
-          currentPrompt,
-          audio,
-          rawVoiceTranscript,
-          finalTranscript,
-          isManuallyEdited,
-          elapsed,
-          timestampsWhisper,
-          activeQuestionItemId,
-        )
-
-        if (answerScopeIsCurrent()) {
-          pendingTranscriptAudioRef.current = null
-          pendingTimestampsRef.current = null
-          setTranscriptReviewPending(false)
-          setTranscriptBufferRemaining(0)
         }
 
         const updatedSubmittedItemIds =
@@ -2888,11 +3045,10 @@ function App() {
         }
 
         const itemIndex = question.items?.findIndex((item) => item.id === activeQuestionItemId) ?? -1
-        const nextUnsubmittedItem = question.items?.length
-          ? [...question.items]
-              .sort((left, right) => left.orderIndex - right.orderIndex)
-              .find((item) => !updatedSubmittedItemIds.includes(item.id))
-          : undefined
+        const remainingItems = (question.items ?? []).filter(item => !updatedSubmittedItemIds.includes(item.id))
+          .sort((left, right) => left.orderIndex - right.orderIndex)
+        const order = question.items?.[itemIndex]?.orderIndex ?? -1
+        const nextUnsubmittedItem = remainingItems.find(item => item.orderIndex > order) ?? remainingItems[0]
         const questionFullyAnswered = !question.items?.length || !nextUnsubmittedItem
         const updatedCompletedMainIds =
           currentFollowUpIndex === 0 && questionFullyAnswered && !completedMainIdsRef.current.includes(question.questionId)
@@ -2912,8 +3068,11 @@ function App() {
           }
         }
 
+        if (selectable && !confirmedId) {
+          return { questionId: question.questionId, followUpIndex: currentFollowUpIndex, rawVoiceTranscript, finalTranscript }
+        }
         if (currentFollowUpIndex === 0 && nextUnsubmittedItem) {
-          if (!answerScopeIsCurrent() || (ticket.activeSectionId && !isStrictSlotTimersSection(ticket))) {
+          if (!answerScopeIsCurrent()) {
             return { questionId: question.questionId, followUpIndex: currentFollowUpIndex, rawVoiceTranscript, finalTranscript }
           }
           setActiveQuestionItemId(nextUnsubmittedItem.id)
@@ -2927,6 +3086,7 @@ function App() {
         let followUpWasRequested = false
         if (
           answerScopeIsCurrent() &&
+          !sectionTransitionInFlightRef.current && !submitInFlightRef.current &&
           answerResult.canRequestFollowUp &&
           questionPolicy.hasFollowUp &&
           scopeHasFollowUpTime
@@ -2977,7 +3137,7 @@ function App() {
             if (followUpResponse.isProcessing) {
               followUpAbortController.abort()
               if (answerScopeIsCurrent()) {
-                setNotice('Câu hỏi phụ chưa sẵn sàng trong 15 giây. Câu trả lời đã được lưu; bạn có thể sang Bài tiếp theo.')
+                setNotice('Câu hỏi phụ chưa sẵn sàng trong 15 giây.')
               }
               return {
                 questionId: question.questionId,
@@ -3031,7 +3191,7 @@ function App() {
           } catch (followUpError) {
             if (followUpError instanceof Error && followUpError.name === 'AbortError') {
               if (answerScopeIsCurrent()) {
-                setNotice('Câu hỏi phụ chưa sẵn sàng trong 15 giây. Câu trả lời đã được lưu; bạn có thể sang Bài tiếp theo.')
+                setNotice('Câu hỏi phụ chưa sẵn sàng trong 15 giây.')
               }
               return {
                 questionId: question.questionId,
@@ -3051,7 +3211,7 @@ function App() {
             }
             // Graceful degradation: proceed to next main question if follow-up service degraded.
             if (answerScopeIsCurrent()) {
-              setNotice('Dịch vụ câu hỏi phụ đang tạm thời gián đoạn. Câu trả lời đã được lưu; bạn có thể sang Bài tiếp theo.')
+              setNotice('Dịch vụ câu hỏi phụ đang tạm thời gián đoạn.')
             }
           } finally {
             window.clearTimeout(followUpTimeoutId)
@@ -4077,6 +4237,8 @@ function App() {
     const existingDraft = (await loadTicketTurnDrafts(currentTicket.id))
       .find((draft) => draft.metadata.draftKey === draftKey)
     const nowIso = new Date(serverNow()).toISOString()
+    const expectedRecordingCount = existingDraft?.metadata.expectedRecordingCount ??
+      recordingPolicy(question, activeQuestionItemId, followUpIndex, false, takes[draftKey]).serverCount
     if (!existingDraft) {
       await saveTurnDraft({
         metadata: {
@@ -4097,6 +4259,7 @@ function App() {
           timeSpentSeconds: elapsed,
           isManuallyEdited: false,
           objectKey: null,
+          expectedRecordingCount,
           sha256: digest.hex,
           sha256Base64: digest.base64,
           uploadAuthorization: null,
@@ -4115,6 +4278,7 @@ function App() {
         followUpIndex,
         digest.base64,
         activeQuestionItemId,
+        expectedRecordingCount,
       )
     await saveTurnDraft({
       metadata: {
@@ -4138,6 +4302,7 @@ function App() {
         sha256: digest.hex,
         sha256Base64: digest.base64,
         uploadAuthorization,
+        expectedRecordingCount,
         recordingLeaseToken: existingDraft?.metadata.recordingLeaseToken ?? uploadAuthorization.recordingLeaseToken ?? null,
         stage: existingDraft?.metadata.stage ?? 'UPLOAD_AUTHORIZED',
         createdAt: existingDraft?.metadata.createdAt ?? nowIso,
@@ -4198,6 +4363,7 @@ function App() {
           throw new Error('Chưa thể lưu câu trả lời hiện tại. Hãy thử lại hoặc báo Giám thị.')
         }
       }
+      if (reason !== 'SLOT_TIMEOUT' && activeTake?.reviewing) await flushPendingTurnDrafts(currentTicket, false)
       const response = await apiClient.completeSlot(currentTicket.id, activeSlot.slotId, { reason, confirmUnanswered })
       applyServerTime(response.serverUtcNow)
       const updatedTicket = mergeSectionRuntime(currentTicket, {
@@ -4736,9 +4902,14 @@ function App() {
 
       <main className={`main-stage ${isCenteredStage ? 'is-centered' : ''} ${screen === 'sign-in' ? 'is-auth-stage' : ''} ${screen === 'exam' ? 'is-exam-stage' : ''}`}>
         <div className={`stage-container ${containerWidthClass}`}>
-          {activeStudentBanner ? (
+          {activeStudentBanner || (screen === 'exam' && recordingEvidenceNotice) ? (
             <div className="banner-stack">
-              <div
+              {screen === 'exam' && recordingEvidenceNotice && (
+                <p className="recording-evidence-notice" role="status">
+                  {language === 'en' ? translateExamMessage(recordingEvidenceNotice) : recordingEvidenceNotice}
+                </p>
+              )}
+              {activeStudentBanner && <div
                 className={`banner banner-${activeStudentBanner.kind}`}
                 role={activeStudentBanner.kind === 'info' ? 'status' : 'alert'}
               >
@@ -4746,7 +4917,7 @@ function App() {
                   {activeStudentBanner.kind === 'info' ? 'i' : '!'}
                 </span>
                 <span>{language === 'en' ? translateExamMessage(activeStudentBanner.message) : activeStudentBanner.message}</span>
-              </div>
+              </div>}
             </div>
           ) : null}
 
@@ -4844,9 +5015,12 @@ function App() {
             <SectionAnnotationProvider key={JSON.stringify([ticket.id, ticket.activeSectionId])}>
               <PausedPlaybackContext.Provider value={sectionSession.paused}>
                 <ExamScreen
+                  recordedTake={activeTake}
+                  hasPendingTake={(questionId, itemId) => Boolean(takes[buildTurnDraftKey(ticket.id, questionId, 0, itemId ?? null)]?.reviewing)}
+                  onChooseTake={chooseTake}
+                  onSendReview={() => void completeQuestion(false, true)}
                   writingTransition={switchingQuestion.current || sectionTransitionInFlightRef.current || submitInFlightRef.current}
                   onSelectQuestion={selectSectionQuestion}
-                  recordingEvidenceNotice={recordingEvidenceNotice}
                   ticket={ticket}
                   studentName={studentName}
                   studentCode={studentCode}

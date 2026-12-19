@@ -10,13 +10,14 @@ interface ItemSelectorProps {
   active: KioskQuestionItem
   saved: ReadonlySet<string>
   disabled: boolean
+  cardNavigation?: boolean
   sectionOffset?: number
   groups?: QuestionGroup[]
   audioOnly: boolean
   onSelect?: (id: string) => void
 }
 
-export function ItemSelector({ items, active, saved, disabled, sectionOffset, groups, audioOnly, onSelect }: ItemSelectorProps) {
+export function ItemSelector({ cardNavigation, items, active, saved, disabled, sectionOffset, groups, audioOnly, onSelect }: ItemSelectorProps) {
   const t = useExamText()
   const [expanded, setExpanded] = useState(false)
   const list = useRef<HTMLDivElement>(null)
@@ -44,7 +45,7 @@ export function ItemSelector({ items, active, saved, disabled, sectionOffset, gr
   const shared = sectionOffset !== undefined
   if (shared && audioOnly) return null
   return <div className="item-selector">
-    {!shared && <nav aria-label={t('Câu hỏi trong bài', 'Questions in this task')}>
+    {!shared && !cardNavigation && <nav aria-label={t('Câu hỏi trong bài', 'Questions in this task')}>
       {ordered.map(item => (
         <button key={item.id} type="button" disabled={disabled || saved.has(item.id)}
           aria-label={`${t('Câu', 'Question')} ${item.orderIndex}${saved.has(item.id) ? t(', đã lưu', ', saved') : ''}`}
@@ -57,7 +58,7 @@ export function ItemSelector({ items, active, saved, disabled, sectionOffset, gr
     {!audioOnly && items.length > 1 && <button className="all-items" type="button" aria-expanded={expanded}
       aria-label={expanded ? t('Thu gọn câu hỏi', 'Collapse questions') : t('Hiện tất cả câu hỏi', 'Show all questions')}
       onClick={() => setExpanded(!expanded)}><ExamIcon name="chevronDown" size={19} /></button>}
-    {!audioOnly && <div ref={list} className="item-texts" key={expanded ? 'all' : active.id}>
+    {!audioOnly && <div ref={list} className="item-texts" data-expanded={expanded}>
       {ordered.map((item, index) => {
         const current = item.id === active.id
         if (!expanded && !current) return null
@@ -65,8 +66,13 @@ export function ItemSelector({ items, active, saved, disabled, sectionOffset, gr
         const showGroup = group && (!expanded || index === 0 || labels?.[index - 1] !== group)
         return <div key={item.id} className={current ? 'current' : ''}>
           {showGroup && <h3 className="item-group-name">{group}</h3>}
-          <div className="item-question">
-            <strong>{t('Câu', 'Question')} {shared ? sectionOffset + index + 1 : item.orderIndex}{saved.has(item.id) && t(' · Đã lưu', ' · Saved')}</strong>
+          <div className="item-question" data-saved={saved.has(item.id)}>
+            {onSelect && <button type="button" className="item-hit" disabled={disabled || (!shared && saved.has(item.id))}
+              aria-label={t('Câu', 'Question') + ' ' + (shared ? sectionOffset + index + 1 : item.orderIndex)
+                + (saved.has(item.id) ? t(', đã lưu', ', saved') : '')}
+              aria-current={current ? 'step' : undefined}
+              aria-pressed={current} onClick={() => !current && onSelect(item.id)} />}
+            <strong>{t('Câu', 'Question')} {shared ? sectionOffset + index + 1 : item.orderIndex}{saved.has(item.id) && <span className="item-check" role="img" aria-label={t('Đã lưu', 'Saved')}><ExamIcon name="check" size={18} /></span>}</strong>
             <p><TtsFormattedText text={item.promptText} /></p>
           </div>
         </div>
