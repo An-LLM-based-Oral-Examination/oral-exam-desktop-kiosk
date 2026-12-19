@@ -29,6 +29,9 @@ export interface TurnDraftMetadata {
   sha256Base64?: string | null
   uploadAuthorization?: AudioUploadAuthorization | null
   recordingLeaseToken?: string | null
+  expectedRecordingCount?: number
+  reviewCount?: number
+  selectedTakeNumber?: number
   stage: TurnDraftStage
   createdAt: string
   updatedAt: string

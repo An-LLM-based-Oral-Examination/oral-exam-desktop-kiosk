@@ -4,7 +4,19 @@ export type ByodConflictCode =
   | 'DEVICE_IN_USE_OTHER_TICKET'
 
 
+export interface RecordingState {
+  questionItemId: string | null
+  selectedTakeNumber?: number
+  isFinalized?: boolean
+  takes?: { takeNumber: number; playbackUrl?: string | null }[]
+  recordingCount: number
+  playbackUrl?: string | null
+}
+
 export interface WorkstationExamQuestion {
+  maxReRecordings?: number
+  allowRecordingPlayback?: boolean
+  recordingStates?: RecordingState[]
   questionId: string
   orderIndex: number
   title: string
@@ -174,6 +186,7 @@ export interface StudentWorkstationTicket {
   endTime: string
   shiftStatus: string
   sessionTitle: string
+  examDistributionMode?: 'SHARED_PER_SHIFT' | 'UNIQUE_PER_STUDENT' | 'LEGACY' | null
   courseCode?: string | null
   courseName?: string | null
   hasCheckInPhoto: boolean
@@ -489,6 +502,9 @@ export interface ExamAnswer {
 }
 
 export interface SubmitQuestionAnswerRequest {
+  localRecordingCount?: number
+  confirmedTakeNumber?: number
+  enableTakeSelection?: boolean
   followUpIndex: number
   parentSubmissionId: string | null
   questionItemId?: string | null
@@ -513,6 +529,8 @@ export interface SubmitQuestionAnswerResponse {
   audioObjectKey: string | null
   audioHashSha256: string | null
   status: string
+  recordingCount?: number
+  playbackUrl?: string | null
   canRequestFollowUp: boolean
 }
 

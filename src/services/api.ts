@@ -726,6 +726,7 @@ export class ApiClient {
     followUpIndex: number,
     expectedSha256Base64?: string | null,
     questionItemId?: string | null,
+    expectedRecordingCount?: number,
   ): Promise<AudioUploadAuthorization> {
     const payload = await this.request<unknown>(
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/questions/${encodeURIComponent(questionId)}/audio-upload-authorizations`,
@@ -734,6 +735,7 @@ export class ApiClient {
         body: {
           followUpIndex,
           questionItemId: questionItemId ?? null,
+          ...(expectedRecordingCount !== undefined ? { expectedRecordingCount } : {}),
           ...(expectedSha256Base64 ? { expectedSha256Base64 } : {}),
         },
       },
@@ -827,6 +829,20 @@ export class ApiClient {
     }
   }
 
+  async selectRecording(ticketId: string, body: {
+    questionId: string; questionItemId: string | null; expectedRecordingCount: number
+    takeNumber: number; finalize: boolean
+  }) {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/recording-selection`,
+      { method: 'POST', body },
+    )
+    const result = unwrapRecord(payload, 'Invalid recording choice')
+    if (result.selectedTakeNumber !== body.takeNumber || result.recordingCount !== body.expectedRecordingCount
+      || result.isFinalized !== body.finalize) throw new Error('Recording choice was not confirmed')
+    return requiredString(result, 'submissionId', 'Missing submission id')
+  }
+
   async submitQuestionAnswer(
     ticketId: string,
     questionId: string,
@@ -849,6 +865,8 @@ export class ApiClient {
       audioObjectKey: nullableString(record, 'audioObjectKey'),
       audioHashSha256: nullableString(record, 'audioHashSha256'),
       status: requiredString(record, 'status', 'Phản hồi thiếu trạng thái.'),
+      recordingCount: optionalNumber(record, 'recordingCount') ?? undefined,
+      playbackUrl: nullableString(record, 'playbackUrl'),
       canRequestFollowUp: record.canRequestFollowUp === true,
     }
   }
@@ -1377,7 +1395,27 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
           orderIndex: requiredNumber(question, 'orderIndex', 'Câu hỏi thiếu thứ tự.'),
           title: audioOnly ? 'Nghe và trả lời' : requiredString(question, 'title', 'Câu hỏi thiếu tiêu đề.'),
           readingWords,
-          content: audioOnly || readingWords ? '' : (examStartedAt ? requiredString : requiredStringAllowEmpty)(
+          maxReRecordings: optionalNumber(question, 'maxReRecordings') ?? 0,
+          allowRecordingPlayback: question.allowRecordingPlayback !== false,
+          recordingStates: examStartedAt && Array.isArray(question.recordingStates)
+            ? question.recordingStates.map(value => {
+                const state = unwrapRecord(value, 'Invalid recording state')
+                return {
+                  questionItemId: nullableString(state, 'questionItemId'),
+                  recordingCount: requiredNumber(state, 'recordingCount', 'Invalid recording count'),
+                  selectedTakeNumber: optionalNumber(state, 'selectedTakeNumber') ?? undefined,
+                  isFinalized: state.isFinalized === true,
+                  takes: Array.isArray(state.takes) ? state.takes.map(raw => {
+                    const take = unwrapRecord(raw, 'Invalid recording')
+                    return {
+                      takeNumber: requiredNumber(take, 'takeNumber', 'Invalid take number'),
+                      playbackUrl: nullableString(take, 'playbackUrl'),
+                    }
+                  }) : [],
+                  playbackUrl: nullableString(state, 'playbackUrl'),
+                }
+              }) : [],
+          content: audioOnly || readingWords || (wordReading && Array.isArray(question.items) && question.items.length) ? '' : (examStartedAt ? requiredString : requiredStringAllowEmpty)(
             question, 'content', 'Câu hỏi thiếu nội dung.',
           ),
           bloomLevel: requiredString(question, 'bloomLevel', 'Câu hỏi thiếu Bloom.'),
@@ -1421,6 +1459,11 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     endTime: requiredString(record, 'endTime', 'Vé thi thiếu giờ kết thúc.'),
     shiftStatus: requiredString(record, 'shiftStatus', 'Vé thi thiếu trạng thái ca.'),
     sessionTitle: requiredString(record, 'sessionTitle', 'Vé thi thiếu tên kỳ thi.'),
+    examDistributionMode: record.examDistributionMode === 'SHARED_PER_SHIFT'
+      || record.examDistributionMode === 'UNIQUE_PER_STUDENT'
+      || record.examDistributionMode === 'LEGACY'
+      ? record.examDistributionMode
+      : null,
     courseCode: nullableString(record, 'courseCode'),
     courseName: nullableString(record, 'courseName'),
     hasCheckInPhoto: record.hasCheckInPhoto === true,

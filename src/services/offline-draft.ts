@@ -149,7 +149,11 @@ function isTurnDraftStage(value: unknown): value is TurnDraftStage {
   )
 }
 
-export async function saveTurnDraft(draft: TurnDraft): Promise<void> {
+export async function saveTurnDraft(draft: TurnDraft, archiveReview = true): Promise<void> {
+  const { draftKey, reviewCount } = draft.metadata
+  if (archiveReview && reviewCount && !draft.metadata.selectedTakeNumber) {
+    await saveTurnDraft({ ...draft, metadata: { ...draft.metadata, draftKey: takeBackupKey(draftKey, reviewCount) } }, false)
+  }
   if (!crypto?.subtle || typeof indexedDB === 'undefined') {
     throw new Error('Môi trường không hỗ trợ nhật ký mã hóa cục bộ.')
   }
@@ -175,7 +179,11 @@ export async function saveTurnDraft(draft: TurnDraft): Promise<void> {
   }
 }
 
-export async function loadTicketTurnDrafts(ticketId: string): Promise<TurnDraft[]> {
+export function takeBackupKey(turnKey: string, number: number) {
+  return turnKey + ':take:' + number
+}
+
+export async function loadTicketTurnDrafts(ticketId: string, backups = false): Promise<TurnDraft[]> {
   if (!crypto?.subtle || typeof indexedDB === 'undefined') return []
   const database = await openDatabase()
   try {
@@ -185,6 +193,7 @@ export async function loadTicketTurnDrafts(ticketId: string): Promise<TurnDraft[
     const drafts: TurnDraft[] = []
 
     for (const record of records) {
+      if (record.id.includes(':take:') !== backups) continue
       try {
         const metadataBytes = await decryptBytes(key, record.metadataIv, record.metadataCiphertext)
         const audioBytes = await decryptBytes(key, record.audioIv, record.audioCiphertext)

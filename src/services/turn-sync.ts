@@ -12,6 +12,7 @@ import {
   buildTurnDraftKey,
   deletePendingAntiCheatLog,
   deleteTurnDraft,
+  takeBackupKey,
   loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
   saveTurnDraft,
@@ -31,6 +32,7 @@ import type {
   TurnDraftStage,
 } from '../types/offline-draft.types'
 import { retryOnce, sha256HexAndBase64 } from '../utils/crypto'
+import { supportsTakeSelection } from '../utils/recording-policy'
 import { resolveQuestionPolicy } from '../utils/question-policy'
 import { waitForDevelopmentDelay } from '../utils/development-delay'
 
@@ -60,6 +62,9 @@ export interface ExecuteTurnUploadAndSubmitParams {
   resume?: Partial<
     Pick<
       TurnDraftMetadata,
+      | 'reviewCount'
+      | 'selectedTakeNumber'
+      | 'expectedRecordingCount'
       | 'draftKey'
       | 'stage'
       | 'objectKey'
@@ -83,6 +88,7 @@ export interface FlushPendingTurnDraftsParams {
     | 'getTicketState'
   >
   ticket: StudentWorkstationTicket
+  onTakeAccepted?: (key: string, count: number, audio: Blob) => void
   requestFollowUp: boolean
   nowMs?: number
   onDraftsCountChange?: (count: number) => void
@@ -125,6 +131,7 @@ async function uploadAudioWith412Recovery(
   authorization: AudioUploadAuthorization,
   audio: Blob,
   usedCachedAuthorization: boolean,
+  expectedRecordingCount: number | undefined,
   onAuthorizationRefreshed: (fresh: AudioUploadAuthorization) => Promise<void>,
 ): Promise<AudioUploadAuthorization> {
   const putAudio = (authz: AudioUploadAuthorization) => apiClient.uploadAudio(authz, audio)
@@ -137,6 +144,7 @@ async function uploadAudioWith412Recovery(
         followUpIndex,
         sha256Base64,
         questionItemId,
+        expectedRecordingCount,
       ),
     )
     await onAuthorizationRefreshed(freshAuthorization)
@@ -248,11 +256,14 @@ export async function executeTurnUploadAndSubmit({
     uploadAuthorization = null
   }
 
-  const saveStage = async () => {
+  const localCount = resume?.reviewCount
+  const enableTakeSelection = !localCount && supportsTakeSelection(question, followUpIndex)
+    && (resume?.expectedRecordingCount ?? 0) > 0
+  const saveStage = async (key = draftKey) => {
     const nowIso = new Date(Date.now()).toISOString()
     await saveTurnDraft({
       metadata: {
-        draftKey,
+        draftKey: key,
         ticketId: ticket.id,
         shiftId: ticket.shiftId,
         studentId: ticket.studentId,
@@ -274,6 +285,9 @@ export async function executeTurnUploadAndSubmit({
         uploadAuthorization,
         recordingLeaseToken,
         stage,
+        reviewCount: localCount,
+        selectedTakeNumber: resume?.selectedTakeNumber ?? localCount,
+        expectedRecordingCount: resume?.expectedRecordingCount,
         createdAt,
         updatedAt: nowIso,
       },
@@ -298,6 +312,7 @@ export async function executeTurnUploadAndSubmit({
             followUpIndex,
             sha256Base64,
             questionItemId,
+            resume?.expectedRecordingCount,
           ),
         )
         recordingLeaseToken = uploadAuthorization.recordingLeaseToken ?? recordingLeaseToken
@@ -316,6 +331,7 @@ export async function executeTurnUploadAndSubmit({
         uploadAuthorization,
         audio,
         usedCachedAuthorization,
+        resume?.expectedRecordingCount,
         async (freshAuthorization) => {
           uploadAuthorization = freshAuthorization
           recordingLeaseToken = freshAuthorization.recordingLeaseToken ?? recordingLeaseToken
@@ -333,6 +349,8 @@ export async function executeTurnUploadAndSubmit({
 
     const response = await retryOnce(() =>
       apiClient.submitQuestionAnswer(ticket.id, questionId, {
+        ...(localCount ? { localRecordingCount: localCount, confirmedTakeNumber: resume?.selectedTakeNumber ?? localCount }
+          : enableTakeSelection ? { enableTakeSelection } : {}),
         followUpIndex,
         parentSubmissionId,
         questionItemId,
@@ -345,9 +363,14 @@ export async function executeTurnUploadAndSubmit({
         isManuallyEdited,
         recordingLeaseToken,
       }),
+      // A replacement already has a durable upload. Reuse that same lease after a short disconnect.
+      enableTakeSelection ? 4000 : 600,
     )
 
     stage = 'ANSWER_SUBMITTED'
+    if (enableTakeSelection && response.recordingCount) {
+      await saveStage(takeBackupKey(draftKey, response.recordingCount)).catch(() => undefined)
+    }
     await deleteTurnDraft(draftKey)
     return response
   } catch (turnError) {
@@ -368,6 +391,7 @@ export async function flushPendingTurnDraftsQueue({
   apiClient,
   ticket,
   requestFollowUp,
+  onTakeAccepted,
   nowMs = Date.now(),
   onDraftsCountChange,
   onByodConflict,
@@ -380,6 +404,7 @@ export async function flushPendingTurnDraftsQueue({
 
   for (const draft of drafts) {
     const { metadata, audio } = draft
+    if (metadata.reviewCount && requestFollowUp) continue
     if (audio.size === 0) {
       await deleteTurnDraft(metadata.draftKey)
       continue
@@ -403,6 +428,9 @@ export async function flushPendingTurnDraftsQueue({
         timeSpentSeconds: metadata.timeSpentSeconds,
         nowMs,
         resume: {
+          reviewCount: metadata.reviewCount,
+          selectedTakeNumber: metadata.selectedTakeNumber,
+          expectedRecordingCount: metadata.expectedRecordingCount,
           draftKey: metadata.draftKey,
           stage: metadata.stage,
           objectKey: metadata.objectKey,
@@ -460,6 +488,10 @@ export async function flushPendingTurnDraftsQueue({
     )
 
     const question = ticket.questions.find((candidate) => candidate.questionId === metadata.questionId)
+    if (!metadata.reviewCount && supportsTakeSelection(question, metadata.followUpIndex) && answerResult.recordingCount) {
+      onTakeAccepted?.(metadata.draftKey, answerResult.recordingCount, audio)
+      continue
+    }
     const questionPolicy = question ? resolveQuestionPolicy(question, ticket) : null
     if (
       requestFollowUp &&
