@@ -1,5 +1,10 @@
 // Localize system feedback only. Authored prompts and student responses never enter this catalog.
 const messages = new Map<string, string>([
+  ["Đã dùng hết lượt ghi âm.", "No recording attempts left."],
+  ["Sự cố đang chờ xử lý. Hãy báo Giám thị và đợi xác nhận nộp bài.","An issue needs review. Notify your proctor and wait for submission confirmation."],
+  ["Đang gửi các câu trả lời còn lại. Hãy giữ nguyên màn hình.","Sending the remaining answers. Keep this screen open."],
+  ["Máy thi không đủ dung lượng lưu bài. Hãy báo Giám thị.","There is not enough storage on this device. Notify your proctor."],
+  ["Hai bản nháp khác nhau. Hãy kiểm tra lại trước khi tiếp tục.","The two drafts differ. Review them before continuing."],
   ["tín hiệu micro", "Microphone signal"],
   ["micro yếu", "Weak microphone signal"],
   ["âm lượng micro", "Microphone volume"],
@@ -77,6 +82,7 @@ const messages = new Map<string, string>([
   ["Chưa thể chuyển sang Bài tiếp theo. Câu trả lời vẫn được giữ trên máy; hệ thống sẽ thử lại khi kết nối ổn định.", "Could not move to the next task. Your answer is saved locally. We will retry when connected."],
   ["Chưa thể kết nối với máy chủ để chuyển Bài. Câu trả lời vẫn được giữ trên máy; vui lòng giữ nguyên màn hình.", "Could not reach the server to change tasks. Your answer is stored locally. Keep this window open."],
   ["Chưa thể chuyển sang Bài tiếp theo. Hãy thử lại hoặc báo Giám thị.", "Could not move to the next task. Try again or contact the proctor."],
+  ["Đã hoàn thành Phần hiện tại và chuyển sang Phần tiếp theo.", "Part complete. You are now in the next part."],
   ["Phần vừa hết giờ đã được niêm phong. Hệ thống đã chuyển sang Phần tiếp theo.", "Time is up. Your previous part is locked. You are now in the next part."],
   ["Đang kiểm tra và nộp bài thi. Vui lòng giữ nguyên màn hình…", "Checking and submitting your exam. Keep this window open."],
   ["Bài làm vẫn còn dữ liệu đã lưu an toàn trên máy nhưng máy chủ chưa xác nhận. Hệ thống sẽ giữ nguyên bài và thử lại; vui lòng chưa tắt ứng dụng và báo Giám thị nếu cảnh báo kéo dài.", "Some local answers have not been confirmed by the server. Keep this window open and contact the proctor."],

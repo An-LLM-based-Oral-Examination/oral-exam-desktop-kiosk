@@ -178,6 +178,7 @@ export interface KioskMediaPreCacheItem {
 }
 
 export interface StudentWorkstationTicket {
+  resumeState?: string | null
   id: string
   shiftId: string
   shiftName: string

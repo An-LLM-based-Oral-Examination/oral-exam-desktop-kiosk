@@ -14,6 +14,10 @@ const TECHNICAL_CODE_PATTERN = /\s*\([A-Z][A-Z0-9_]{2,}\)\.?/g
 export function toStudentMessage(message: string): string {
   const normalized = message.trim()
   if (!normalized) return ''
+  if (/UNRESOLVED_EXAM_INCIDENT/i.test(normalized)) return 'Sự cố đang chờ xử lý. Hãy báo Giám thị và đợi xác nhận nộp bài.'
+  if (/PENDING_ANSWER_SYNC/i.test(normalized)) return 'Đang gửi các câu trả lời còn lại. Hãy giữ nguyên màn hình.'
+  if (/Insufficient storage|QuotaExceededError/i.test(normalized)) return 'Máy thi không đủ dung lượng lưu bài. Hãy báo Giám thị.'
+  if (/VERSION_CONFLICT|DRAFT_CONTENT_CONFLICT/i.test(normalized)) return 'Hai bản nháp khác nhau. Hãy kiểm tra lại trước khi tiếp tục.'
   if (VERSION_PATTERN.test(normalized)) {
     return 'Ứng dụng cần được cập nhật. Hãy báo Giám thị.'
   }

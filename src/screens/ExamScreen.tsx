@@ -1,3 +1,4 @@
+import { scheduleSnapshots, syncOffset } from '../services/loss-prevention'
 import { WritingHistoryManager } from '../utils/writing-history'
 import { ExamIcon } from '../components/ExamIcon'
 import { useExamText } from '../i18n/exam'
@@ -32,8 +33,8 @@ import { parseRoleplayCueCardConfig } from '../utils/authoring-config'
 import { isStrictSlotTimersSection, isWritingDraftFinalized, requiresSectionAdvanceConfirmation } from '../utils/section-runtime'
 import { evaluateTranscriptEdit } from '../utils/transcript-diff'
 
-export const WRITING_LOCAL_DEBOUNCE_MS = 3_000
-export const WRITING_SERVER_SYNC_INTERVAL_MS = 45_000
+export const WRITING_LOCAL_DEBOUNCE_MS = 500
+export const WRITING_SERVER_SYNC_INTERVAL_MS = 15_000
 const EMPTY_SUBMITTED_ITEM_IDS: string[] = []
 const QUESTION_KIND_LABELS: Record<string, [string, string]> = {
   STANDARD: ['Vấn đáp', 'Oral response'],
@@ -72,6 +73,7 @@ interface ExamScreenProps {
   sectionRemainingSeconds?: number
   slotRemainingSeconds?: number | null
   isOnline?: boolean
+  apiConnected?: boolean
   pendingTurnDraftsCount?: number
   transcriptReviewPending: boolean
   transcriptBufferRemaining: number
@@ -80,6 +82,9 @@ interface ExamScreenProps {
   submittedItemAnswers?: Record<string, string>
   hasPendingTake?: (id: string, item?: string) => boolean
   recordedTake?: RecordedTake
+  recoveringRecording?: boolean
+  attemptsLeft?: number
+  refundControl?: React.ReactNode
   onSendReview?: () => void
   onChooseTake?: (takeNumber: number, finalize: boolean) => void
   onToggleRecording: () => void
@@ -88,10 +93,11 @@ interface ExamScreenProps {
   onComplete: () => Promise<void>
   onSubmit: (allowIncomplete?: boolean) => Promise<void>
   onAdvanceSection?: (confirmUnanswered: boolean) => Promise<void>
+  sealedWriting?: boolean
   writingTransition?: boolean
   onSelectQuestion?: (questionId: string, itemId?: string) => void
   onSelectQuestionItem?: (questionItemId: string) => void
-  onSaveWritingLocal?: (text: string) => Promise<void>
+  onSaveWritingLocal?: (text: string, resolvingVersion?: number) => Promise<void>
   onSaveWriting?: (text: string, finalize: boolean) => Promise<boolean | void>
   hasWritingDraft?: (questionId: string, itemId: string | null) => boolean
   onWritingTextChange?: (text: string) => void
@@ -134,20 +140,21 @@ export function ExamScreen({
   sectionRemainingSeconds = remainingSeconds,
   slotRemainingSeconds = null,
   isOnline = true,
+  apiConnected = true,
   pendingTurnDraftsCount = 0,
   transcriptReviewPending,
   transcriptBufferRemaining,
   activeQuestionItemId = null,
   submittedQuestionItemIds = EMPTY_SUBMITTED_ITEM_IDS,
   submittedItemAnswers = {},
-  hasPendingTake, recordedTake, onSendReview, onChooseTake,
+  hasPendingTake, recordedTake, recoveringRecording, attemptsLeft, refundControl, onSendReview, onChooseTake,
   onToggleRecording,
   onTranscript,
   onRestoreOriginalTranscript,
   onComplete,
   onSubmit,
   onAdvanceSection,
-  writingTransition,
+  writingTransition, sealedWriting,
   onSelectQuestion,
   onSelectQuestionItem,
   onSaveWritingLocal,
@@ -185,6 +192,7 @@ export function ExamScreen({
   const words = kind === 'READ_ALOUD_CLOZE' && !question.items?.length ? question.readingWords : undefined
   const audioOnly = kind === 'AUDIO_QA'
   const wordItems = kind === 'READ_ALOUD_CLOZE' && Boolean(question.items?.length)
+  const passageCloze = wordItems && /\[\d+:[A-Za-z'-]*_+\]/.test(question.content)
   const questionLabel = wordItems ? t('Từ', 'Word') : t('Câu', 'Question')
   const cardNavigation = (reading || listening) && Boolean(question.items?.length)
   const specializedItems = wordItems || reading || listening || audioOnly || kind === 'CUE_CARD_MULTI'
@@ -218,6 +226,7 @@ export function ExamScreen({
     (currentQuestionCompleted || allQuestionItemsCompleted || reviewingItem)
   const policy = recordingPolicy(question, activeSubItem?.id ?? null, activeFollowUp?.followUpIndex ?? 0,
     answerInteractionCompleted, recordedTake)
+  if (attemptsLeft !== undefined) policy.remaining = Math.min(policy.remaining, attemptsLeft)
   const reviewTake = !recording && !transcriptReviewPending && !generatingFollowUp &&
     (policy.reviewing || answerInteractionCompleted || policy.count > 0)
   const itemSelectionBusy = busy || recording || transcribing || generatingFollowUp || transcriptReviewPending
@@ -225,6 +234,7 @@ export function ExamScreen({
   const writingHistory = useMemo(() => new WritingHistoryManager(), [ticket.id, ticket.activeSectionId])
   const writingRecoveryKey = JSON.stringify([ticket.id, question.questionId, activeQuestionItemId])
   const [writingRecovery, setWritingRecovery] = useState<{ key: string; status: 'loading' | 'ready' | 'error' } | null>(null)
+  const [conflict, setConflict] = useState<{ key: string; version: number; local: string; remote: string }>()
   const [writingRecoveryAttempt, setWritingRecoveryAttempt] = useState(0)
   const writingRecoveryPending = isWriting && !currentQuestionCompleted &&
     (writingRecovery?.key !== writingRecoveryKey || writingRecovery.status === 'loading')
@@ -281,14 +291,14 @@ export function ExamScreen({
   const [showWritingSubmitConfirm, setShowWritingSubmitConfirm] = useState(false)
   const screenRef = useRef<HTMLElement>(null)
   useEffect(() => {
-    if (wordItems) screenRef.current?.querySelector('.vocabulary-list [aria-current]')?.scrollIntoView?.({ block: 'nearest' })
+    if (wordItems) screenRef.current?.querySelectorAll('.vocabulary-list [aria-current], .passage-cloze [aria-current]').forEach(el=>el.scrollIntoView?.({ block: 'nearest' }))
   }, [wordItems, question.questionId, activeSubItem?.id])
   const [pendingJump, setPendingJump] = useState<SectionTarget | null>(null)
   const confirmingJump = !!pendingJump && transcriptReviewPending
   useEffect(() => {
     if (!transcriptReviewPending) setPendingJump(null)
   }, [transcriptReviewPending])
-  const confirmationOpen = confirmingJump || showAdvanceConfirm || showWritingSubmitConfirm || submitConfirmMode !== null
+  const confirmationOpen = conflict?.key === writingRecoveryKey || confirmingJump || showAdvanceConfirm || showWritingSubmitConfirm || submitConfirmMode !== null
   useExamDialogFocus(screenRef, confirmationOpen)
   const activeSectionDefinition = ticket.sections?.find(
     (section) => section.sectionId === activeSectionState?.sectionId,
@@ -387,10 +397,17 @@ export function ExamScreen({
     setWritingSaveMessage('')
     setWritingStatus(hasSavedWritingDraft ? 'synced' : 'local')
     if (!isWriting) return
+    setConflict(undefined)
     setWritingRecovery({ key: writingRecoveryKey, status: 'loading' })
     void loadWritingDraft(ticket.id, question.questionId, activeQuestionItemId)
       .then((localDraft) => {
         if (cancelled) return
+        if (localDraft && localDraft.draftVersion === serverVersion && localDraft.writtenAnswerText !== serverText) {
+          if (!localDraft.sealedAt) {
+            setConflict({ key: writingRecoveryKey, version: serverVersion, local: localDraft.writtenAnswerText, remote: serverText })
+          }
+          throw new Error('VERSION_CONFLICT')
+        }
         if (localDraft && localDraft.draftVersion > serverVersion && localDraft.writtenAnswerText !== serverText) {
           writingTextRef.current = localDraft.writtenAnswerText
           lastLocalSavedTextRef.current = localDraft.writtenAnswerText
@@ -410,38 +427,39 @@ export function ExamScreen({
     }
   }, [activeQuestionItemId, isWriting, question.questionId, ticket.id, currentQuestionCompleted, writingRecoveryAttempt])
 
+  const autosave = useRef<ReturnType<typeof scheduleSnapshots> | null>(null)
   useEffect(() => {
-    if (!isWriting || !onSaveWritingLocal || writingRecoveryBlocked || currentQuestionCompleted) return
-    if (writingText === lastLocalSavedTextRef.current) return
-    if (!writingText && !hasSavedWritingDraft) return
+    if (sealedWriting || !isWriting || !onSaveWritingLocal || writingRecoveryBlocked || currentQuestionCompleted) return
     let cancelled = false
-    const timer = window.setTimeout(() => {
+    const scheduler = scheduleSnapshots(() => {
       const snapshot = writingTextRef.current
-      if (snapshot === lastLocalSavedTextRef.current) return
-      void onSaveWritingLocalRef.current?.(snapshot)
-        .then(() => {
-          if (cancelled) return
-          lastLocalSavedTextRef.current = snapshot
-          setWritingSaveMessage(t('Đã lưu trên máy · ', 'Saved on this device · ') + new Date().toLocaleTimeString(t('vi-VN', 'en-US')))
-          setWritingStatus((current) => (current === 'syncing' ? current : 'local'))
-        })
-        .catch(() => {
-          if (!cancelled) setWritingSaveMessage(t('Lưu trên máy thất bại.', 'Could not save on this device.'))
-        })
+      void onSaveWritingLocalRef.current?.(snapshot).then(() => {
+        if (cancelled) return
+        lastLocalSavedTextRef.current = snapshot
+        if (snapshot !== writingTextRef.current) return
+        setWritingSaveMessage(t('Đã lưu trên máy · ', 'Saved on this device · ') + new Date().toLocaleTimeString())
+        setWritingStatus(current => current === 'syncing' ? current : 'local')
+      }).catch(() => {
+        if (cancelled) return
+        setWritingSaveMessage(t('Không lưu được trên máy. Kiểm tra dung lượng và báo giám thị.', 'Local save failed. Check storage and notify your proctor.'))
+      })
     }, WRITING_LOCAL_DEBOUNCE_MS)
+    autosave.current = scheduler
     return () => {
       cancelled = true
-      window.clearTimeout(timer)
+      scheduler.cancel()
+      autosave.current = null
     }
-  }, [hasSavedWritingDraft, isWriting, question.questionId, writingText, writingRecoveryBlocked, currentQuestionCompleted, t])
+  }, [sealedWriting, isWriting, writingRecoveryKey, writingRecoveryBlocked, currentQuestionCompleted])
 
   useEffect(() => {
-    if (!isWriting || !onSaveWriting || !isOnline || writingRecoveryBlocked || currentQuestionCompleted) return
+    if (sealedWriting || !isWriting || !onSaveWriting || !isOnline || writingRecoveryBlocked || currentQuestionCompleted) return
     let cancelled = false
-    const timer = window.setInterval(() => {
+    let syncing = false
+    const sync = () => {
       const snapshot = writingTextRef.current
-      if (!snapshot.trim() && !hasSavedWritingDraft) return
-      if (snapshot === lastServerSyncedTextRef.current) return
+      if (syncing || snapshot === lastServerSyncedTextRef.current) return
+      syncing = true
       setWritingStatus('syncing')
       void onSaveWritingRef.current?.(snapshot, false)
         .then((synced) => {
@@ -449,20 +467,26 @@ export function ExamScreen({
           lastLocalSavedTextRef.current = snapshot
           if (synced !== false) {
             lastServerSyncedTextRef.current = snapshot
-            setWritingStatus('synced')
+            if (snapshot === writingTextRef.current) setWritingStatus('synced')
           } else {
             setWritingStatus('local')
           }
         })
         .catch(() => {
           if (!cancelled) setWritingStatus('local')
-        })
-    }, WRITING_SERVER_SYNC_INTERVAL_MS)
+        }).finally(() => { syncing = false })
+    }
+    let timer: number | undefined
+    const first = window.setTimeout(() => {
+      sync()
+      timer = window.setInterval(sync, WRITING_SERVER_SYNC_INTERVAL_MS)
+    }, syncOffset(writingRecoveryKey))
     return () => {
       cancelled = true
+      window.clearTimeout(first)
       window.clearInterval(timer)
     }
-  }, [hasSavedWritingDraft, isOnline, isWriting, question.questionId, writingRecoveryBlocked, currentQuestionCompleted])
+  }, [sealedWriting, writingRecoveryKey, hasSavedWritingDraft, isOnline, isWriting, question.questionId, writingRecoveryBlocked, currentQuestionCompleted])
 
   async function saveWritingDraftOnRequest(): Promise<void> {
     if (!isWriting || writingRecoveryBlocked || currentQuestionCompleted || savingWritingLocal) return
@@ -591,7 +615,7 @@ export function ExamScreen({
     : isWriting ? t('Đề bài', 'Writing prompt')
     : activeFollowUp ? t('Câu hỏi phụ', 'Follow-up question')
     : kindLabel ? t(...kindLabel) : t('Trả lời bằng giọng nói', 'Oral response')
-  const annotatable = !hideStimulus && !wordItems && !words && !audioOnly && kind !== 'ORAL_REPRODUCTION' && (!activeFollowUp || roleplay)
+  const annotatable = passageCloze || !hideStimulus && !wordItems && !words && !audioOnly && kind !== 'ORAL_REPRODUCTION' && (!activeFollowUp || roleplay)
   const prompt = hideStimulus
     ? <p>{t('Ngữ liệu đã được ẩn theo quy chế sau thời gian chuẩn bị.', 'The passage is hidden while you answer.')}</p>
     : wordItems
@@ -625,6 +649,20 @@ export function ExamScreen({
       </div>
     : <PenPrompt kind={kind} content={question.content} dialogue={reading && presentation.textFormat === 'dialogue'} />
 
+  const passage = passageCloze && <div className="passage-cloze" lang="en">
+    {question.content.split(/\r?\n[ \t]*\r?\n/).map((text,part)=>
+      <p key={part}>{text.split(/(\[\d+:[A-Za-z'-]*_+\])/).map(segment=>{
+        const match = /^\[(\d+):([A-Za-z'-]*_+)\]$/.exec(segment)
+        if (!match) return segment
+        const item = question.items?.find(i => i.orderIndex === Number(match[1]))
+        if (!item) return match[2]
+        return <button type="button" key={item.id} data-saved={submittedItemIds.has(item.id)}
+          aria-current={item.id === activeSubItem?.id ? 'step' : undefined}
+          disabled={itemSelectionBusy || playingMedia || (!freeNavigation && submittedItemIds.has(item.id))}
+          onClick={()=>selectItem?.(item.id)}>({item.orderIndex}) {match[2]}</button>
+      })}</p>)}
+  </div>
+
   return (
     <section data-word-items={wordItems} data-word-reading={Boolean(words)} data-kind={kind} data-centered={centered} data-scale={scale} data-collapsed={isWriting && collapsed} ref={screenRef} className={`practice-exam-shell ${isWriting ? 'is-writing-exam' : 'is-speaking-exam'}`} aria-label={t('Bài thi', 'Exam')}>
       <div className="exam-workspace">
@@ -646,7 +684,7 @@ export function ExamScreen({
             <span>{activeFollowUp ? t('Câu hỏi phụ', 'Follow-up question') : currentEntry ? `${questionLabel} ${currentEntry.number}/${taskEntries.length}` : hasSubItems ? `${questionLabel} ${Math.max(0, question.items?.findIndex((item) => item.id === activeQuestionItemId) ?? 0) + 1}/${question.items?.length}` : t('Câu hỏi chính', 'Main question')}</span>
           </>}
           hasSections={hasSections}
-          isOnline={isOnline}
+          isOnline={isOnline && apiConnected}
           pendingTurnDraftsCount={pendingTurnDraftsCount}
           onEmergencyExit={onEmergencyExit}
         >
@@ -696,7 +734,7 @@ export function ExamScreen({
               </div>
             ) : null}
 
-            {wordItems ? prompt : words ? <WordReadingPrompt words={words} /> : activeFollowUp && !audioOnly && !roleplay ? (
+            {passageCloze ? <AnnotatableText documentId={question.questionId}>{passage}</AnnotatableText> : wordItems ? prompt : words ? <WordReadingPrompt words={words} /> : activeFollowUp && !audioOnly && !roleplay ? (
               <>
                 <div className="practice-question-heading-row">
                   <h2 className="practice-question-heading"><TtsFormattedText text={activeFollowUp.prompt} /></h2>
@@ -773,6 +811,7 @@ export function ExamScreen({
             <strong>{presentation.examinerRole ?? roleCard.aiRole ?? t('Giám khảo AI', 'AI examiner')} · {t('Lượt', 'Turn')} {turn} / {turns}</strong>
             <p><TtsFormattedText text={activeFollowUp.prompt} /></p>
           </div>}
+          {passageCloze && <div className="passage-word-list">{prompt}</div>}
           {wordItems && activeSubItem && (
             <div className="vocabulary-focus">
               <span>{questionLabel} {activeSubItem.orderIndex} / {question.items?.length}</span>
@@ -791,12 +830,12 @@ export function ExamScreen({
               historyManager={writingHistory}
               historyKey={writingRecoveryKey}
               authoringConfigJson={question.authoringConfigJson}
-              transitioning={writingTransition}
+              transitioning={writingTransition || sealedWriting}
               value={currentQuestionCompleted
                 ? submittedWriting[writingRecoveryKey] ?? (activeSubItem && submittedItemAnswers?.[activeSubItem.id]) ?? savedWritingDraftText
                 : writingRecoveryPending ? savedWritingDraftText : writingText}
               busy={busy}
-              finalizing={finalizingWriting}
+              finalizing={finalizingWriting || !!sealedWriting}
               submitted={currentQuestionCompleted}
               syncState={writingStatus === 'synced' && writingText !== lastServerSyncedTextRef.current ? 'local' : writingStatus}
               saveMessage={writingSaveMessage}
@@ -810,6 +849,7 @@ export function ExamScreen({
                 setWritingText(nextValue)
                 setWritingStatus('local')
                 setWritingSaveMessage('')
+                autosave.current?.change()
                 onWritingTextChange?.(nextValue)
               }}
               onSubmit={() => setShowWritingSubmitConfirm(true)}
@@ -834,13 +874,14 @@ export function ExamScreen({
             <div className="practice-complete-card" data-take-review={policy.canChoose}>
               {!policy.canChoose && <div className="practice-complete-icon" aria-hidden="true">✓</div>}
               <h3 role="status">
-                {policy.isFinalized ? t('Đã chốt câu trả lời', 'Answer confirmed')
+                {recordedTake?.syncing ? t('Đã lưu trên máy · Chờ xác nhận', 'Saved locally · Awaiting confirmation') : policy.isFinalized ? t('Đã chốt câu trả lời', 'Answer confirmed')
                   : policy.canChoose || policy.reviewing ? t('Đã ghi âm', 'Recorded')
                   : savedLocation ? `${t('Đã lưu', 'Saved')} ${savedLocation}` : t('Đã hoàn thành Bài', 'Task completed')}
               </h3>
               <RecordingReview key={JSON.stringify([question.questionId, activeSubItem?.id, turn])}
                 policy={policy} busy={navigationBusy} onPlaying={setPlayingMedia}
                 onRecord={onToggleRecording} onSend={onSendReview} onChooseTake={onChooseTake} />
+              {refundControl}
               {!wordItems && taskEntries.length > 1 && <p>{taskEntries.filter(entry => entry.saved).length}/{taskEntries.length} {t('câu đã lưu', 'questions saved')}</p>}
             </div>
           ) : allowsTranscriptEdit && transcriptReviewPending && editEval ? (
@@ -933,7 +974,7 @@ export function ExamScreen({
                 </button>
               </div>
             </div>
-          ) : (
+          ) : recoveringRecording ? null : (
             <VoiceAnswerPanel
               retrying={policy.count > 0}
               remaining={policy.remaining}
@@ -967,6 +1008,29 @@ export function ExamScreen({
 
       </div>
 
+      {conflict?.key === writingRecoveryKey && !currentQuestionCompleted && <div className="section-modal-backdrop">
+        <div className="section-modal" role="dialog" aria-modal="true" aria-labelledby="conflict-title" tabIndex={-1}>
+          <h2 id="conflict-title">{t('Chọn bản nháp để tiếp tục', 'Choose a draft to continue')}</h2>
+          {(['local', 'remote'] as const).map(origin => <div key={origin}>
+            <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '22vh', overflowY: 'auto' }}>
+              {conflict[origin] || t('(Bản trống)', '(Empty draft)')}
+            </p>
+            <button type="button" disabled={busy || savingWritingLocal || writingTransition || !onSaveWritingLocal}
+              onClick={async () => {
+                setSavingWritingLocal(true)
+                try {
+                  await onSaveWritingLocal?.(conflict[origin], conflict.version)
+                  if (writingSaveScopeRef.current === conflict.key) setWritingRecoveryAttempt(n => n + 1)
+                } catch {
+                  setWritingSaveMessage(t('Chưa lưu được. Hãy báo giám thị.', 'Save failed. Notify your proctor.'))
+                } finally { setSavingWritingLocal(false) }
+              }}>
+              {origin === 'local' ? t('Dùng bản trên máy', 'Use device draft') : t('Dùng bản trên máy chủ', 'Use server draft')}
+            </button>
+          </div>)}
+          {writingSaveMessage && <p role="alert">{writingSaveMessage}</p>}
+        </div>
+      </div>}
       <DialogTransition>{confirmingJump && pendingJump ? (
         <div className="section-modal-backdrop" role="presentation">
           <div className="section-modal" role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby="jump-title">
@@ -1046,7 +1110,7 @@ export function ExamScreen({
               <button
                 className="section-advance-btn"
                 type="button"
-                disabled={busy || finalizingWriting || writingRecoveryBlocked || !isOnline || !writingText.trim()}
+                disabled={busy || finalizingWriting || writingRecoveryBlocked || !writingText.trim()}
                 onClick={async () => {
                   const accepted = await onSaveWriting?.(writingText, true)
                   if (accepted !== false) {
@@ -1074,7 +1138,7 @@ export function ExamScreen({
               <button
                 className="section-advance-btn"
                 type="button"
-                disabled={busy || writingRecoveryBlocked || !isOnline || pendingTurnDraftsCount > 0}
+                disabled={busy || writingRecoveryBlocked}
                 onClick={() => {
                   const mode = submitConfirmMode
                   setSubmitConfirmMode(null)

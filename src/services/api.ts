@@ -176,6 +176,7 @@ export function describeByodConflict(code: ByodConflictCode): string {
 }
 
 interface ApiClientOptions {
+  onConnectivity?: (connected: boolean) => void
   baseUrl: string
   deviceId?: string
   kioskVersion?: string
@@ -262,6 +263,26 @@ interface WindowWithKioskR2Bridge {
   }
 }
 
+export interface RecoveryIncident {
+  id: string
+  kind: 'SESSION_INTERRUPTED' | 'RECORDING_INTERRUPTED' | 'RECORDING_REFUND' | 'SYNC_TIMEOUT' | 'STORAGE_ERROR' | 'VERSION_CONFLICT'
+  questionId?: string | null
+  questionItemId?: string | null
+  captureId?: string | null
+  detectedAt: string
+}
+export interface RecoveryReport {
+  resumeState?: 'ACTIVE' | 'HOLD' | 'RESUME_READY' | 'BLOCKED' | null
+  resumeIncidentId?: string | null
+  compensationSeconds?: number
+  offlineSections?: { sectionId: string; startsAt: string; deadlineUtc: string }[]
+  ticketId: string
+  status: string
+  pendingCount: number
+  lastSyncAt: string
+  incidents: (RecoveryIncident & { status: string; canUseGrant?: boolean; reason?: string | null })[]
+}
+
 export class ApiClient {
   private readonly baseUrl: string
   private deviceId: string | null
@@ -276,7 +297,29 @@ export class ApiClient {
   private sessionEpoch = 0
   private readonly audioAttempts = new Map<string, { id: string; inFlight: boolean }>()
 
+  private readonly onConnectivity?: (connected: boolean) => void
+  private requestSequence = 0
+  private reportedSequence = 0
+
+  private async fetchApi(path: string, init: RequestInit) {
+    const sequence = ++this.requestSequence
+    const report = (connected: boolean) => {
+      if (init.signal?.aborted || sequence < this.reportedSequence) return
+      this.reportedSequence = sequence
+      this.onConnectivity?.(connected)
+    }
+    try {
+      const response = await fetch(this.baseUrl + path, init)
+      report(true)
+      return response
+    } catch (error) {
+      if (error instanceof TypeError) report(false)
+      throw error
+    }
+  }
+
   constructor(options: ApiClientOptions) {
+    this.onConnectivity = options.onConnectivity
     this.baseUrl = normalizeBaseUrl(options.baseUrl)
     const rawDeviceId = options.deviceId?.trim() || null
     const rawKioskVersion = options.kioskVersion?.trim() || null
@@ -449,10 +492,11 @@ export class ApiClient {
     return normalizeTicketState(unwrap<unknown>(payload))
   }
 
-  async checkIn(ticketId: string): Promise<ExamTicketResponse> {
+  async checkIn(ticketId: string, sealed = false): Promise<ExamTicketResponse> {
     const epoch = this.sessionEpoch
     const payload = await this.request<unknown>(`/official-exams/tickets/${encodeURIComponent(ticketId)}/check-in`, {
       method: 'POST',
+      headers: sealed ? { 'X-Kiosk-Sealed': '1' } : undefined,
       body: this.deviceId ? { deviceId: this.deviceId, kioskVersion: this.kioskVersion } : undefined,
     })
     const normalized = normalizeTicketResponse(unwrap<unknown>(payload))
@@ -468,6 +512,7 @@ export class ApiClient {
   async startExam(ticketId: string): Promise<StartExamTicketResponse> {
     const payload = await this.request<unknown>(`/official-exams/tickets/${encodeURIComponent(ticketId)}/start`, {
       method: 'POST',
+      headers: { 'X-Kiosk-Recovery': '2' },
     })
     const record = unwrapRecord(unwrap<unknown>(payload), 'Phản hồi bắt đầu bài thi không hợp lệ.')
     return {
@@ -531,6 +576,22 @@ export class ApiClient {
       { method: 'POST', body: { reason } },
     )
     return normalizeDirectCheckInVerificationResponse(unwrap<unknown>(payload))
+  }
+
+  async resumeTicket(ticketId: string, incidentId: string): Promise<RecoveryReport> {
+    const result = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/resume`,
+      { method: 'POST', signal: AbortSignal.timeout(10000), body: { incidentId } },
+    )
+    return unwrap<RecoveryReport>(result)
+  }
+
+  async reportRecovery(ticketId: string, pendingCount: number, incident?: RecoveryIncident): Promise<RecoveryReport> {
+    const result = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/recovery`,
+      { method: 'POST', signal: AbortSignal.timeout(10000), body: { pendingCount, incident } },
+    )
+    return unwrap<RecoveryReport>(result)
   }
 
   async sendHeartbeat(
@@ -952,7 +1013,7 @@ export class ApiClient {
       requestHeaders['Content-Type'] = 'application/json'
     }
 
-    const response = await fetch(`${this.baseUrl}${path}`, {
+    const response = await this.fetchApi(path, {
       method: options.method ?? 'GET',
       headers: requestHeaders,
       body,
@@ -1005,7 +1066,7 @@ export class ApiClient {
       requestHeaders['Content-Type'] = 'application/json'
     }
 
-    const response = await fetch(`${this.baseUrl}${path}`, {
+    const response = await this.fetchApi(path, {
       method: options.method ?? 'GET',
       headers: requestHeaders,
       body,
@@ -1415,7 +1476,8 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
                   playbackUrl: nullableString(state, 'playbackUrl'),
                 }
               }) : [],
-          content: audioOnly || readingWords || (wordReading && Array.isArray(question.items) && question.items.length) ? '' : (examStartedAt ? requiredString : requiredStringAllowEmpty)(
+          content: audioOnly || readingWords || (wordReading && Array.isArray(question.items) && question.items.length &&
+            !(typeof question.content === 'string' && /\[\d+:[A-Za-z'-]*_+\]/.test(question.content))) ? '' : (examStartedAt ? requiredString : requiredStringAllowEmpty)(
             question, 'content', 'Câu hỏi thiếu nội dung.',
           ),
           bloomLevel: requiredString(question, 'bloomLevel', 'Câu hỏi thiếu Bloom.'),
@@ -1509,6 +1571,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     examAttemptType: nullableString(record, 'examAttemptType'),
     followUps: normalizeFollowUps(record.followUps),
     sessionSetId: nullableString(record, 'sessionSetId'),
+    resumeState: nullableString(record, 'resumeState'),
     examStartedAt,
     examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
     remainingExamSeconds: optionalNumber(record, 'remainingExamSeconds') ?? null,

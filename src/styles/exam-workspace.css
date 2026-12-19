@@ -831,3 +831,12 @@
   overflow-wrap: anywhere;
 }
 .exam-audio-details:has([role=alert]) > strong { visibility: hidden; }
+
+.passage-cloze { font-size: calc(20px * var(--reading)); line-height: 2; white-space: pre-wrap; overflow-wrap: anywhere; }
+.passage-cloze p { margin: 0 0 1em; }
+.passage-cloze button { background: #edf4ff; color: #163d72; border: 1px solid #bad3fa; padding: 0 6px; border-radius: 6px; font: inherit; line-height: 1.6; cursor: pointer; }
+.passage-cloze button[data-saved=true] { background: #dbfaec; color: #075c42; }
+.passage-cloze button[aria-current] { background: #174f9b; color: white; }
+.passage-word-list { width: 100%; max-height: clamp(90px, 24vh, 260px); overflow: auto; padding: 3px; }
+.passage-word-list .vocabulary-list, .passage-word-list .vocabulary-list:has(> :nth-child(5)) { grid-template-columns: repeat(auto-fit,minmax(min(100%,205px),1fr)); gap: 6px; }
+.passage-word-list .vocabulary-list button { min-height: 44px; padding: 5px 8px; gap: 6px; }
