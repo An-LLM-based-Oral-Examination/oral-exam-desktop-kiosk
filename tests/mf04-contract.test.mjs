@@ -89,7 +89,7 @@ test('MF-04 renderer enforces per-turn SHA-256 audio verification, follow-up flo
   assert.match(combinedSource, /submitQuestionAnswer/)
   assert.match(combinedSource, /requestNextFollowUp/)
   assert.match(appSource, /followUpResponse\.isProcessing/)
-  assert.match(appSource, /FOLLOW_UP_WAIT_BUDGET_MS = 15_000/)
+  assert.match(appSource, /getFollowUpWaitBudgetMs/)
   assert.match(appSource, /while \(followUpResponse\.isProcessing && Date\.now\(\) < followUpWaitDeadlineMs\)/)
   assert.match(appSource, /useKioskHeartbeat/)
   assert.match(appSource, /useAntiCheatMonitor/)

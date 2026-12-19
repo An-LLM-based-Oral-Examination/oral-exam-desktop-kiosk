@@ -102,21 +102,21 @@ test('student processing messages explain the wait without exposing internal pro
   assert.match(voice, /Đang chuẩn bị câu hỏi phụ\. Câu trả lời của bạn đã được ghi nhận\./)
   assert.match(app, /Câu hỏi phụ .* đã sẵn sàng\./)
   assert.match(app, /Dịch vụ câu hỏi phụ đang tạm thời gián đoạn\./)
-  assert.match(app, /Câu hỏi phụ chưa sẵn sàng trong 15 giây\./)
+  assert.match(app, /Câu hỏi phụ chưa sẵn sàng\./)
   assert.doesNotMatch(voice, /STT|Whisper|Gemini|Cloudflare|upload/i)
   assert.doesNotMatch(screen, /Transcript câu trả lời|Hoàn thành nhóm câu/)
 })
 
-test('A05 caps follow-up processing at 15 seconds and releases the student safely', () => {
+test('A05 caps follow-up processing by available time and releases the student safely', () => {
   const app = read('src/App.tsx')
 
-  assert.match(app, /FOLLOW_UP_WAIT_BUDGET_MS = 15_000/)
-  assert.match(app, /Math\.min\(FOLLOW_UP_WAIT_BUDGET_MS, remainingSlotTimeMs\)/)
+  assert.match(app, /getFollowUpWaitBudgetMs/)
+  assert.match(app, /getFollowUpWaitBudgetMs\(ticket, serverNow/)
   assert.match(app, /while \(followUpResponse\.isProcessing && Date\.now\(\) < followUpWaitDeadlineMs\)/)
   assert.match(app, /followUpAbortController\.abort\(\)/)
-  assert.match(app, /Câu hỏi phụ chưa sẵn sàng trong 15 giây/)
+  assert.match(app, /Câu hỏi phụ chưa sẵn sàng/)
   assert.match(app, /Bạn có thể sang Bài tiếp theo/)
-  assert.doesNotMatch(app, /Câu hỏi phụ chưa sẵn sàng trong 15 giây\. Câu trả lời đã được lưu/)
+  assert.doesNotMatch(app, /Câu hỏi phụ chưa sẵn sàng\. Câu trả lời đã được lưu/)
 })
 
 test('slot timeout seals local audio and advances without waiting for STT or upload', () => {

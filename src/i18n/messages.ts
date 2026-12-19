@@ -56,7 +56,7 @@ const messages = new Map<string, string>([
   ["Không thu được dữ liệu âm thanh cho lượt trả lời này. Vui lòng kiểm tra micro.", "No sound was recorded for this answer. Contact the proctor."],
   ["Chưa thể tạo bản lưu dự phòng trên máy. Hệ thống vẫn đang xử lý câu trả lời; nếu cảnh báo lặp lại, hãy báo Giám thị.", "Could not create a local backup. The system is still trying to save your answer."],
   ["Đang chuẩn bị câu hỏi phụ. Câu trả lời của bạn đã được ghi nhận.", "Preparing your follow-up question. Your answer has been recorded."],
-  ["Câu hỏi phụ chưa sẵn sàng trong 15 giây.", "The follow-up question was not ready within 15 seconds."],
+  ["Câu hỏi phụ chưa sẵn sàng.", "The follow-up question is not ready yet."],
   ["Dịch vụ câu hỏi phụ đang tạm thời gián đoạn.", "Follow-up questions are temporarily unavailable."],
   ["Câu trả lời đã được lưu. Bạn có thể sang Bài tiếp theo.", "Answer saved. You can move to the next task."],
   ["Đã hoàn thành các câu hỏi trong Phần hiện tại. Bạn có thể hoàn thành Phần để tiếp tục.", "All questions in this part are complete. You can finish the part."],

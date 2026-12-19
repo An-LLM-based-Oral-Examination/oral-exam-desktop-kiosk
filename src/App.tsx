@@ -94,6 +94,7 @@ import { supportsTakeSelection, recordingPolicy, type RecordedTake } from './uti
 import { resolveQuestionPolicy } from './utils/question-policy'
 import {
   canRequestFollowUpForActiveScope,
+  getFollowUpWaitBudgetMs,
   firstQuestionIndexForActiveScope,
   firstQuestionIndexForSection,
   getActiveSectionState,
@@ -117,7 +118,6 @@ const isDisciplinaryOrAuditedStatus = (status: string): boolean => status === 'L
 const isTerminalTicketStatus = (status: string): boolean =>
   submittedStatuses.has(status) || isDisciplinaryOrAuditedStatus(status)
 const LIVE_MIC_WINDOW_MS = 4_000
-const FOLLOW_UP_WAIT_BUDGET_MS = 15_000
 const FOLLOW_UP_POLL_INTERVAL_MS = 1_000
 
 function hasLiveAudioTrack(stream: MediaStream | null | undefined): stream is MediaStream {
@@ -1597,12 +1597,12 @@ function App() {
     return () => window.clearInterval(timer)
   }, [waitingSince, screen, isOnline])
 
-  async function fetchQueuedFollowUp(source: StudentWorkstationTicket, key: string, questionId: string, submissionId: string) {
-    const deadline = Date.now() + FOLLOW_UP_WAIT_BUDGET_MS
+  async function fetchQueuedFollowUp(source: StudentWorkstationTicket, key: string, questionId: string, submissionId: string, hasTranscript: boolean) {
+    const deadline = Date.now() + getFollowUpWaitBudgetMs(source, serverNow(), hasTranscript)
     const current = () => ticketRef.current?.id === source.id && ticketRef.current.activeSectionId === source.activeSectionId
       && !submitInFlightRef.current && !examTerminatedRef.current && canRequestFollowUpForActiveScope(source, serverNow())
     while (current() && Date.now() < deadline) {
-      const result = await apiClient.requestNextFollowUp(source.id, submissionId)
+      const result = await apiClient.requestNextFollowUp(source.id, submissionId, AbortSignal.timeout(Math.max(1, deadline - Date.now())))
       if (!current()) return
       if (result.isProcessing) {
         await new Promise(resolve => window.setTimeout(resolve, FOLLOW_UP_POLL_INTERVAL_MS))
@@ -1654,7 +1654,7 @@ function App() {
         setTakes(old => ({ ...old, [draftKey]: { count: metadata.reviewCount ?? 1, isFinalized: true } }))
         if (metadata.sectionId !== ticketRef.current.activeSectionId) return
         if (result.canRequestFollowUp && resolveQuestionPolicy(question, currentTicket).hasFollowUp) {
-          void fetchQueuedFollowUp(currentTicket, draftKey, questionId, result.submissionId)
+          void fetchQueuedFollowUp(currentTicket, draftKey, questionId, result.submissionId, Boolean(metadata.transcriptWhisper?.trim()))
             .catch(() => { if (currentTurn.current === draftKey) setNotice('Dịch vụ câu hỏi phụ đang tạm thời gián đoạn.') })
         } else if (metadata.followUpIndex > 0) {
           pendingFollowUps.current.delete(questionId)
@@ -3496,14 +3496,7 @@ function App() {
             slotId: ticket.activeSlotId ?? null,
             questionId: question.questionId,
           }
-          const activeSlot = ticket.slotStates?.find(
-            (slot) => slot.slotId === ticket.activeSlotId || slot.status === 'IN_PROGRESS',
-          )
-          const slotDeadlineMs = activeSlot?.deadlineUtc ? Date.parse(activeSlot.deadlineUtc) : Number.NaN
-          const remainingSlotTimeMs = Number.isFinite(slotDeadlineMs)
-            ? Math.max(0, slotDeadlineMs - serverNow())
-            : FOLLOW_UP_WAIT_BUDGET_MS
-          const followUpWaitBudgetMs = Math.min(FOLLOW_UP_WAIT_BUDGET_MS, remainingSlotTimeMs)
+          const followUpWaitBudgetMs = getFollowUpWaitBudgetMs(ticket, serverNow(), Boolean(finalTranscript.trim()))
           const followUpWaitDeadlineMs = Date.now() + followUpWaitBudgetMs
           const followUpTimeoutId = window.setTimeout(
             () => followUpAbortController.abort(),
@@ -3532,7 +3525,7 @@ function App() {
             if (followUpResponse.isProcessing) {
               followUpAbortController.abort()
               if (answerScopeIsCurrent()) {
-                setNotice('Câu hỏi phụ chưa sẵn sàng trong 15 giây.')
+                setNotice('Câu hỏi phụ chưa sẵn sàng.')
               }
               return {
                 questionId: question.questionId,
@@ -3586,7 +3579,7 @@ function App() {
           } catch (followUpError) {
             if (followUpError instanceof Error && followUpError.name === 'AbortError') {
               if (answerScopeIsCurrent()) {
-                setNotice('Câu hỏi phụ chưa sẵn sàng trong 15 giây.')
+                setNotice('Câu hỏi phụ chưa sẵn sàng.')
               }
               return {
                 questionId: question.questionId,

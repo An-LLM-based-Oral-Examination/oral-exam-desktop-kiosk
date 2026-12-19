@@ -11,6 +11,7 @@ import {
 import { resolveQuestionPolicy } from '../node_modules/.tmp/test-dist/utils/question-policy.js'
 import {
   canRequestFollowUpForActiveScope,
+  getFollowUpWaitBudgetMs,
   canRequestFollowUpForActiveSection,
   firstQuestionIndexForActiveScope,
   firstQuestionIndexForSection,
@@ -447,4 +448,17 @@ test('PEN presentation isolates notes, hides audio prompts, and enables mic imme
   assert.doesNotMatch(clozeWithPrepHtml, /class="practice-mic-orb[^"]*"[^>]*disabled/)
   assert.match(clozeWithPrepHtml, /class="practice-mic-orb[^"]*"[^>]*aria-label="Bắt đầu ghi âm"/)
   assert.match(render('READ_ALOUD_CLOZE'), /vocabulary-list/)
+})
+
+test('follow-up waits for STT only when needed and respects the active scope', () => {
+  assert.equal(getFollowUpWaitBudgetMs({}, 0, true), 15000)
+  assert.equal(getFollowUpWaitBudgetMs({}, 0, false), 29000)
+  const deadlineUtc = new Date(18000).toISOString()
+  const ticket = { activeSlotId: 'b', slotStates: [
+    { slotId: 'a', status: 'IN_PROGRESS', deadlineUtc: new Date(1000).toISOString() },
+    { slotId: 'b', deadlineUtc },
+  ] }
+  assert.equal(getFollowUpWaitBudgetMs(ticket, 0, false), 18000)
+  assert.equal(getFollowUpWaitBudgetMs({ ...ticket, examDeadlineUtc: deadlineUtc }, 20000, false), 0)
+  assert.equal(getFollowUpWaitBudgetMs({ sections: [{}], sectionStates: [{ status: 'IN_PROGRESS', deadlineUtc }] }, 1000, false), 17000)
 })
