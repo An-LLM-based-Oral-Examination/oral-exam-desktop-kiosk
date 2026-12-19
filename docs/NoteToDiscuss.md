@@ -202,3 +202,11 @@ Kết quả này cập nhật tình trạng chặn AI ở lượt cô lập phí
 - Với VoiceOnly, chỉ xin quyền upload khi chốt. Câu có chỉnh transcript vẫn cần STT và có thể gửi audio để nhận dạng trước khi chốt. Không lưu các bản thay thế trên kho đáp án cho luồng mới.
 - PUT answers nhận localRecordingCount và confirmedTakeNumber. Backend kiểm tra giới hạn và khóa đáp án. Đây là số lượt Desktop khai báo, không chứng minh được số lần thu vật lý trên máy đã bị can thiệp. Giữ API cũ cho các vé đang có nhiều bản trên server. Không cần migration mới ngoài RecordingTakeChoices.
 - Thiết bị mất dữ liệu trước khi chốt sẽ mất các bản nháp chưa gửi. Kiểm thử lại mất mạng sát hạn, crash và nộp toàn bài với bản Desktop và API cùng phiên bản.
+
+## Part 4B AI Roleplay – Chờ tham vấn chuyên môn
+
+Hiện tại, nếu câu trả lời lạc đề hoặc AI không đề xuất câu hỏi tiếp theo, hội thoại có thể dừng trước số lượt tối đa.
+
+Đề xuất để phát triển sau khi tham vấn bộ môn Tiếng Anh: cho AI giữ vai, hỏi lại hoặc dẫn dắt sinh viên trở về tình huống của đề trong giới hạn số lượt đã cấu hình. Ví dụ, khi sinh viên nói lạc đề tại cửa hàng sửa máy tính, nhân viên có thể hỏi lại máy gặp vấn đề gì.
+
+Cần thống nhất khi nào nên gợi mở, khi nào dừng và cách tính điểm sau khi được gợi mở. Backend kiểm soát số lượt. Desktop hiển thị lời thoại và lượt còn lại theo phản hồi của API. Chưa thay đổi nghiệp vụ sinh câu hỏi hoặc chấm điểm trong đợt này.
