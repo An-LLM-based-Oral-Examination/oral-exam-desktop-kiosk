@@ -217,3 +217,80 @@ test('English alerts preserve diagnostic codes and distinguish saved from pendin
   assert.match(translateExamMessage('Bài viết đã được lưu.'), /Writing saved/)
   assert.match(translateExamMessage('Một số câu trả lời đang chờ gửi. Bài làm vẫn được giữ trên máy và hệ thống sẽ tự thử lại.'), /waiting to sync/)
 })
+const { recordingPolicy } = require('../node_modules/.tmp/test-dist/utils/recording-policy.js')
+
+test('recording budgets use stable word ids, independent playback and legacy one-take fallback', () => {
+  const q = { maxReRecordings: 1, allowRecordingPlayback: false, recordingStates: [
+    {questionItemId: 'a', recordingCount: 1, playbackUrl: 'private'},
+    {questionItemId: 'b', recordingCount: 2},
+  ] }
+  assert.equal(recordingPolicy(q, 'a', 0, true).remaining, 1)
+  assert.equal(recordingPolicy(q, 'a', 0, true).playback, null)
+  assert.equal(recordingPolicy(q, 'b', 0, true).remaining, 0)
+  assert.equal(recordingPolicy(q, 'c', 0, false).remaining, 2)
+  assert.equal(recordingPolicy({}, null, 0, true).remaining, 0)
+})
+
+test('one active word per item, no cloze paragraph, and saved recordings may be replaced', () => {
+  const q = { ...question, archetypeCode: 'ORAL_CLOZE_READ_ALOUD', maxReRecordings: 1,
+    items: ['a','b'].map((id,index) => ({ id, promptText: 'customs', orderIndex: index+1 })) }
+  const html = renderToStaticMarkup(React.createElement(ExamScreen, {
+    ...props, question: q, onSelectQuestion() {}, ticket: { ...ticket, questions:[q], activeSlotId:null },
+    activeQuestionItemId:'a', submittedQuestionItemIds:['a'], recordedTake:{count:1,audio:new Blob(['test'])},
+  }))
+  assert.match(html, /vocabulary-list/)
+  assert.match(html, /Ghi lại \(1\)/)
+  assert.match(html, /Nghe lại/)
+  assert.doesNotMatch(html, /Describe your daily routine/)
+})
+
+test('individual word tasks retain a single selector and separate recorder at any item count', () => {
+  for (const size of [1, 2, 5, 12, 40]) {
+    const items = Array.from({ length: size }, (_, i) => ({
+      id: 'item-' + i, promptText: 'target-' + i, orderIndex: i + 1,
+    }))
+    const q = { ...question, archetypeCode: 'ORAL_CLOZE_READ_ALOUD', items, readingWords: ['legacy'] }
+    const html = renderToStaticMarkup(React.createElement(ExamScreen, {
+      ...props, question: q, ticket: { ...ticket, questions: [q], activeSlotId: null },
+      onSelectQuestion() {}, activeQuestionItemId: items.at(-1).id, recording: true,
+    }))
+    assert.match(html, /data-word-items="true".*data-centered="false"/)
+    assert.doesNotMatch(html, /class="task-questions"|class="word-reading"|class="answer-receipt"/)
+    const [list, recorder] = html.split('class="answer-column"')
+    assert.equal(list.match(/class="word-number"/g)?.length, size)
+    assert.equal(list.split('class="vocabulary-list"')[1].match(/<button[^>]*disabled/g)?.length, size)
+    assert.ok(recorder.includes(items.at(-1).promptText))
+    assert.match(recorder, /practice-mic-orb is-recording/)
+  }
+})
+
+test('roleplay requires explicit send even after last attempt and locks after send', () => {
+  const q = {...question, archetypeCode:'AI_ROLEPLAY', maxReRecordings:1}
+  const take = {count:2,reviewing:true,audio:new Blob(['test'])}
+  const html = renderToStaticMarkup(React.createElement(ExamScreen,{...props,question:q,recordedTake:take}))
+  assert.match(html,/Gửi câu trả lời/)
+  assert.doesNotMatch(html,/Ghi lại/)
+  assert.equal(recordingPolicy(q,null,1,false,take).remaining,0)
+  assert.equal(recordingPolicy(q,null,0,true).remaining,0)
+  assert.equal(recordingPolicy(q,null,2,false).remaining,2)
+  assert.equal(recordingPolicy({...q,maxReRecordings:0},null,0,false).reviewBeforeSending,false)
+})
+
+test('multi-take selection respects playback policy and server locks across reloads', () => {
+  const state = { questionItemId: 'a', recordingCount: 2, selectedTakeNumber: 1,
+    takes: [1, 2].map(takeNumber => ({ takeNumber, playbackUrl: 'url-' + takeNumber })) }
+  const q = { maxReRecordings: 1, recordingStates: [state] }
+  const policy = recordingPolicy(q, 'a', 0, true)
+  assert.equal(policy.canChoose, true)
+  assert.equal(policy.remaining, 0)
+  assert.equal(policy.playback, 'url-1')
+  const silent = recordingPolicy({ ...q, allowRecordingPlayback: false }, 'a', 0, true)
+  assert.deepEqual(silent.takes.map(t => t.playback), [null, null])
+  assert.equal(silent.canChoose, true)
+  assert.equal(recordingPolicy(q, 'b', 0, false).count, 0)
+  state.isFinalized = true
+  const sealed = recordingPolicy(q, 'a', 0, true, { count: 2, selectedTakeNumber: 2 })
+  assert.equal(sealed.selectedTakeNumber, 1)
+  assert.equal(sealed.canChoose, false)
+  assert.equal(sealed.remaining, 0)
+})

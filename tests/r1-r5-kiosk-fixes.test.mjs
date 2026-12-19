@@ -206,7 +206,13 @@ function createFakeDom() {
       this.isContentEditable = false
     }
     get value() { return this._value }
-    set value(v) { this._value = String(v ?? '') }
+    set value(v) { this._value = String(v ?? ''); this.dirtyValue = true }
+    // React initializes newly mounted textareas through defaultValue.
+    set defaultValue(v) {
+      this._defaultValue = String(v ?? '')
+      if (this.tagName === 'TEXTAREA' && !this.dirtyValue) this._value = this._defaultValue
+    }
+    get defaultValue() { return this._defaultValue ?? '' }
     get textContent() { return this.childNodes.map((c) => c.textContent ?? '').join('') }
     set textContent(v) {
       for (const c of [...this.childNodes]) this.removeChild(c)
@@ -657,7 +663,7 @@ test('R1: normalizeTicket & normalizeQuestionItems accept empty string content/p
     const emptyContentScreen = renderToStaticMarkup(
       React.createElement(ExamScreen, makeExamProps(lobbyTicket.questions[1], { ticketOverrides: { questions: lobbyTicket.questions } })),
     )
-    assert.match(emptyContentScreen, /exam-cloze-passage/)
+    assert.match(emptyContentScreen, /vocabulary-list/)
 
     // 3. Reject null, undefined, and non-string content on non-audioOnly question
     for (const badContent of [null, undefined, 123, { text: 'bad' }]) {

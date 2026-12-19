@@ -150,7 +150,9 @@ test('B01 writing controls explain recovery and block editing and submission unt
     if (state.recoveryFailed) assert.match(markup, /Thử khôi phục lại/)
   }
   const ready = renderToStaticMarkup(React.createElement(WritingAnswerPanel, props))
-  assert.doesNotMatch(ready, /disabled=""/)
+  assert.doesNotMatch(ready, /<textarea[^>]*disabled=""|<button[^>]*disabled=""[^>]*>(Lưu bản nháp|Hoàn thành bài viết)/)
+  assert.match(ready, /disabled=""[^>]*title="Hoàn tác"/)
+  assert.match(ready, /disabled=""[^>]*title="Làm lại"/)
   assert.match(ready, /Lưu bản nháp/)
   assert.doesNotMatch(ready, /Ctrl\+S/)
   const saving = renderToStaticMarkup(React.createElement(WritingAnswerPanel, { ...props, savingLocal: true }))
@@ -4946,4 +4948,54 @@ test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 wit
   await runAuditScenario('precheck-cancel-mic')
   await runAuditScenario('offline-blur-lock-no-bypass')
   await runAuditScenario('offline-blur-lock-no-bypass', 4)
+})
+
+test('encrypted take backups never enter the retry queue or overwrite the chosen roleplay audio', async () => {
+  const previous = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  try {
+    const ticketId = 'take-test'
+    const draftKey = buildTurnDraftKey(ticketId, 'roleplay', 0, null)
+    const metadata = { draftKey, ticketId, createdAt: new Date().toISOString(), stage: 'RECORDED' }
+    const first = new Blob(['first'])
+    await saveTurnDraft({ metadata: { ...metadata, reviewCount: 1 }, audio: first })
+    await saveTurnDraft({ metadata: { ...metadata, reviewCount: 2 }, audio: new Blob(['second']) })
+    await saveTurnDraft({ metadata: { ...metadata, reviewCount: 2, selectedTakeNumber: 1 }, audio: first })
+    const queue = await loadTicketTurnDrafts(ticketId)
+    assert.equal(queue.length, 1)
+    assert.equal(await queue[0].audio.text(), 'first')
+    const backups = await loadTicketTurnDrafts(ticketId, true)
+    assert.deepEqual((await Promise.all(backups.map(d => d.audio.text()))).sort(), ['first', 'second'])
+    await clearTicketDrafts(ticketId)
+    assert.equal((await loadTicketTurnDrafts(ticketId, true)).length, 0)
+  } finally {
+    globalThis.indexedDB = previous
+  }
+})
+
+test('local review stays offline during recovery and uploads only the selected audio at part confirmation', async () => {
+  const previous = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  try {
+    const ticket = makeTicket()
+    const draftKey = buildTurnDraftKey(ticket.id, 'q1', 0)
+    const metadata = { ticketId: ticket.id, draftKey, questionId: 'q1', followUpIndex: 0,
+      stage: 'RECORDED', createdAt: new Date().toISOString(), expectedRecordingCount: 0, reviewCount: 2, selectedTakeNumber: 1 }
+    await saveTurnDraft({ metadata, audio: new Blob(['first']) })
+    const uploads = []
+    const answers = []
+    const apiClient = {
+      async createQuestionAudioUploadAuthorization() { return { objectKey: 'selected.webm', uploadUrl: 'https://example.test' } },
+      async uploadAudio(_, audio) { uploads.push(await audio.text()) },
+      async submitQuestionAnswer(_, __, body) { answers.push(body); return { recordingCount: 2 } },
+    }
+    await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true })
+    assert.equal(uploads.length, 0)
+    await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: false })
+    assert.deepEqual(uploads, ['first'])
+    assert.equal(answers.length, 1)
+    assert.equal(answers[0].confirmedTakeNumber, 1)
+    assert.equal(answers[0].localRecordingCount, 2)
+    assert.equal(answers[0].enableTakeSelection, undefined)
+  } finally { globalThis.indexedDB = previous }
 })

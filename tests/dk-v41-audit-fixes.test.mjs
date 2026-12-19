@@ -2000,13 +2000,6 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
       await new Promise((r) => setTimeout(r, 20))
     })
 
-    // Start recording on Slot 1 (VoiceWithTranscriptEdit) and advance fakePerfNow >= 2s
-    await act(async () => {
-      dom.clickEl(dom.findButton(container, 'Ghi âm'))
-      await new Promise((r) => setTimeout(r, 25))
-    })
-    fakePerfNow += 2_500
-
     const waitUntilInAct = async (predicate, label) => {
       for (let attempt = 0; attempt < 100 && !predicate(); attempt += 1) {
         await act(async () => {
@@ -2021,6 +2014,10 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
       await act(async () => { dom.clickEl(dom.findButton(container, 'Dừng')) })
       await waitUntilInAct(() => Boolean(dom.findButton(container, 'Xác nhận và lưu câu trả lời')), 'review pending')
     }
+    // Await the recording state before advancing the fake clock, as on Slot 2.
+    await act(async () => { dom.clickEl(dom.findButton(container, 'Ghi âm')) })
+    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Dừng')), 'recording active on Slot 1')
+    fakePerfNow += 2_500
     await stopRecordingBeforeAdvance('Sang Bài kế tiếp')
     await act(async () => {
       const nextSlotBtn = dom.findButton(container, 'Sang Bài kế tiếp')

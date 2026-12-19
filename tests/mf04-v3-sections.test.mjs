@@ -446,5 +446,5 @@ test('PEN presentation isolates notes, hides audio prompts, and enables mic imme
   assert.doesNotMatch(clozeWithPrepHtml, /Còn 18 giây|exam-prep-banner|Thời gian chuẩn bị/)
   assert.doesNotMatch(clozeWithPrepHtml, /class="practice-mic-orb[^"]*"[^>]*disabled/)
   assert.match(clozeWithPrepHtml, /class="practice-mic-orb[^"]*"[^>]*aria-label="Bắt đầu ghi âm"/)
-  assert.match(render('READ_ALOUD_CLOZE'), /exam-cloze-chip/)
+  assert.match(render('READ_ALOUD_CLOZE'), /vocabulary-list/)
 })

@@ -30,7 +30,9 @@ test('shared clock offers only active section entries, with read-only review of 
   assert.match(html, /Bài 2, 0\/1 câu đã lưu/)
   assert.doesNotMatch(html, /Bài 3,|Thời gian Bài|Sang Bài kế tiếp/)
   assert.match(html, /aria-label="Câu 1, đã lưu"/)
-  assert.match(html, /aria-label="Câu 2"/)
+  assert.doesNotMatch(html, /class="task-questions"|Not started|Chưa làm|class="answer-receipt"/)
+  assert.match(html, /class="item-question" data-saved="true"/)
+  assert.match(render({ activeQuestionItemId: 'b' }), /aria-label="Câu 2"/)
   assert.doesNotMatch(render({ question: another, questionIndex: 1, activeQuestionItemId: null }), /class="task-questions"/)
   assert.doesNotMatch(html, /<button[^>]+aria-label="Bài 2, 0\/1 câu đã lưu"[^>]*disabled/)
   for (const state of ['recording', 'transcribing', 'generatingFollowUp']) {
@@ -60,4 +62,13 @@ test('saving the third item first keeps its local number and leaves the first tw
   const entries = sectionEntries([reading, another], [], new Set(['c']))
   const review = renderToStaticMarkup(createElement(SectionReview, { entries }))
   assert.match(review, /Bài 1<\/span> Câu 1, 2<\/div>/)
+})
+
+test('question cards replace item tabs by archetype regardless of part number', () => {
+  for (const kind of ['READING_MULTI_ORAL', 'LISTENING_SPEAKING', 'CUE_CARD_MULTI']) {
+    const q = { ...question, questionTypeCode: kind }
+    const html = render({ question: q, ticket: { ...ticket, questions: [q, another] } })
+    assert.equal(html.includes('class="task-questions"'), kind === 'CUE_CARD_MULTI')
+    assert.match(html, /class="item-hit"/)
+  }
 })

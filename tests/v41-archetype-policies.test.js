@@ -1888,3 +1888,32 @@ test('QuestionStimulusPanel pauses, resets currentTime, exits playing state, and
     globalThis.IS_REACT_ACT_ENVIRONMENT = originals.IS_REACT_ACT_ENVIRONMENT
   }
 })
+
+test('Workstation tickets retain the assigned distribution mode without inferring it from the course', async () => {
+  const originalFetch = globalThis.fetch
+  try {
+    const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+    for (const mode of ['SHARED_PER_SHIFT', 'UNIQUE_PER_STUDENT', 'LEGACY', undefined, 'UNKNOWN']) {
+      globalThis.fetch = async () => Response.json(makeTicket({ courseCode: 'ENT402', examDistributionMode: mode }))
+      const ticket = await client.getCurrentTicket()
+      assert.equal(ticket.examDistributionMode, mode && mode !== 'UNKNOWN' ? mode : null)
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Shared papers keep prompt audio caches separate for each ticket', async () => {
+  const memoryCache = new Map()
+  const item = { id: 'same-item', promptTtsAudioKey: 'same-prompt' }
+  const reads = []
+  const loadPreCachedBlob = async (ticketId) => {
+    reads.push(ticketId)
+    return new Blob([ticketId])
+  }
+  for (const ticketId of ['a', 'b', 'a']) {
+    const { blob } = await resolveItemPromptAudio({ ticketId, item, memoryCache, loadPreCachedBlob })
+    assert.equal(await blob.text(), ticketId)
+  }
+  assert.deepEqual(reads, ['a', 'b'])
+})
