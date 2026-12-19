@@ -1126,7 +1126,7 @@ test('R4 (mounted App): free Part-only navigation without completeSlot, undefine
       questionId: 'q-finalized',
       questionItemId: null,
       writtenAnswerText: 'Stale local copy of already submitted writing',
-      draftVersion: 99,
+      draftVersion: 1,
       timeSpentSeconds: 10,
       contentHash: 'stale-hash',
       updatedAt: nowIso,
@@ -1313,6 +1313,7 @@ test('R4 (mounted App): free Part-only navigation without completeSlot, undefine
 
       assert.equal(completeSlotCalls.length, 0, 'Part-only section must NEVER call POST .../slots/{slotId}/complete')
       assert.deepEqual(completeSectionCalls, ['sec-1'])
+      assert.equal(writingDraftCalls.some(c => c.qId === 'q-write-untouched'), false)
       assert.ok(writingDraftCalls.some((c) => c.qId === 'q-write-1' && c.text === 'CQRS separates read and write models.'))
       assert.ok(answerCalls.some((a) => a.qId === 'q-write-1' && a.writtenAnswerText === 'CQRS separates read and write models.'))
       assert.equal(answerCalls.some((a) => a.qId === 'q-finalized'), false, 'Already-finalized target must be purged without calling /answers')
@@ -1349,7 +1350,7 @@ test('R4 (mounted App): submitExam scope="ticket" flushes pending unsubmitted wr
       questionId: 'q-sec1-already-finalized',
       questionItemId: null,
       writtenAnswerText: 'Stale local draft of finalized question.',
-      draftVersion: 5,
+      draftVersion: 1,
       timeSpentSeconds: 20,
       contentHash: 'stale-fin-hash',
       updatedAt: nowIso,

@@ -214,6 +214,7 @@ test('course language applies to exam controls and preserves authored text', () 
 
 test('English alerts preserve diagnostic codes and distinguish saved from pending', () => {
   assert.match(translateExamMessage('ACTIVE_SESSION_CONFLICT · HTTP 409 · Phiên đã thay đổi.'), /^ACTIVE_SESSION_CONFLICT · HTTP 409 · A newer/)
+  assert.match(translateExamMessage('Đã hoàn thành Phần hiện tại và chuyển sang Phần tiếp theo.'), /Part complete/)
   assert.match(translateExamMessage('Bài viết đã được lưu.'), /Writing saved/)
   assert.match(translateExamMessage('Một số câu trả lời đang chờ gửi. Bài làm vẫn được giữ trên máy và hệ thống sẽ tự thử lại.'), /waiting to sync/)
 })

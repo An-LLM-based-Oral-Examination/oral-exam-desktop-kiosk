@@ -381,7 +381,7 @@ test('MF-04 v3 recovery keeps SECTION_LOCKED local to its draft and honors backe
   const turnSyncSource = readSource('src/services/turn-sync.ts')
   assert.match(
     turnSyncSource,
-    /if \(isSectionLockedError\(turnError\)\) \{[\s\S]*deleteTurnDraft\(metadata\.draftKey\)[\s\S]*onSectionLocked[\s\S]*continue/,
+    /if \(isSectionLockedError\(turnError\)\) \{[\s\S]*onSectionLocked[\s\S]*continue/,
   )
 
   const fastForwarded = mergeSectionRuntime({

@@ -277,7 +277,7 @@ test('MF-04 v4.1 turn sync forwards questionItemId through authorization, journa
 
 test('M4: saveTurnDraft happens before STT and VoiceOnly skips STT in App.tsx', () => {
   const appSource = read('src/App.tsx')
-  const stopIdx = appSource.indexOf('audio = await stopQuestionRecording(')
+  const stopIdx = appSource.indexOf('audio = recovery?.audio ?? await stopQuestionRecording(')
   const saveDraftIdx = appSource.indexOf('await saveTurnDraft(', stopIdx)
   const transcribeIdx = appSource.indexOf('await apiClient.transcribe(', stopIdx)
 
@@ -286,7 +286,7 @@ test('M4: saveTurnDraft happens before STT and VoiceOnly skips STT in App.tsx', 
   assert.ok(transcribeIdx > saveDraftIdx, 'saveTurnDraft must run BEFORE apiClient.transcribe')
   assert.match(appSource, /const questionPolicy = resolveQuestionPolicy\(question, ticket\)/)
   assert.match(appSource, /const isVoiceOnly = questionPolicy\.inputMode === 'VoiceOnly'/)
-  assert.match(appSource, /if\s*\(!isVoiceOnly\)\s*\{[\s\S]*apiClient\.transcribe/)
+  assert.match(appSource, /if\s*\(!isVoiceOnly && uploadAuthorization\)\s*\{[\s\S]*apiClient\.transcribe/)
 })
 
 test('M4: executeTurnUploadAndSubmit recovers from 412 by re-authorizing, sends sha256Base64, resumes stages, and cleans draft', async () => {
@@ -546,7 +546,7 @@ test('turn recovery removes a replayed item draft only after server state confir
         throw new ApiProblemError({ status: 409, errorCode: 'SUBMISSION_ALREADY_EXISTS' }, 409)
       },
       async getTicketState() {
-        return { followUps: [{ questionId: 'q1', questionItemId: 'item-1', followUpIndex: 0 }] }
+        return { followUps: [{ submissionId:'ack1', audioHashSha256: digest.hex, questionId: 'q1', questionItemId: 'item-1', followUpIndex: 0 }] }
       },
       async requestNextFollowUp() { throw new Error('follow-up not requested') },
     }
@@ -632,7 +632,7 @@ test('UX-06 turn recovery rejects uploaded blob drift and refreshes stale pre-up
   }
 })
 
-test('MF-04 v3: SECTION_LOCKED drops the expired draft and continues flushing valid sections', async () => {
+test('MF-04 v3: SECTION_LOCKED retains the expired draft and continues flushing valid sections', async () => {
   const originalIndexedDb = globalThis.indexedDB
   globalThis.indexedDB = createFakeIndexedDb()
   try {
@@ -703,7 +703,7 @@ test('MF-04 v3: SECTION_LOCKED drops the expired draft and continues flushing va
 
     assert.deepEqual(lockedSections, ['section-1'])
     assert.deepEqual(submitted, ['q-valid'])
-    assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 0)
+    assert.deepEqual((await loadTicketTurnDrafts(ticket.id)).map(d => d.metadata.questionId), ['q-expired'])
   } finally {
     globalThis.indexedDB = originalIndexedDb
   }
@@ -2784,6 +2784,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true,
     value: {
+      onLine: true,
       mediaDevices: {
         getUserMedia: async () => {
           getUserMediaCount += 1
@@ -2848,10 +2849,17 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     }
   }
 
+  const recoveryRequests = []
   const nowIso = new Date().toISOString()
   const endIso = new Date(Date.now() + 600_000).toISOString()
   globalThis.fetch = async (url, init = {}) => {
     const urlStr = String(url)
+    if (urlStr.endsWith('/official-exams/tickets/t-m4/recovery')) {
+      const { incident } = JSON.parse(init.body)
+      if (incident) recoveryRequests.push(incident)
+      return jsonResponse({ ticketId: 't-m4', status: 'IN_PROGRESS', pendingCount: 0, lastSyncAt: nowIso,
+        incidents: incident ? [{ ...incident, status: 'RECORDING_GRANTED' }] : [] })
+    }
     if (urlStr.endsWith('/auth/kiosk/password-login')) {
       return jsonResponse({
         accessToken: 'acc-1',
@@ -3082,9 +3090,23 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     })
     assert.match(container.textContent, /Microphone bị ngắt kết nối đột ngột/)
 
-    // Reconnect mic: clicking "Ghi âm" again re-acquires fresh MediaStream and records without crashing
+    // Reconnecting must not silently issue a new single-attempt recording.
     await act(async () => {
       clickEl(findButton(container, 'Ghi âm'))
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    assert.equal(getUserMediaCount, countBeforeDisconnect)
+    assert.equal(submittedAnswers.length, 0)
+    await act(async () => {
+      clickEl(findButton(container, 'Yêu cầu giám thị hỗ trợ'))
+      await new Promise((r) => setTimeout(r, 25))
+    })
+    assert.equal(recoveryRequests.length, 1)
+    assert.equal(recoveryRequests[0].kind, 'RECORDING_INTERRUPTED')
+    assert.equal(recoveryRequests[0].questionId, 'q1')
+    assert.ok(recoveryRequests[0].captureId)
+    await act(async () => {
+      clickEl(findButton(container, 'Dùng lượt được cấp'))
       await new Promise((r) => setTimeout(r, 1_550))
     })
     assert.equal(getUserMediaCount, countBeforeDisconnect + 1)
@@ -3538,7 +3560,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
     const nowIso = new Date(nowMs).toISOString()
     const endIso = new Date(nowMs + (scenario === 'deadline-locked' ? 750 : 600_000)).toISOString()
 
-    globalThis.fetch = async (url) => {
+    globalThis.fetch = async (url, init = {}) => {
       const urlStr = String(url)
       if (urlStr.endsWith('/auth/kiosk/password-login')) {
         return jsonResponse({
@@ -3684,7 +3706,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
           examQuestionId: 'q1',
           followUpIndex: 0,
           audioObjectKey: 'official/s1/t-iter2/q1_0.webm',
-          audioHashSha256: 'a'.repeat(64),
+          audioHashSha256: JSON.parse(init.body).audioHashSha256,
           status: 'RECORDED',
           canRequestFollowUp: false,
         })
@@ -3758,8 +3780,9 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
             if (container.textContent.includes('Bài làm đã được lưu an toàn')) break
           }
         })
-        assert.match(container.textContent, /Bài làm đã được lưu an toàn/)
-        assert.doesNotMatch(container.textContent, /Phiên thi đã tạm dừng/)
+        assert.match(container.textContent, /Còn dữ liệu chưa đối soát/)
+        assert.doesNotMatch(container.textContent, /Bài làm đã được lưu an toàn/)
+        assert.equal((await loadTicketTurnDrafts('t-iter2')).length, 1)
       } else if (scenario === 'submit-409-submitted') {
         await act(async () => {
           clickEl(findButton(container, 'Ghi âm'))
@@ -4987,7 +5010,7 @@ test('local review stays offline during recovery and uploads only the selected a
     const apiClient = {
       async createQuestionAudioUploadAuthorization() { return { objectKey: 'selected.webm', uploadUrl: 'https://example.test' } },
       async uploadAudio(_, audio) { uploads.push(await audio.text()) },
-      async submitQuestionAnswer(_, __, body) { answers.push(body); return { recordingCount: 2 } },
+      async submitQuestionAnswer(_, __, body) { answers.push(body); return { recordingCount: 2, ticketId: ticket.id, questionId: "q1", submissionId:"ack2", followUpIndex:0, audioHashSha256:body.audioHashSha256 } },
     }
     await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true })
     assert.equal(uploads.length, 0)

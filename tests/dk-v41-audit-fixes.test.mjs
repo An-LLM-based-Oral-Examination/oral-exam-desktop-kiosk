@@ -307,11 +307,11 @@ test('DK-12: photo confirmation hides the accepted preview and offers an explici
   assert.match(source, /Đã xác nhận ảnh điểm danh/)
 })
 
-test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps textarea editable, and uses 3s local / 45s server cadence', () => {
-  assert.equal(WRITING_LOCAL_DEBOUNCE_MS, 3_000)
+test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps textarea editable, and uses 500ms local / 15s server cadence', () => {
+  assert.equal(WRITING_LOCAL_DEBOUNCE_MS, 500)
   assert.ok(
-    WRITING_SERVER_SYNC_INTERVAL_MS >= 45_000 && WRITING_SERVER_SYNC_INTERVAL_MS <= 60_000,
-    `Expected server sync interval between 45s and 60s, got ${WRITING_SERVER_SYNC_INTERVAL_MS}`,
+    WRITING_SERVER_SYNC_INTERVAL_MS === 15_000,
+    `Expected server sync interval 15s, got ${WRITING_SERVER_SYNC_INTERVAL_MS}`,
   )
 
   const writingQuestion = {
@@ -372,7 +372,7 @@ test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps texta
   assert.ok(backgroundBranchEnd > 0)
   const backgroundBranch = saveBody.slice(0, backgroundBranchEnd)
   assert.doesNotMatch(backgroundBranch, /setBusy\(true\)/, 'Background writing auto-save must never toggle setBusy(true)')
-  assert.match(backgroundBranch, /lastSyncedWritingHashByKeyRef\.current\.get\(draftKey\) === digest\.hex/)
+  assert.match(backgroundBranch, /lastSyncedWritingHashByKeyRef\.current\.get\(key\) !== local\.contentHash/)
   assert.match(saveBody, /setFinalizingWriting\(true\)/)
   assert.match(saveBody, /setFinalizingWriting\(false\)/)
 
@@ -628,7 +628,7 @@ test('Copy & v4.1 compliance: concise section confirmation, BYOD seat/room wordi
   const intervalIdx = examSource.lastIndexOf('WRITING_SERVER_SYNC_INTERVAL_MS')
   assert.ok(intervalIdx > 0)
   const intervalEffectStart = examSource.lastIndexOf('useEffect(() => {', intervalIdx)
-  const intervalEffectEnd = examSource.indexOf('}, [hasSavedWritingDraft, isOnline', intervalIdx)
+  const intervalEffectEnd = examSource.indexOf('}, [sealedWriting, writingRecoveryKey, hasSavedWritingDraft, isOnline', intervalIdx)
   assert.ok(intervalEffectStart >= 0 && intervalEffectEnd > intervalEffectStart)
   const intervalEffect = examSource.slice(intervalEffectStart, intervalEffectEnd)
   assert.match(intervalEffect, /let cancelled = false/)
@@ -1908,7 +1908,7 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
         questionItemId: null,
         followUpIndex: 0,
         audioObjectKey: `kiosk/${qId}.webm`,
-        audioHashSha256: 'a'.repeat(64),
+        audioHashSha256: JSON.parse(init.body).audioHashSha256,
         status: 'RECORDED',
         canRequestFollowUp: false,
       })
