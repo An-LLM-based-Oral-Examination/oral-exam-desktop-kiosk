@@ -738,6 +738,8 @@ function App() {
     ticketRef.current = null
     setPendingStart(null)
     setTakes({})
+    setGrantReport(undefined)
+    notifiedClosedIncidentsRef.current.clear()
     setResumeView(undefined)
     autoEnter.current = undefined
     setTicket(null)
@@ -2408,7 +2410,9 @@ function App() {
         setGrantReport(response)
         const refreshedTicket = await apiClient.getCurrentTicket()
         if (!isCurrent() || refreshedTicket.id !== ticket.id) return
-        if (refreshedTicket.resumeState !== 'ACTIVE') throw new Error('Unable to restore this exam.')
+        if (refreshedTicket.resumeState !== 'ACTIVE' && refreshedTicket.resumeState !== 'SYNC_ONLY') {
+          throw new Error('Không thể khôi phục phiên thi này. Vui lòng báo Giám thị.')
+        }
         workingTicket = refreshedTicket
       }
       const updatedTicket: StudentWorkstationTicket = needsResume ? workingTicket : {
@@ -2665,6 +2669,7 @@ function App() {
   }, [ticket?.id, scopeForRecovery, reviewEnabled, recoveryCount, recoveryLimit, recoveryEpoch])
   const [grantReport, setGrantReport] = useState<RecoveryReport>()
   const [refundSending, setRefundSending] = useState(false)
+  const notifiedClosedIncidentsRef = useRef<Set<string>>(new Set())
   const review = reviewEnabled && captureReview?.scope === scopeForRecovery && captureReview.count === recoveryCount
     ? captureReview : undefined
   const refund = review?.refund
@@ -2687,6 +2692,37 @@ function App() {
   const restoredAttempt = restoredGrant(grantReport, candidate)
   const recoveryCandidate = reviewEnabled && candidate && recordingAnswerScopeKey(candidate.metadata) === scopeForRecovery &&
     candidate.metadata.priorCount === recoveryCount ? candidate : undefined
+  const recoveryCandidateIncident = recoveryCandidate && ticket && grantReport?.ticketId === ticket.id
+    ? grantReport.incidents.find(
+        i =>
+          i.captureId === recoveryCandidate.metadata.captureId &&
+          (i.kind === 'RECORDING_INTERRUPTED' || i.kind === 'RECORDING_REFUND'),
+      )
+    : undefined
+  const recoveryCandidateClosed = Boolean(
+    recoveryCandidateIncident &&
+      (recoveryCandidateIncident.status === 'RESOLVED' || recoveryCandidateIncident.status === 'DENIED') &&
+      recoveryCandidateIncident.canUseGrant !== true,
+  )
+
+  useEffect(() => {
+    if (screen !== 'exam' || !ticket || grantReport?.ticketId !== ticket.id) return
+    const closedRefund = decision &&
+      (decision.status === 'RESOLVED' || decision.status === 'DENIED') &&
+      decision.canUseGrant !== true
+      ? decision
+      : undefined
+    const closedCandidate = recoveryCandidateClosed ? recoveryCandidateIncident : undefined
+    const closedIncident = closedRefund ?? closedCandidate
+    if (closedIncident && !notifiedClosedIncidentsRef.current.has(closedIncident.id)) {
+      notifiedClosedIncidentsRef.current.add(closedIncident.id)
+      setNotice(
+        examLanguage(ticket.courseCode) === 'en'
+          ? 'Recording recovery request was closed without an additional attempt.'
+          : 'Yêu cầu hỗ trợ lượt ghi âm đã được xử lý (không cấp thêm lượt).',
+      )
+    }
+  }, [decision, grantReport, recoveryCandidateClosed, recoveryCandidateIncident, screen, ticket])
   const canRecoverNow = () => {
     if (!ticket) return false
     const deadlineMs = getExamDeadlineMs(ticket) ?? Date.parse(ticket.endTime)
@@ -5466,19 +5502,24 @@ function App() {
   return (
     <ExamLanguageContext.Provider value={language}>
     <div className="kiosk-app" lang={language}>
-      {resumeView && screen === 'pre-check' && <div className="section-modal-backdrop" style={{ zIndex: 10000 }}>
-        <section className="section-modal" role="alertdialog" aria-modal="true">
-          <h2>{t('Phiên thi bị gián đoạn', 'Exam session interrupted')}</h2>
-          <p role="status">{{
-            reporting: t('Đang ghi nhận sự cố…', 'Reporting interruption…'),
-            waiting: t('Vui lòng báo Giám thị để chuyển yêu cầu đến Khảo thí.', 'Contact your proctor to forward your request.'),
-            forwarded: t('Đang chờ Khảo thí xét duyệt.', 'Awaiting examination officer approval.'),
-            blocked: t('Khảo thí không cho phép tiếp tục. Bài làm được giữ lại.', 'Resumption denied. Your work has been retained.'),
-            offline: t('Mất kết nối. Đang thử lại…', 'Connection lost. Retrying…'),
-            restoring: t('Đang khôi phục phiên thi…', 'Restoring your exam…'),
-          }[resumeView]}</p>
-          {resumeView === 'blocked' && <button type="button" className="btn btn-secondary"
-            onClick={handleReturnToSignInFromBlocked}>{t('Về đăng nhập', 'Back to sign-in')}</button>}
+      {resumeView && screen === 'pre-check' && <div className="section-modal-backdrop resume-modal-backdrop">
+        <section className="section-modal" role="alertdialog" aria-modal="true" aria-labelledby="resume-modal-title" aria-busy={resumeView !== 'blocked'}>
+          <h2 id="resume-modal-title">{t('Phiên thi bị gián đoạn', 'Exam session interrupted')}</h2>
+          <div className="resume-modal-status">
+            {resumeView !== 'blocked' && <span className="practice-status-spinner" aria-hidden="true" />}
+            <p role="status">{{
+              reporting: t('Đang ghi nhận sự cố…', 'Reporting interruption…'),
+              waiting: t('Vui lòng báo Giám thị để chuyển yêu cầu đến Khảo thí.', 'Contact your proctor to forward your request.'),
+              forwarded: t('Đang chờ Khảo thí xét duyệt.', 'Awaiting examination officer approval.'),
+              blocked: t('Khảo thí không cho phép tiếp tục. Bài làm được giữ lại.', 'Resumption denied. Your work has been retained.'),
+              offline: t('Mất kết nối. Đang thử lại…', 'Connection lost. Retrying…'),
+              restoring: t('Đang khôi phục phiên thi…', 'Restoring your exam…'),
+            }[resumeView]}</p>
+          </div>
+          {resumeView === 'blocked' && <div className="section-modal-actions">
+            <button type="button" className="btn btn-secondary"
+              onClick={handleReturnToSignInFromBlocked}>{t('Về đăng nhập', 'Back to sign-in')}</button>
+          </div>}
         </section>
       </div>}
       {frozen && <div className="section-modal-backdrop" style={{ zIndex: 10000 }}>
@@ -5500,6 +5541,7 @@ function App() {
         summary={recoveryCandidate}
         en={language === 'en'}
         approvedId={restoredAttempt}
+        closedWithoutGrant={recoveryCandidateClosed}
         sessionControlled={Boolean(ticket.resumeState && ticket.resumeState !== 'ACTIVE')}
         allowPlayback={currentQuestion?.allowRecordingPlayback !== false || Boolean(restoredAttempt)}
         remaining={captureReview?.remaining ?? 0}
@@ -5674,9 +5716,16 @@ function App() {
                   recordedTake={activeTake}
                   attemptsLeft={review ? review.remaining + Number(Boolean(refundGrant)) : reviewEnabled && recoveryCount > 0 ? 0 : undefined}
                   refundControl={(!ticket.resumeState || ticket.resumeState === 'ACTIVE') && refund && !recoveryCandidate && !recording && !frozen ? (
-                    <div role="status" style={{ fontSize: '0.9rem', marginTop: '0.5rem' }}>
+                    <div role="status" className="recording-refund-control">
                       {refundGrant ? (language === 'en' ? 'One attempt restored.' : 'Đã hoàn một lượt ghi âm.')
                         : decision?.status === 'OPEN' ? (language === 'en' ? 'Awaiting proctor approval. Confirming now closes this request.' : 'Chờ Giám thị duyệt. Chốt câu sẽ đóng yêu cầu.')
+                        : decision && (decision.status === 'RESOLVED' || decision.status === 'DENIED') ? (
+                          <span className="recording-recovery-closed">
+                            {language === 'en'
+                              ? 'Replacement attempt request was closed without an additional attempt.'
+                              : 'Yêu cầu hoàn lượt ghi âm đã được xử lý (không cấp thêm lượt).'}
+                          </span>
+                        )
                         : !decision && <button type="button" className="btn btn-secondary" disabled={refundSending || busy}
                           onClick={() => void requestRefund()}>
                           {language === 'en' ? 'Request a replacement attempt' : 'Xin hoàn lượt ghi âm bị gián đoạn'}
@@ -5823,7 +5872,7 @@ function App() {
         </div>
       ) : null}
       <DialogTransition>{showEmergencyExit ? (
-        <div className="section-modal-backdrop" role="presentation">
+        <div className="section-modal-backdrop emergency-exit-backdrop" role="presentation">
           <form className="section-modal" role="dialog" aria-modal="true" onSubmit={handleEmergencyExit}>
             <span className="practice-buffer-eyebrow">{t('Chỉ dành cho Cán bộ Khảo thí', 'Examination officers only')}</span>
             <h2>{t('Thoát Kiosk khẩn cấp', 'Emergency kiosk exit')}</h2>

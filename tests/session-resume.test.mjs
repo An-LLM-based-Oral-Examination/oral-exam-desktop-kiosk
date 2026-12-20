@@ -24,6 +24,20 @@ test('Only a resumed ticket can recover an interrupted attempt; never a finished
   assert.equal(restoredGrant(report, { ...interrupted, state: 'STOPPED' }), undefined)
   assert.equal(latestInterruption([interrupted, { metadata: { replacesCaptureId: 'a' }, state: 'STOPPED' }]), undefined)
 })
+test('R1 #16c: restoredGrant accepts RECORDING_GRANTED for RECORDING_INTERRUPTED and RECORDING_REFUND', () => {
+  const mkReport = (kind, status, canUseGrant = true, captureId = 'a') => ({
+    ticketId: 'ticket',
+    resumeState: 'ACTIVE',
+    resumeIncidentId: null,
+    incidents: [{ id: 'rec-grant-1', kind, status, captureId, canUseGrant }],
+  })
+  assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED'), interrupted), 'rec-grant-1')
+  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED', undefined), interrupted), 'rec-grant-1')
+  assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED', false), interrupted), undefined)
+  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED', true, 'other-cap'), interrupted), undefined)
+  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RESOLVED', true), interrupted), undefined)
+  assert.equal(restoredGrant(mkReport('SESSION_INTERRUPTED', 'RECORDING_GRANTED', true), interrupted), undefined)
+})
 test('HOLD requires forwarding, approval and successful activation; lost response retries the same decision', async () => {
   const states = [], ids = []
   const reports = [snapshot('HOLD', 'DETECTED'), snapshot('HOLD', 'FORWARDED'), snapshot('RESUME_READY', 'APPROVED')]
@@ -42,13 +56,15 @@ test('HOLD requires forwarding, approval and successful activation; lost respons
   assert.deepEqual(ids, ['i', 'i'])
   assert.deepEqual(states, ['reporting', 'waiting', 'forwarded', 'restoring', 'offline'])
 })
-test('denial, stale ticket and mismatched response never release exam content', async () => {
+test('denial, stale ticket and invalid response never release exam content; ACTIVE without prior HOLD returns report', async () => {
   const states = []
   const run = reportRecovery => awaitResume({ reportRecovery }, 'ticket', 0, incident, () => true, state => states.push(state), pause)
   assert.equal(await run(async () => snapshot('BLOCKED', 'DENIED')), undefined)
   assert.equal(states.at(-1), 'blocked')
-  await assert.rejects(run(async () => ({...snapshot('ACTIVE', 'RESUMED'), ticketId: 'other'})))
-  await assert.rejects(run(async () => snapshot('ACTIVE', 'RESUMED')))
+  await assert.rejects(run(async () => ({...snapshot('ACTIVE', 'RESUMED'), ticketId: 'other'})), /Invalid resume response/)
+  await assert.rejects(run(async () => ({...snapshot(null, 'RESUMED')})), /Invalid resume response/)
+  const activeReport = await run(async () => snapshot('ACTIVE', 'RESUMED'))
+  assert.equal(activeReport?.resumeState, 'ACTIVE')
 })
 
 test('DK-03: canRecoverNow respects getExamDeadlineMs(ticket) when examDeadlineUtc precedes shift endTime', () => {
@@ -70,25 +86,24 @@ test('DK-03: canRecoverNow respects getExamDeadlineMs(ticket) when examDeadlineU
   assert.doesNotMatch(canRecoverBlock, /serverNow\(\) < Date\.parse\(ticket\.endTime\)/)
 })
 
-test('DK-04: RecoveryReport.resumeState includes SYNC_ONLY and awaitResume rejects SYNC_ONLY fail-closed', async () => {
+test('DK-04 & R1 #16a: RecoveryReport.resumeState includes SYNC_ONLY and awaitResume returns SYNC_ONLY report without throwing', async () => {
   const apiSource = readFileSync(path.join(rootDir, 'src/services/api.ts'), 'utf8')
   assert.match(
     apiSource,
     /export interface RecoveryReport \{\s*resumeState\?: 'ACTIVE' \| 'HOLD' \| 'RESUME_READY' \| 'BLOCKED' \| 'SYNC_ONLY' \| null/,
   )
   const states = []
-  await assert.rejects(
-    awaitResume(
-      { reportRecovery: async () => snapshot('SYNC_ONLY', 'RESUMED') },
-      'ticket',
-      0,
-      incident,
-      () => true,
-      (state) => states.push(state),
-      pause,
-    ),
-    /Unexpected resume state/,
+  const report = await awaitResume(
+    { reportRecovery: async () => snapshot('SYNC_ONLY', 'RESUMED') },
+    'ticket',
+    0,
+    incident,
+    () => true,
+    (state) => states.push(state),
+    pause,
   )
+  assert.equal(report?.resumeState, 'SYNC_ONLY')
+  assert.deepEqual(states, ['reporting'])
 })
 
 test('P2-C10: getExamDeadlineMs honors compensatedSeconds when examDeadlineUtc exceeds shift endTime', () => {
