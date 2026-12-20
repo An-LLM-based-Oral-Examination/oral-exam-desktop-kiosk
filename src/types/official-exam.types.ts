@@ -220,6 +220,7 @@ export interface StudentWorkstationTicket {
   examAttemptType?: string | null
   followUps?: WorkstationFollowUpItem[]
   sessionSetId?: string | null
+  compensatedSeconds?: number
   examStartedAt?: string | null
   examDeadlineUtc?: string | null
   remainingExamSeconds?: number | null
@@ -257,6 +258,7 @@ export interface ExamTicketResponse {
   deviceLockedAt?: string | null
   deviceUnlockCount?: number
   sessionSetId?: string | null
+  compensatedSeconds?: number
   examStartedAt?: string | null
   examDeadlineUtc?: string | null
   activeSectionId?: string | null

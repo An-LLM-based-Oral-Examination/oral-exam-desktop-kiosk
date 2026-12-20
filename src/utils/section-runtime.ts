@@ -32,6 +32,7 @@ export function hasSectionRuntime(ticket: StudentWorkstationTicket): boolean {
 export function getExamDeadlineMs(ticket: StudentWorkstationTicket): number | null {
   const sessionDeadline = validTimestamp(ticket.endTime)
   const examDeadline = validTimestamp(ticket.examDeadlineUtc)
+  if ((ticket.compensatedSeconds ?? 0) > 0 && examDeadline !== null) return examDeadline
   if (sessionDeadline === null) return examDeadline
   if (examDeadline === null) return sessionDeadline
   return Math.min(sessionDeadline, examDeadline)

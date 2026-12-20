@@ -136,3 +136,63 @@ test('LOSS-14 replacement consumes the interrupted attempt and exposes only one 
   entries.push({ state: 'STOPPED', metadata: { ...metadata, captureId: 'last', priorCount: 1, grantedByIncidentId: 'lost' } })
   assert.equal(resolveCaptureRecovery(entries, scope, 2, 2).refund, undefined)
 })
+
+test('P2-A13: refundedCaptureId blocks duplicate refund even when grantedByIncidentId is a distinct backend incident UUID', async () => {
+  const { resolveCaptureRecovery } = await import('../node_modules/.tmp/test-dist/services/recording-recovery.js')
+  const { recordingAnswerScopeKey } = await import('../node_modules/.tmp/test-dist/services/evidence-audio-recorder.js')
+  const metadata = { ticketId: 't-p2', questionId: 'q-p2', questionItemId: null, priorCount: 0, captureId: 'lost-cap' }
+  const scope = recordingAnswerScopeKey(metadata)
+  const entries = [
+    { state: 'RECORDING', metadata },
+    { state: 'STOPPED', metadata: { ...metadata, captureId: 'normal-cap', replacesCaptureId: 'lost-cap' } },
+  ]
+  assert.equal(resolveCaptureRecovery(entries, scope, 1, 2).refund?.metadata.captureId, 'lost-cap')
+
+  entries.push({
+    state: 'STOPPED',
+    metadata: {
+      ...metadata,
+      captureId: 'refunded-cap',
+      priorCount: 1,
+      grantedByIncidentId: 'incident-uuid-999',
+      refundedCaptureId: 'lost-cap',
+    },
+  })
+  assert.equal(resolveCaptureRecovery(entries, scope, 2, 2).refund, undefined)
+})
+
+test('P2-C06: toStudentMessage maps all recovery and lock error codes to clean Vietnamese messages', async () => {
+  const { toStudentMessage } = await import('../node_modules/.tmp/test-dist/utils/student-message.js')
+  const codes = [
+    'INCIDENT_NOT_OPEN',
+    'RECORDING_GRANT_LIMIT_EXCEEDED',
+    'SYNC_WINDOW_ACTIVE',
+    'ANSWER_FINALIZED',
+    'SESSION_WORKFLOW_REQUIRED',
+    'SESSION_RESUME_REQUIRED',
+    'SESSION_SYNC_ONLY',
+    'EXAM_ENDED',
+    'SECTION_CLOSED',
+    'RESUME_NOT_APPROVED',
+    'PENDING_ANSWER_SYNC',
+    'UNRESOLVED_EXAM_INCIDENT',
+    'REASON_REQUIRED',
+    'INVALID_DECISION',
+    'INVALID_REQUEST',
+    'INCIDENT_CONFLICT',
+    'TICKET_NOT_IN_PROGRESS',
+    'EXAM_NOT_STARTED',
+    'SESSION_NOT_HELD',
+    'INVALID_INCIDENT',
+    'INVALID_HASH',
+    'INVALID_QUESTION',
+    'INVALID_ITEM',
+    'INVALID_COUNT',
+  ]
+  for (const code of codes) {
+    const mapped = toStudentMessage(code)
+    assert.ok(mapped.length > 0, `${code} must map to a non-empty message`)
+    assert.equal(mapped.includes(code), false, `${code} must not leak raw error code`)
+    assert.notEqual(mapped, code, `${code} must map to a localized Vietnamese message`)
+  }
+})
