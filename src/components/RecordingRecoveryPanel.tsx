@@ -5,6 +5,7 @@ import { decodeRecoveredAudio, type RecoveredAudio } from '../services/recording
 
 interface Props {
   summary: RecordingEvidenceSummary
+  singleWord?: boolean
   en: boolean
   allowPlayback: boolean
   approvedId?: string
@@ -15,7 +16,7 @@ interface Props {
   onRecord: (grant?: string) => void
 }
 
-export function RecordingRecoveryPanel({ summary, en, allowPlayback, remaining, approvedId, sessionControlled, report, onUse, onRecord }: Props) {
+export function RecordingRecoveryPanel({ summary, singleWord, en, allowPlayback, remaining, approvedId, sessionControlled, report, onUse, onRecord }: Props) {
   const [decoded, setDecoded] = useState<RecoveredAudio | null>()
   const [url, setUrl] = useState('')
   const [legacyGrant, setGrant] = useState<string>()
@@ -25,7 +26,7 @@ export function RecordingRecoveryPanel({ summary, en, allowPlayback, remaining, 
   useEffect(() => {
     let active = true
     let objectUrl = ''
-    void decodeRecoveredAudio(summary).then(audio => {
+    void decodeRecoveredAudio(summary, singleWord).then(audio => {
       if (!active) return
       setDecoded(audio)
       if (audio && allowPlayback) {
@@ -34,7 +35,7 @@ export function RecordingRecoveryPanel({ summary, en, allowPlayback, remaining, 
       }
     }).catch(() => { if (active) setDecoded(null) })
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl) }
-  }, [captureId, allowPlayback])
+  }, [captureId, allowPlayback, singleWord])
 
   async function requestHelp() {
     setStatus('sending')

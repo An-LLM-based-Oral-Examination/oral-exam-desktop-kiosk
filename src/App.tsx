@@ -91,7 +91,7 @@ import {
 import { retryOnce, sha256HexAndBase64 } from './utils/crypto'
 import { errorMessage, isStudentRole, normalizeShiftStatus } from './utils/formatters'
 import { supportsTakeSelection, recordingPolicy, type RecordedTake } from './utils/recording-policy'
-import { resolveQuestionPolicy } from './utils/question-policy'
+import { presentationKind, resolveQuestionPolicy } from './utils/question-policy'
 import {
   canRequestFollowUpForActiveScope,
   getFollowUpWaitBudgetMs,
@@ -3186,10 +3186,13 @@ function App() {
             recordingStartedAtRef.current = null
             recordingPeakLevelRef.current = null
             if (!isAutoBufferFinalize) {
-              const captureFailure = recovery ? evaluateAudioCapture(recovery.durationMs, null) : evaluateAudioCapture(captureDurationMs, capturePeakLevel)
+              const singleWord = currentFollowUpIndex === 0 && Boolean(activeQuestionItemId) && presentationKind(question) === 'READ_ALOUD_CLOZE'
+              const captureFailure = evaluateAudioCapture(
+                recovery?.durationMs ?? captureDurationMs, recovery ? null : capturePeakLevel, singleWord,
+              )
               if (captureFailure) {
                 if (captureId) await markCaptureDisposition(captureId, 'INVALID')
-                throw new Error(describeAudioGuardFailure(captureFailure))
+                throw new Error(describeAudioGuardFailure(captureFailure, singleWord, language === 'en'))
               }
             }
             if (audio.size === 0) {
@@ -5444,6 +5447,8 @@ function App() {
       {ticket && !frozen && recoveryCandidate && <RecordingRecoveryPanel
         key={recoveryCandidate.metadata.captureId}
         summary={recoveryCandidate}
+        singleWord={Boolean(currentQuestion && recoveryCandidate.metadata.questionItemId &&
+          recoveryCandidate.metadata.followUpIndex === 0 && presentationKind(currentQuestion) === 'READ_ALOUD_CLOZE')}
         en={language === 'en'}
         approvedId={restoredAttempt}
         sessionControlled={Boolean(ticket.resumeState)}

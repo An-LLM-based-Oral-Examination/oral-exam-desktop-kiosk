@@ -87,6 +87,19 @@ try {
       await new Promise(resolve => setTimeout(resolve, 250))
     }
     await audioWriter.flush()
+    // The audio clock is now running. Persist a separate, short word before the same crash.
+    const word = await startEvidenceAudioRecorder({
+      stream: destination.stream,
+      metadata: { ...writer.metadata, captureId: 'short-word', ticketId: 'word-ticket', priorCount: 0 },
+      repository: journal.recordingEvidenceRepository,
+    })
+    window.shortWord = word
+    const wordDeadline = performance.now() + 5000
+    while (performance.now() < wordDeadline) {
+      const [summary] = await journal.listRecordingEvidenceSummaries('word-ticket', 'test-device')
+      if (summary.chunkCount >= 3) break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
     window.keepRecordingAlive = { session, oscillator, audioContext, audioWriter }
     // Intentionally omit stop(), as happens if the recording process disappears.
   })
@@ -124,6 +137,16 @@ try {
   assert.ok(recoveredAudio.chunks > 0)
   assert.equal(recoveredAudio.state, 'RECORDING')
   check('real MediaRecorder WebM chunks remain decodable after renderer crash and process restart')
+
+  const shortWord = await page.evaluate(async () => {
+    const { listRecordingEvidenceSummaries } = await import('/src/services/recording-journal.ts')
+    const { decodeRecoveredAudio } = await import('/src/services/recording-recovery.ts')
+    const [summary] = await listRecordingEvidenceSummaries('word-ticket', 'test-device')
+    const word = await decodeRecoveredAudio(summary, true)
+    return { ms: word?.durationMs, ordinary: Boolean(await decodeRecoveredAudio(summary)) }
+  })
+  assert.ok(shortWord.ms >= 300 && shortWord.ms < 1500 && !shortWord.ordinary)
+  check('short word survives restart without relaxing the ordinary answer duration guard')
 
   const recovery = await page.evaluate(async () => {
     const journal = await import('/src/services/recording-journal.ts')
