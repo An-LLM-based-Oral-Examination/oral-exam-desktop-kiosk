@@ -38,6 +38,20 @@ export function toStudentMessage(message: string): string {
   if (/INVALID_QUESTION/i.test(normalized)) return 'Không xác định được câu hỏi thuộc bộ đề của vé thi.'
   if (/INVALID_ITEM/i.test(normalized)) return 'Không xác định được câu hỏi con trong bài thi.'
   if (/INVALID_COUNT/i.test(normalized)) return 'Số lượng dữ liệu đồng bộ không hợp lệ. Hãy báo Giám thị.'
+  if (/^FORBIDDEN\b/i.test(normalized)) return 'Bạn không có quyền thực hiện thao tác này. Hãy báo Giám thị hoặc Cán bộ Khảo thí.'
+  if (/^NOT_FOUND\b/i.test(normalized)) return 'Không tìm thấy vé thi hoặc dữ liệu yêu cầu. Hãy báo Giám thị.'
+  if (/^(?:Invalid resume response|Unexpected resume state|Unable to restore this exam)\.?$/i.test(normalized)) {
+    return 'Không thể xác nhận trạng thái khôi phục phiên thi. Vui lòng báo Giám thị.'
+  }
+  if (/^Recording unavailable\.?$/i.test(normalized)) {
+    return 'Không tìm thấy bản ghi âm trên máy. Vui lòng thử lại hoặc báo Giám thị.'
+  }
+  if (/Unreconciled local data/i.test(normalized)) {
+    return 'Còn dữ liệu bài làm chưa đối soát trên máy. Hãy báo Giám thị.'
+  }
+  if (/^(?:UNPROCESSABLE|VALIDATION):\s*/i.test(normalized)) {
+    return normalized.replace(/^(?:UNPROCESSABLE|VALIDATION):\s*/i, '').trim()
+  }
   if (/Insufficient storage|QuotaExceededError/i.test(normalized)) return 'Máy thi không đủ dung lượng lưu bài. Hãy báo Giám thị.'
   if (/VERSION_CONFLICT|DRAFT_CONTENT_CONFLICT/i.test(normalized)) return 'Hai bản nháp khác nhau. Hãy kiểm tra lại trước khi tiếp tục.'
   if (VERSION_PATTERN.test(normalized)) {

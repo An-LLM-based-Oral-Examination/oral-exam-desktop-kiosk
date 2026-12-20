@@ -37,16 +37,31 @@ function SectionClock({ ticket, remaining }: { ticket: StudentWorkstationTicket;
   const allocated = (state?.allocatedSeconds ?? 0) + (state?.carryOverSeconds ?? 0)
   const total = span > 0 ? span : allocated > 0 ? allocated : (section?.durationMinutes ?? 0) * 60
   const ratio = total > 0 ? Math.min(1, Math.max(0, remaining / total)) : null
-  const tone = ratio === null || ratio > 0.5 ? 'normal' : ratio < 0.2 ? 'urgent' : 'warning'
+  const isUnderOneMinute = remaining > 0 && remaining < 60
+  const tone = isUnderOneMinute || remaining === 0
+    ? 'urgent'
+    : ratio === null || ratio > 0.5
+      ? 'normal'
+      : ratio < 0.2
+        ? 'urgent'
+        : 'warning'
   const ordinal = state?.sectionOrderIndex ?? section?.orderIndex
   const label = ordinal ? t('Phần ', 'Part ') + ordinal : t('Phần', 'Part')
-  return <section className="section-clock" data-tone={tone} aria-label={t('Thời gian Phần', 'Part timer')}>
+  const timerLabel = isUnderOneMinute
+    ? t(`Cảnh báo: Thời gian còn lại của ${label} dưới 1 phút (${formatDuration(remaining)})`, `Warning: Less than 1 minute remaining for ${label} (${formatDuration(remaining)})`)
+    : t('Thời gian còn lại của Phần', 'Time remaining in this part')
+  return <section className={`section-clock${isUnderOneMinute ? ' is-warning-minute' : ''}`} data-tone={tone} data-under-minute={isUnderOneMinute ? 'true' : undefined} aria-label={t('Thời gian Phần', 'Part timer')}>
     {ratio !== null && <div key={state?.sectionId ?? ticket.activeSectionId} role="progressbar"
       aria-label={t('Thời gian còn lại của ', 'Time remaining for ') + label} aria-valuetext={formatDuration(remaining)}
       aria-valuenow={Math.round(ratio * 100)}>
       <div style={{ transform: 'scaleX(' + ratio + ')' }} />
     </div>}
-    <strong role="timer" aria-label={t('Thời gian còn lại của Phần', 'Time remaining in this part')}>{formatDuration(remaining)}</strong>
+    {isUnderOneMinute && (
+      <span className="section-clock-alert" role="status">
+        {t('Sắp hết giờ (< 1 phút)', 'Under 1 min left')}
+      </span>
+    )}
+    <strong role="timer" aria-label={timerLabel}>{formatDuration(remaining)}</strong>
   </section>
 }
 

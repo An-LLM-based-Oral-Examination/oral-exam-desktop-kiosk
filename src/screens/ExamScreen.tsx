@@ -1009,23 +1009,28 @@ export function ExamScreen({
       {conflict?.key === writingRecoveryKey && !currentQuestionCompleted && <div className="section-modal-backdrop">
         <div className="section-modal" role="dialog" aria-modal="true" aria-labelledby="conflict-title" tabIndex={-1}>
           <h2 id="conflict-title">{t('Chọn bản nháp để tiếp tục', 'Choose a draft to continue')}</h2>
-          {(['local', 'remote'] as const).map(origin => <div key={origin}>
-            <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '22vh', overflowY: 'auto' }}>
-              {conflict[origin] || t('(Bản trống)', '(Empty draft)')}
-            </p>
-            <button type="button" disabled={busy || savingWritingLocal || writingTransition || !onSaveWritingLocal}
-              onClick={async () => {
-                setSavingWritingLocal(true)
-                try {
-                  await onSaveWritingLocal?.(conflict[origin], conflict.version)
-                  if (writingSaveScopeRef.current === conflict.key) setWritingRecoveryAttempt(n => n + 1)
-                } catch {
-                  setWritingSaveMessage(t('Chưa lưu được. Hãy báo giám thị.', 'Save failed. Notify your proctor.'))
-                } finally { setSavingWritingLocal(false) }
-              }}>
-              {origin === 'local' ? t('Dùng bản trên máy', 'Use device draft') : t('Dùng bản trên máy chủ', 'Use server draft')}
-            </button>
-          </div>)}
+          <div className="draft-conflict-list">
+            {(['local', 'remote'] as const).map(origin => <div key={origin} className="draft-conflict-option">
+              <p>
+                {conflict[origin] || t('(Bản trống)', '(Empty draft)')}
+              </p>
+              <button
+                type="button"
+                className={origin === 'local' ? 'btn btn-primary' : 'btn btn-secondary'}
+                disabled={busy || savingWritingLocal || writingTransition || !onSaveWritingLocal}
+                onClick={async () => {
+                  setSavingWritingLocal(true)
+                  try {
+                    await onSaveWritingLocal?.(conflict[origin], conflict.version)
+                    if (writingSaveScopeRef.current === conflict.key) setWritingRecoveryAttempt(n => n + 1)
+                  } catch {
+                    setWritingSaveMessage(t('Chưa lưu được. Hãy báo giám thị.', 'Save failed. Notify your proctor.'))
+                  } finally { setSavingWritingLocal(false) }
+                }}>
+                {origin === 'local' ? t('Dùng bản trên máy', 'Use device draft') : t('Dùng bản trên máy chủ', 'Use server draft')}
+              </button>
+            </div>)}
+          </div>
           {writingSaveMessage && <p role="alert">{writingSaveMessage}</p>}
         </div>
       </div>}
