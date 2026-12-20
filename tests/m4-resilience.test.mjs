@@ -722,7 +722,7 @@ test('M4: submitExam uses single completeQuestion flow, resets autoSubmitTrigger
     appSource,
     /if\s*\(response\.remainingShiftSeconds === 0 && !response\.isLocked\)\s*\{[\s\S]*submitExamRef\.current\(true\)/,
   )
-  assert.match(appSource, /completedMainIdsRef\.current\.length < ticket\.questions\.length/)
+  assert.match(appSource, /completedMainIdsRef\.current\.length < activeTicket\.questions\.length/)
 })
 
 test('M4: scheduled check-in transitions cleanly to LobbyScreen with polling and disabled start until published', () => {
@@ -5023,4 +5023,114 @@ test('local review stays offline during recovery and uploads only the selected a
     assert.equal(answers[0].localRecordingCount, 2)
     assert.equal(answers[0].enableTakeSelection, undefined)
   } finally { globalThis.indexedDB = previous }
+})
+
+test('P2-A12 & P2-C08: reportPending drops permanent incident rejections without poisoning sync, and ExamScreen trims cloze passage content', () => {
+  const appSource = read('src/App.tsx')
+  const guardStart = appSource.indexOf('function isPermanentIncidentRejection')
+  const guardBlock = appSource.slice(guardStart, appSource.indexOf('function App()', guardStart))
+  assert.match(guardBlock, /error\.status === 400 \|\| error\.status === 422 \|\| error\.status === 404/)
+  assert.match(guardBlock, /classifyByodConflict\(error\) \|\| isTicketLockedError\(error\) \|\| isTicketNotInProgressError\(error\)/)
+  assert.match(guardBlock, /ANSWER_FINALIZED/)
+  assert.match(guardBlock, /SYNC_WINDOW_ACTIVE/)
+  assert.match(guardBlock, /INCIDENT_CONFLICT/)
+  assert.match(guardBlock, /SESSION_WORKFLOW_REQUIRED/)
+  assert.doesNotMatch(guardBlock, /TICKET_NOT_IN_PROGRESS|EXAM_NOT_STARTED|SESSION_NOT_HELD/)
+
+  const reportLoopStart = appSource.indexOf('for (const [key, incident] of incidents.current)')
+  const reportLoopBlock = appSource.slice(reportLoopStart, reportLoopStart + 650)
+  assert.match(reportLoopBlock, /if \(!isPermanentIncidentRejection\(reportError\)\) throw reportError/)
+  assert.ok(
+    reportLoopBlock.indexOf('isPermanentIncidentRejection(reportError)') <
+      reportLoopBlock.indexOf('incidents.current.delete(key)'),
+    'permanent incident rejection must fall through to delete(key)',
+  )
+
+  const html = renderToStaticMarkup(
+    React.createElement(ExamScreen, {
+      ticket: makeTicket({
+        questions: [
+          {
+            questionId: 'q-cloze',
+            orderIndex: 1,
+            title: 'Cloze Reading',
+            content: 'First [1:____] paragraph.\n\nSecond [2:____] paragraph.\n\n   ',
+            bloomLevel: 'Understand',
+            difficulty: 'medium',
+            imageUrl: null,
+            imageDescription: null,
+            archetypeCode: 'ORAL_CLOZE_READ_ALOUD',
+            items: [
+              { id: 'item-1', orderIndex: 1, promptText: 'word1', internalWeight: 0.5, promptTtsAudioKey: null, promptTtsPresignedUrl: null, promptTtsPresignedExpiresAt: null },
+              { id: 'item-2', orderIndex: 2, promptText: 'word2', internalWeight: 0.5, promptTtsAudioKey: null, promptTtsPresignedUrl: null, promptTtsPresignedExpiresAt: null },
+            ],
+          },
+        ],
+      }),
+      studentName: 'Nguyen Van A',
+      studentCode: 'SE123456',
+      apiBaseUrl: 'http://127.0.0.1:5000/api/v1',
+      question: {
+        questionId: 'q-cloze',
+        orderIndex: 1,
+        title: 'Cloze Reading',
+        content: 'First [1:____] paragraph.\n\nSecond [2:____] paragraph.\n\n   ',
+        bloomLevel: 'Understand',
+        difficulty: 'medium',
+        imageUrl: null,
+        imageDescription: null,
+        archetypeCode: 'ORAL_CLOZE_READ_ALOUD',
+        items: [
+          { id: 'item-1', orderIndex: 1, promptText: 'word1', internalWeight: 0.5, promptTtsAudioKey: null, promptTtsPresignedUrl: null, promptTtsPresignedExpiresAt: null },
+          { id: 'item-2', orderIndex: 2, promptText: 'word2', internalWeight: 0.5, promptTtsAudioKey: null, promptTtsPresignedUrl: null, promptTtsPresignedExpiresAt: null },
+        ],
+      },
+      questionIndex: 0,
+      completedMainCount: 0,
+      completedMainIds: [],
+      activeFollowUp: null,
+      generatingFollowUp: false,
+      initialTranscript: '',
+      transcript: '',
+      recording: false,
+      recordingElapsedSeconds: 0,
+      transcribing: false,
+      busy: false,
+      finalizingWriting: false,
+      blurCount: 0,
+      remainingSeconds: 600,
+      examRemainingSeconds: 600,
+      sectionRemainingSeconds: 600,
+      slotRemainingSeconds: null,
+      isOnline: true,
+      apiConnected: true,
+      pendingTurnDraftsCount: 0,
+      transcriptReviewPending: false,
+      transcriptBufferRemaining: 0,
+      recordingStream: null,
+      onToggleRecording() {},
+      activeQuestionItemId: 'item-1',
+      submittedQuestionItemIds: [],
+      submittedItemAnswers: {},
+      onSelectQuestionItem() {},
+      onSaveWritingLocal: async () => {},
+      onSaveWriting: async () => true,
+      hasWritingDraft: () => false,
+      onWritingTextChange() {},
+      onPlayMedia: async () => undefined,
+      onCommitMediaPlay: async () => {},
+      onPlayItemAudio: async () => {},
+      onTranscript() {},
+      onRestoreOriginalTranscript() {},
+      onComplete: async () => {},
+      onSubmit: async () => {},
+      onAdvanceSection: async () => {},
+      onAdvanceSlot: async () => {},
+      onEmergencyExit() {},
+    }),
+  )
+  const passageMatch = html.match(/<div class="passage-cloze"[^>]*>([\s\S]*?)<\/div>/)
+  assert.ok(passageMatch, 'ExamScreen should render passage-cloze')
+  const paragraphMatches = passageMatch[1].match(/<p>/g) ?? []
+  assert.equal(paragraphMatches.length, 2, 'trailing blank lines must not produce an empty third <p>')
 })

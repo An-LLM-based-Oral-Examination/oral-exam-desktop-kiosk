@@ -649,7 +649,7 @@ export function ExamScreen({
     : <PenPrompt kind={kind} content={question.content} dialogue={(reading || (question.archetypeCode === 'STIMULUS_MULTI_ORAL' && kind !== 'LISTENING_SPEAKING' && kind !== 'CUE_CARD_MULTI')) && presentation.textFormat === 'dialogue'} />
 
   const passage = passageCloze && <div className="passage-cloze" lang="en">
-    {question.content.split(/\r?\n[ \t]*\r?\n/).map((text,part)=>
+    {question.content.trim().split(/\r?\n[ \t]*\r?\n/).map((text,part)=>
       <p key={part}>{text.split(/(\[\d+:[A-Za-z'-]*_+\])/).map(segment=>{
         const match = /^\[(\d+):([A-Za-z'-]*_+)\]$/.exec(segment)
         if (!match) return segment
