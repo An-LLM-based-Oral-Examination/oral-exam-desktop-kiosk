@@ -1,6 +1,34 @@
 # NoteToDiscuss
 
-## Azure Speech Part 1 — chờ Quang Thanh hoàn thiện Backend (18/12/2026)
+## PEN401 · Nghiệm thu giọng thật còn mở (20/12/2026)
+
+**Trạng thái hiện tại thay thế ghi chú chờ tích hợp ngày 18/12.** Backend đã gọi Azure Speech F0 theo từng từ. Web Giảng viên đã hiển thị kết quả và cho nghe, duyệt từng từ. Desktop gửi bản đã chọn. Điểm đối chiếu nội dung và điểm phát âm là hai kết quả riêng. Giảng viên quyết định điểm cuối.
+
+### Bằng chứng đã có
+
+- Ngày 20/12, hai ca local `5e696c` và `dcccf9` dùng đề có sẵn, Electron development, giọng tổng hợp và Chrome. 18/18 file tải từ Web khớp SHA-256 của bản chọn trên Desktop, đã kiểm tra phát lại. Azure trả 17 kết quả SCRIPTED. Hai từ để trống không có kết quả phát âm. Cả hai ca đã khóa điểm và hoàn tất hậu kiểm. Điểm nhập theo kịch bản, chưa công bố. Part 2–4 được bỏ qua.
+- Từ đích `had` được đọc bằng giọng tổng hợp nhưng Whisper nhận `add` hoặc `ad`, Azure cho 96,31/100. Đọc `hello` thay `had` vẫn được 80,63/100 phát âm. Đọc `orange` thay `manners` không có điểm Azure. API có thể trả `SERVICE_ERROR` khi có transcript nhưng thiếu kết quả, nên không thể chỉ dựa vào mã này để kết luận lỗi dịch vụ.
+- [Biên bản 19/12](EXAM_DATA_LOSS_PREVENTION_PLAN.md) đã kiểm tra riêng từ TBM tạo khung đến nộp đủ bốn phần bằng mic mô phỏng. Part 4B trả `SKIPPED_NO_FOLLOWUP`. Hai lượt trên chưa chứng minh một ca xuyên suốt đến công bố.
+
+### P0 · Checklist giọng thật — chưa nghiệm thu
+
+Dùng ca mới, micro thật và bản EXE dự kiến phát hành. Dùng giọng được phép gửi đến dịch vụ chấm. Không đưa audio cá nhân hoặc URL có chữ ký vào Git.
+
+- [ ] Một lượt. Đọc đúng, đọc khác từ, đọc thiếu âm cuối và bỏ trống ở các mục riêng. Kiểm tra tự chuyển từ, mục bỏ trống tính 0, không tạo yêu cầu chấm cho mục trống bằng log worker.
+- [ ] Nhiều lượt. Thu hai nội dung khác nhau, chọn lần đầu ở một mục và lần sau ở mục khác. Kiểm tra số lượt, bản được chọn, SHA-256, âm thanh phát lại trên Web và đúng từ mục tiêu.
+- [ ] Giám khảo nghe và đánh giá độc lập trước khi so với Whisper, Azure, điểm nội dung và điểm chốt. Ghi riêng trường hợp đọc đúng bị nhận sai và đọc sai được điểm phát âm cao. Thử lại với nhiều người nói trước khi đề xuất ngưỡng tự động.
+- [ ] Ngắt ứng dụng giữa lượt một và giữa lượt hai. Kiểm tra Giám thị chuyển yêu cầu, Khảo thí duyệt hoặc từ chối, bù giờ, số lượt còn lại và bản được chấm sau khôi phục.
+- [ ] Ghi lại mã ca, vé, bài, từ, lượt, phiên bản EXE/API, kết quả và lý do sửa điểm. Kiểm tra khóa bài, chốt ca, công bố và điểm sinh viên nhìn thấy trên ca thử.
+
+### Các lượt riêng cần chạy tiếp
+
+- [ ] Chạy trọn bốn phần trên cùng phiên bản từ tạo khung mới đến công bố. Part 4B cần ít nhất một lượt AI sinh câu phụ thật, một lượt dừng hợp lệ và kiểm tra điểm từng lượt.
+- [ ] Kiểm tra mất mạng sát hạn, offline dài, qua giờ đóng ca, vé bị từ chối và phục hồi trên SE. Đối chiếu trạng thái của sinh viên, Giám thị và Khảo thí.
+- [ ] Kiểm tra nhiều máy nộp cùng lúc, hàng đợi chấm, giới hạn F0, retry và tránh chấm trùng. Kiểm tra lỗi dịch vụ có chủ đích riêng với trường hợp không có kết quả.
+
+Chờ tham vấn bộ môn về cách AI dẫn dắt lại khi lạc đề ở Part 4B. Chưa có quyết định dùng điểm Azure để tự động thay điểm giảng viên.
+
+## Lịch sử Azure Speech Part 1 · Kế hoạch ngày 18/12/2026
 
 **Quang Thanh đọc mục này trước khi tích hợp.** Tạm hoãn phần hiển thị Azure trên Web Giảng viên đến khi có phản hồi API mẫu và kết quả kiểm thử thật. Desktop tiếp tục ghi âm riêng từng từ như hiện tại. Giảng viên vẫn nghe và quyết định điểm cuối cùng.
 

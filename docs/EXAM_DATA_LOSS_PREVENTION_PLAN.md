@@ -1,5 +1,83 @@
 # EXAM DATA LOSS PREVENTION PLAN
 
+## V3 · Chốt bản ghi tại Desktop (1A, 2A, 3A)
+
+V3 kế thừa quyền khôi phục và bù giờ V2. Giám thị chuyển yêu cầu, Khảo thí quyết định. Không thay đổi hạn thi, quy tắc cấp lại lượt hay chấm phát âm trong đợt này.
+
+1. Kiểm kê điểm gọi, vé cũ, schema local. Chỉ thi chính thức trên Desktop. Web giữ luyện tập, tra cứu, giám sát và hậu kiểm.
+2. Ghi từng lượt trong IndexedDB mã hóa. Một lượt tự chốt, nhiều lượt chỉ gửi đáp án đã chọn. Giữ journal, hàng đợi, bằng chứng và ACK. Không tự chọn lại bản gần nhất khi khởi động.
+3. API dùng localRecordingCount và confirmedTakeNumber. localTakeTimesUtc tùy chọn, theo thứ tự lượt, null nếu không xác định. Nhật ký ghi nhận theo khai báo của máy khi server nhận đáp án, không chứng minh số lần bật mic. Không ghi âm, transcript hoặc token vào log. Retry cùng đáp án không nhân đôi nhật ký.
+4. Không mở lựa chọn phía server cho đáp án mới. Vé có lượt cũ chưa chốt được nghe, chọn và hoàn tất theo quyền cũ. Giữ hàng đợi pending_recording_deletions và bảo vệ cả file được duyệt gửi muộn.
+5. Kiểm thử LOSS 01–20 theo tiêu chí V2 bên dưới, phân biệt kiểm thử tự động từng lớp và E2E thiết bị. Kiểm tra hồi quy vé cũ, ACK thất lạc, gửi muộn, chốt một lần và chọn lượt trước.
+6. Trước phát hành phải kiểm kê client, lượt chưa chốt, vé và nhật ký production, chuyển giữa các ca. Chỉ gỡ nhánh tương thích sau khi mọi phiên cũ đã đối soát, có sao lưu và hết thời gian rollback. Migration xóa recording_takes là đợt riêng, chưa được phép thực hiện trong V3.
+
+### Kết quả hồi quy V3 ngày 20/12/2026
+
+- Desktop chạy `npm run verify` đạt 270/270, gồm build Electron, Renderer và Windows Agent cùng 10 ca phân loại tiến trình riêng. `npm run test:recording-journal` đạt 11/11 với Chromium và mic mô phỏng.
+- Backend chạy `dotnet test` lọc OfficialExam, Features.Auth, Kiosk và Recording đạt 1.547/1.547. Dùng PostgreSQL 16 tạm cho các ca cần DB. Nhóm OfficialSubmissionTransactionTests riêng đạt 4/4 trên Testcontainers, gồm đồng thời, retry và rollback khi ghi job lỗi. Các ca LocalChoice và LegacyTicket dùng EF InMemory và storage mô phỏng.
+- Web chạy Vitest 151/151 trên 13 bộ trước bổ sung lịch sử. Sau bổ sung, 44/44 trên 3 bộ liên quan, có trùng phạm vi. Build và lint file sửa đạt. Đã gỡ test chỉ render trang thi Web cũ cùng trang đó. Kiểm thử tương ứng trên Desktop nằm ở api-client, dk-v41-audit-fixes, recording-choice, follow-up-outcome, mf04-v3-sections, m4-resilience, section-clock, mf04-v4-runtime và loss-prevention. Chưa xác minh tương đương từng test cũ.
+- Bảng dưới ghi bằng chứng tự động từng lớp. Đối chiếu thêm các lần chạy V3 bên dưới. Kết quả V2 chỉ là lịch sử.
+
+#### Kiểm tra PEN401 V3 qua ba giao diện trên máy phát triển
+
+Electron dùng mic WAV giả lập. Hai phiên Chromium đăng nhập Giám thị và Khảo thí. API, PostgreSQL và MinIO chạy local. Ca được tạo bằng dữ liệu kiểm thử biệt lập. Ngắt riêng kết nối của Desktop. Không dùng R2 thật hay production.
+
+- Ca đủ 4 phần, kết thúc lúc 13:51. Dừng Electron ở lượt hai, Giám thị chuyển, Khảo thí duyệt, bù 48 giây. Giữ lượt một, ghi bù và chốt lượt một. Khảo thí thấy 1/2. Mất ACK rồi gửi lại vẫn chỉ có một đáp án. Sau khi sửa hộp thoại, câu 3 chờ đồng bộ tách riêng với câu 1 và 2 bỏ trống. Writing phiên bản 7 có 48 ký tự, phiên bản 8 rỗng và bản chốt có 74 ký tự. Roleplay nhận HTTP 200 từ next-followup, chưa xác minh AI sinh câu phụ. Khi mất mạng lúc nộp, cả hai màn hình báo 0/1, mất cập nhật sau 45 giây. Nối lại nhận HTTP 202, cả hai báo 1/1, vé SUBMITTED, không còn mục chờ. Đối soát 7 khóa audio khác nhau, 1 bài viết, 9 câu bỏ trống.
+- Ca hết giờ lúc 13:54:06. Hủy giao dịch ghi nháp IndexedDB ngay sau khi put thành công. Bản 12 ký tự được bảo toàn, ô soạn vẫn giữ 33 ký tự, lưu lại thành công. Hai màn hình nhận sự cố. Gửi lại cùng phiên bản với nội dung khác bị HTTP 409. Khi hết giờ offline, máy chủ có 44 ký tự, Desktop niêm phong 71 ký tự. Không cho chốt ca. Lúc 13:56:06 có yêu cầu gửi trễ, chỉ Khảo thí có nút duyệt. Sau khi duyệt, so sánh toàn văn khớp, nháp local đã dọn, hai màn hình nhận 1/1.
+- Ca thứ ba kết thúc lúc 14:02. Rút Part 1 còn 60 giây trong database thử rồi hoàn nguyên. Mất mạng khi đang ghi câu cuối, máy dừng mic và chuyển sang Part 2 theo lịch. Sau khi nối lại, server xác nhận hết giờ Part 1, chặn đổi máy khi còn bản ghi chờ. Khảo thí duyệt gửi trễ, API cấp URL 201 và nhận đáp án 200. Sau khi hết mục chờ, Khảo thí mở khóa máy, sinh viên vào lại bằng hồ sơ Electron khác và giữ hai đáp án. Windows Agent vẫn nhận diện cùng thiết bị. Ba vé đều SUBMITTED, pending_answer_count bằng 0. Màn hình giám sát cập nhật theo chu kỳ nên có thể lệch nhau vài giây.
+- Khi giữ chậm PUT answers, số dòng recording_takes và pending_recording_deletions lần lượt là 0 và 1. Sau ACK là 0 và 0. Không suy ra có thể bỏ bảng từ số dòng sau chốt.
+- Sau sửa chạy lại Desktop 271/271, typecheck, recording-journal 11/11. Backend 1.547/1.547 trên bộ lọc OfficialExam, Features.Auth, Kiosk, Recording với PostgreSQL thử riêng và 4/4 OfficialSubmissionTransactionTests.
+
+#### Kiểm thử bổ sung sáu mục LOSS và hướng dẫn nghiệm thu ngày 20/12/2026
+
+Phạm vi là V3 đang sửa trên máy phát triển trước tích hợp PR Web #104 và Desktop #16. Chạy Electron với PostgreSQL riêng, hai phiên web Giám thị và Khảo thí. Không dùng dữ liệu thi thật. Chỉ gây lỗi trên hồ sơ thử. Không sửa AppData của sinh viên.
+
+| Mục | Kết quả tự kiểm | Cần nghiệm thu bổ sung |
+|---|---|---|
+|08|Đảo một byte nháp mã hóa trong IndexedDB của hồ sơ thử. Chặn hoàn thành phần, giữ nguyên server, sau sửa cả hai vai trò thấy sự cố và một mục chờ. Hoàn nguyên byte đã thay để đọc lại, đối chiếu và nộp thành công. Đây là hoàn nguyên dữ liệu thử, không chứng minh cứu được bản hỏng vĩnh viễn.|Dùng hồ sơ thử có nháp không đọc được, khởi động lại. Xác nhận không ghi đè, báo Giám thị và giữ chứng cứ. Không tự xóa nháp.|
+|10|Bộ backend kiểm tra giới hạn mở khóa, nhật ký đổi máy, giữ số lượt nghe và nháp. Ca trước đã chặn đổi máy khi còn pending, mở khóa và đổi hồ sơ trên cùng thiết bị.|Dùng hai laptop A/B. Tạo nháp và ghi âm trên A. Khi còn mục chờ, xác nhận Khảo thí không thể mở khóa. Đồng bộ xong, mở khóa kèm lý do, đăng nhập B và làm thủ tục duyệt. So số lượt, giờ còn lại, nháp server, đáp án đã chốt và nhật ký. A không được tiếp tục gửi. B không có dữ liệu chỉ tồn tại trên A.|
+|11|Kiểm thử backend với AI giả lập cho luồng cũ và V3. Gửi lặp câu chính, tạo lại câu phụ và gửi lặp câu phụ, kiểm tra đúng quan hệ cha con, chỉ gọi AI một lần. Bộ BYOD và FollowUp đạt 70/70.|Part 4B với AI thật, trả lời đúng vai, xác minh hệ thống thực sự sinh câu phụ. Ngắt mạng sau khi gửi, mở lại, duyệt và trả lời tiếp. Kiểm tra không phát sinh hai câu phụ hay hai điểm cho cùng lượt. SKIPPED_NO_FOLLOWUP không chứng minh luồng này.|
+|15|Giới hạn quota qua CDP vẫn cho ghi. Sau đó tiêm QuotaExceededError vào thao tác put đúng kho nháp. Giữ 31 ký tự cũ, 46 ký tự mới trong ô viết, báo cả hai màn hình. Bỏ lỗi, lưu lại thành công.|Trên profile thử có quota thực sự hạn chế, lưu bản A rồi sửa thành B, xác nhận cảnh báo và không báo lưu thành công. Khôi phục quota và bấm lưu trước khi đóng. Không làm đầy ổ đĩa vật lý.|
+|16|Cùng phiên bản, hai nội dung khác nhau. Đã chọn cả hai phía trong các lần mở lại. Sau sửa chọn bản server tạo phiên bản 9, Desktop và PostgreSQL cùng 27 ký tự, hết pending. Kiểm tra nguyên văn sau nộp khớp, vé SUBMITTED, hai màn hình nhận 1/1.|Đã thử trên UI với xung đột tạo có kiểm soát. Khi nghiệm thu có thể thử thêm bản rỗng, văn bản dài và thao tác trở về sau khi đã khóa phần.|
+|18|Chromium và IndexedDB thật, khởi động lại, dùng mốc giờ server mô phỏng trước hạn 1 ms, đúng hạn 7 ngày và sau hạn 1 ms. Chỉ xóa biên nhận đủ điều kiện. Đã chuyển bước tạo mốc hết hạn sau khi đối soát thành công. Bộ journal đạt 12/12.|Giữ một vé đã đối soát và một vé còn chứng cứ trên profile thử. Kiểm tra lại trước và sau 7 ngày theo giờ server khi mở vé mới. Không đổi đồng hồ Windows. Chưa xác minh hồi tố biên nhận do bản cũ tạo.|
+
+Chạy lại npm run typecheck, npm test (271/271). Một lần tải lại khi môi trường dev đang chạy phát sinh HTTP 401 ở recovery sau resume. Vào lại và duyệt lại được. Chưa xác định nguyên nhân, cần theo dõi trên bản đóng gói.
+
+#### Mức kiểm chứng LOSS qua các ca V3 ban đầu
+
+- Đã quan sát tình huống chính trên ca thật tại local cho 01, 02, 03, 04, 05, 06, 07, 09, 12, 13, 14, 17, 19 và 20. Với 07 quan sát giao diện chặn kết thúc ca. Với 20 giữ phản hồi chậm và quan sát câu tiếp theo. Các nhánh phụ xem bảng hồi quy.
+- Kiểm chứng một phần cho 08 (khôi phục nháp và bản niêm phong, hỏng dữ liệu chỉ thử riêng), 10 (chưa đổi sang máy vật lý khác), 11 (chưa có câu phụ thật), 15 (hủy giao dịch, chưa thử quota ngay trong ca), 16 (gửi bản cùng phiên bản khác nội dung bị 409 qua API, chưa chọn nháp xung đột trên UI), 18 (đã kiểm tra dọn nháp và hàng đợi, chưa chờ đủ 7 ngày).
+- Trong khi chờ được duyệt, máy tiếp tục thử đồng bộ và có thể nhận SECTION_LOCKED nhiều lần. Bản niêm phong chưa đồng bộ trước hạn cần Khảo thí duyệt. Không tự chấp nhận nội dung mới chỉ vì kết nối lại trong 120 giây.
+
+| LOSS | Đã kiểm tra | Bằng chứng hoặc giới hạn |
+|---|---|---|
+|01|Dữ liệu đang ghi, lượt trước, bản đã dừng, khởi động lại|Chromium recording-journal, session-resume, recording-choice|
+|02|Gõ liên tục, lưu sau khi nghỉ, hủy hẹn giờ khi chuyển phạm vi|loss-prevention, bộ đếm thời gian mô phỏng|
+|03|Ghi thành công nhưng transaction abort không được nhận ACK|loss-prevention, recording-journal|
+|04|Lượt chưa chốt không tự gửi, chỉ chuyển audio đã chọn, không ghi trùng|m4-resilience, LocalChoice, chưa đo thời điểm tích xanh trên thiết bị|
+|05|Chuyển offline có quyền, giới hạn thời gian và chống phát lại journal|section-journal, loss-prevention|
+|06|Khóa khi timeout, bản nháp và lượt ghi đang dở|mf04-v4-runtime, recording-choice, có kiểm tra hợp đồng mã nguồn|
+|07|Hết giờ chưa nhận đủ, chặn đóng ca|Recovery_TimeoutWaitsForDelivery, ExamRecoveryPanel|
+|08|Giữ nháp, bằng chứng không giải mã được, phần đã khóa|loss-prevention, m4-resilience|
+|09|Ân hạn 120 giây cho bản đã lưu, phê duyệt theo hash, cấp URL muộn|Recovery_GraceCanOnlyFinalizeExactSavedWritingWithin120Seconds, LocalChoice|
+|10|Đổi thiết bị, cô lập journal, giữ lượt và nháp|TwoTierFastForward_ByodRebindAndHeartbeat, recording-journal. Chưa dùng hai laptop|
+|11|Trạng thái câu phụ, câu chính và phạm vi trả lời|follow-up-outcome, evidence-audio-recorder, m4-resilience. Chưa thử nhà cung cấp AI thật|
+|12|Kết nối lại, ACK mất, replay đúng file sau khi quyền upload hết hạn, từ chối hash khác|api-connectivity, LocalChoice, OfficialSubmissionTransactionTests|
+|13|Máy thiếu cập nhật, chờ đồng bộ, chưa báo nhận đủ khi còn pending|ExamRecoveryPanel mô phỏng 24 ghế, loss-prevention. Chưa đo độ trễ ba máy|
+|14|Gián đoạn và cấp lượt theo V2, từ chối, không bù lặp|session-resume, SessionRecovery_OnlyOfficerCanDecide, loss-prevention|
+|15|Hạn mức IndexedDB thấp, abort, bảo toàn nháp và thử ghi lại|loss-prevention, quota mô phỏng. Không can thiệp ổ đĩa vật lý|
+|16|Xung đột cùng phiên bản, nháp cũ, gửi lặp|loss-prevention, SaveWritingDraft_OptimisticConcurrency|
+|17|Phân quyền, bằng chứng, quyết định và nhật ký nhận file theo vé|Recovery_BindsDeviceAndRoom, RecordingHistoryHandler trong LocalChoice, ExamRecoveryPanel|
+|18|Đối soát trước dọn, biên nhận 7 ngày, không xóa file đang tham chiếu|loss-prevention, RecordingLocksAndShiftCloseTests, LegacyTicket|
+|19|Bản rỗng có phiên bản cao hơn thắng, không lấy lại bài cũ|loss-prevention, Recovery_TimeoutWaitsForDelivery|
+|20|Giới hạn kết quả trễ theo khóa và phạm vi câu, vé, lượt|loss-prevention, evidence-audio-recorder, m4-resilience|
+
+### Vận hành V3
+
+- Chỉ cập nhật giữa các ca. Yêu cầu đăng nhập mới ở Kiosk. Token Web và refresh token cũ không cấp quyền thi V3. Không xóa AppData khi đăng nhập lại. Claim desktop_kiosk phân biệt kênh đăng nhập, không chứng thực phần cứng. Bản cũ gửi enableTakeSelection cho đáp án mới phải nâng cấp.
+- Khảo thí mở ghế trong Nhận bài và sự cố, chọn Lịch sử ghi âm. GET /api/v1/official-exams/shifts/{shiftId}/tickets/{ticketId}/recording-history chỉ đọc audit_logs của vé thuộc ca đã chọn. Không gọi kèm mỗi nhịp làm mới phòng. Thiếu giờ máy khách hiển thị là chưa có giờ. Không suy ra sinh viên chưa ghi khi chưa có biên nhận.
+- EF hiện có 57 bảng ứng dụng, bao gồm cả recording_takes và pending_recording_deletions. PostgreSQL tạm sau migration có thêm __EFMigrationsHistory. Không tạo migration trong V3. Chưa kiểm kê production, chưa đạt điều kiện xóa bảng.
+
 ## Kiểm thử V2 ngày 19/12/2026
 
 - Backend đã cập nhật database riêng oes_loss_1219, migration TicketResumeApproval. Build API và dotnet test nhóm OfficialExam đạt 1.168/1.168. Có kiểm tra vé riêng được bù, trạng thái cấm thao tác, số đoạn, chỉ số và gợi ý sai.
