@@ -331,7 +331,8 @@ test('MF-04 v3 section timeout starts sealing inside the backend five-second gra
   const transitionStart = source.indexOf('async function completeActiveSection(')
   const transitionEnd = source.indexOf('async function submitExam(', transitionStart)
   const transitionSource = source.slice(transitionStart, transitionEnd)
-  assert.ok(transitionSource.indexOf('await completeQuestion(true)') < transitionSource.indexOf('apiClient.completeSection('))
+  assert.ok(transitionSource.includes('await finalizeClosingCapture(currentTicket)'))
+  assert.ok(transitionSource.indexOf('await finalizeClosingCapture(currentTicket)') < transitionSource.indexOf('apiClient.completeSection('))
   assert.match(transitionSource, /reason,[\s\S]*confirmUnanswered/)
 })
 

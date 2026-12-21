@@ -42,7 +42,7 @@ export async function awaitResume(
         show('blocked')
         return
       }
-      if (report.resumeState === 'ACTIVE' || report.resumeState === 'SYNC_ONLY') return report
+      if (report.resumeState === 'ACTIVE' || report.resumeState === 'SYNC_ONLY' || report.resumeState === 'SEALED_SYNC') return report
       if (report.resumeState === 'RESUME_READY' && report.resumeIncidentId && !requested) {
         requested = report.resumeIncidentId
         show('restoring')

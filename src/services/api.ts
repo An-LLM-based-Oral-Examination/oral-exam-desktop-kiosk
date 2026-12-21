@@ -272,7 +272,7 @@ export interface RecoveryIncident {
   detectedAt: string
 }
 export interface RecoveryReport {
-  resumeState?: 'ACTIVE' | 'HOLD' | 'RESUME_READY' | 'BLOCKED' | 'SYNC_ONLY' | null
+  resumeState?: 'ACTIVE' | 'HOLD' | 'RESUME_READY' | 'BLOCKED' | 'SYNC_ONLY' | 'SEALED_SYNC' | null
   resumeIncidentId?: string | null
   compensationSeconds?: number
   offlineSections?: { sectionId: string; startsAt: string; deadlineUtc: string }[]
@@ -1471,7 +1471,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
                 }
               }) : [],
           content: audioOnly || (wordReading && Array.isArray(question.items) && question.items.length &&
-            !(typeof question.content === 'string' && /\[\d+:[A-Za-z'-]*_+\]/.test(question.content))) ? '' : ((examStartedAt && resumeState !== 'SYNC_ONLY') ? requiredString : requiredStringAllowEmpty)(
+            !(typeof question.content === 'string' && /\[\d+:[A-Za-z'-]*_+\]/.test(question.content))) ? '' : ((examStartedAt && resumeState !== 'SYNC_ONLY' && resumeState !== 'SEALED_SYNC') ? requiredString : requiredStringAllowEmpty)(
             question, 'content', 'Câu hỏi thiếu nội dung.',
           ),
           bloomLevel: requiredString(question, 'bloomLevel', 'Câu hỏi thiếu Bloom.'),

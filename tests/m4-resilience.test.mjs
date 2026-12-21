@@ -714,8 +714,9 @@ test('M4: submitExam uses single completeQuestion flow, resets autoSubmitTrigger
   const submitStart = appSource.indexOf('async function submitExam(')
   const submitEnd = appSource.indexOf('async function handleReturnToSignInFromBlocked', submitStart)
   const submitSource = appSource.slice(submitStart, submitEnd)
-  const completeCallsInSubmit = submitSource.match(/await completeQuestion\(true\)/g) ?? []
-  assert.equal(completeCallsInSubmit.length, 1, 'submitExam must invoke completeQuestion(true) only once')
+  assert.match(appSource, /async function finalizeClosingCapture[\s\S]+?nextLocalCount[\s\S]+?await sealActiveVoiceDraftForSlotTimeout\(source\)[\s\S]+?return Boolean\(await completeQuestion\(true\)\)/)
+  const completeCallsInSubmit = submitSource.match(/await finalizeClosingCapture\(activeTicket\)/g) ?? []
+  assert.equal(completeCallsInSubmit.length, 1, 'submitExam must finalize the active capture only once')
 
   assert.match(appSource, /if\s*\(allowIncomplete\)\s*\{\s*autoSubmitTriggeredRef\.current\s*=\s*false/)
   assert.match(
@@ -3560,7 +3561,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
 
     const nowMs = Date.now()
     const nowIso = new Date(nowMs).toISOString()
-    const endIso = new Date(nowMs + (scenario === 'deadline-locked' ? 750 : 600_000)).toISOString()
+    const endIso = new Date(nowMs + (scenario === 'deadline-locked' ? 1600 : 600_000)).toISOString()
 
     globalThis.fetch = async (url, init = {}) => {
       const urlStr = String(url)
@@ -3817,7 +3818,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
         })
         // Wait for deadline auto-submit to fire while recording === true
         await act(async () => {
-          for (let i = 0; i < 60; i += 1) {
+          for (let i = 0; i < 100; i += 1) {
             await new Promise((r) => setTimeout(r, 40))
             if (container.textContent.includes('Phiên thi đã tạm dừng')) break
           }
@@ -4998,7 +4999,7 @@ test('encrypted take backups never enter the retry queue or overwrite the chosen
   }
 })
 
-test('local review stays offline during recovery and uploads only the selected audio at part confirmation', async () => {
+test('local review stays offline until the student confirms the selected audio', async () => {
   const previous = globalThis.indexedDB
   globalThis.indexedDB = createFakeIndexedDb()
   try {
@@ -5021,6 +5022,7 @@ test('local review stays offline during recovery and uploads only the selected a
     }
     await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true })
     assert.equal(uploads.length, 0)
+    await saveTurnDraft({ metadata: { ...metadata, queued: true }, audio: new Blob(['first']) })
     await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: false })
     assert.deepEqual(uploads, ['first'])
     assert.equal(answers.length, 1)

@@ -47,7 +47,7 @@ import {
   loadWritingDraft,
   loadTicketWritingDrafts,
   loadPendingAntiCheatLogs,
-  loadTicketTurnDrafts,
+  loadTicketTurnDrafts, archiveUnconfirmedTakes, isUnconfirmedTake,
   takeBackupKey,
   savePendingAntiCheatLog,
   saveTurnDraft,
@@ -444,7 +444,6 @@ function App() {
       currentTicket: StudentWorkstationTicket,
       requestFollowUp?: boolean,
       queuedOnly?: boolean,
-      includeReviewDrafts?: boolean,
     ) => Promise<void>
   >(async () => undefined)
   const syncTicketStateFromServerRef = useRef<
@@ -1475,7 +1474,7 @@ function App() {
         nowMs: serverNow(),
         resume: existingDraft
           ? {
-              reviewCount: existingDraft.metadata.reviewCount,
+              reviewCount: existingDraft.metadata.reviewCount, queued: existingDraft.metadata.queued,
               selectedTakeNumber: existingDraft.metadata.selectedTakeNumber,
               expectedRecordingCount: existingDraft.metadata.expectedRecordingCount,
               stage: existingDraft.metadata.stage,
@@ -1490,12 +1489,12 @@ function App() {
           : undefined,
       })
       const remainingDrafts = await loadTicketTurnDrafts(currentTicket.id)
-      setPendingTurnDraftsCount(remainingDrafts.length)
+      setPendingTurnDraftsCount(remainingDrafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
       return response
     } catch (turnError) {
       try {
         const remainingDrafts = await loadTicketTurnDrafts(currentTicket.id)
-        setPendingTurnDraftsCount(remainingDrafts.length)
+        setPendingTurnDraftsCount(remainingDrafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
       } catch {
         setPendingTurnDraftsCount((current) => Math.max(current, 1))
       }
@@ -1538,7 +1537,8 @@ function App() {
   function reportPending(source: StudentWorkstationTicket, issue?: Omit<RecoveryIncident, 'id' | 'detectedAt'>) {
     return reportQueue.current.run(source.id, async () => {
       if (ticketRef.current?.id !== source.id || examTerminatedRef.current) return
-      const [audio, writing] = await Promise.all([loadTicketTurnDrafts(source.id), readWritingForRecovery(source.id)])
+      const [allAudio, writing] = await Promise.all([loadTicketTurnDrafts(source.id), readWritingForRecovery(source.id)])
+      const audio = allAudio.filter(d => !isUnconfirmedTake(d.metadata))
       const pending = audio.length + writing.filter(w => w.sealedAt ||
         lastSyncedWritingHashByKeyRef.current.get(buildWritingDraftKey(source.id, w.questionId, w.questionItemId)) !== w.contentHash).length
       setPendingCount(pending)
@@ -1642,7 +1642,7 @@ function App() {
       if (submitInFlightRef.current || sectionTransitionInFlightRef.current) return
       const pending = pendingFinal.current
       const current = ticketRef.current
-      if (pending && pending.ticketId === current?.id && pending.sectionId === getActiveSectionState(current)?.sectionId &&
+      if (pending && pending.ticketId === current?.id && current.resumeState !== 'SEALED_SYNC' && current.resumeState !== 'SYNC_ONLY' && pending.sectionId === getActiveSectionState(current)?.sectionId &&
           getActiveSectionState(current)?.status === 'IN_PROGRESS') {
         void completeActiveSectionRef.current(getSectionRemainingSeconds(current, serverNow()) > 0 ? 'MANUAL_NEXT' : 'SECTION_TIMEOUT', true)
       } else void submitExamRef.current(true)
@@ -1679,7 +1679,6 @@ function App() {
     currentTicket: StudentWorkstationTicket,
     requestFollowUp = false,
     queuedOnly = false,
-    includeReviewDrafts = false,
   ): Promise<void> {
     await audioUploads.current.run(currentTicket.id, () => flushPendingTurnDraftsQueue({
       apiClient,
@@ -1688,7 +1687,6 @@ function App() {
       nowMs: serverNow(),
       onDraftsCountChange: setPendingTurnDraftsCount,
       queuedOnly,
-      includeReviewDrafts,
       onAccepted: ({ metadata }, result) => {
         if (!metadata.queued || ticketRef.current?.id !== currentTicket.id) return
         const { questionId, questionItemId, draftKey } = metadata
@@ -2047,7 +2045,7 @@ function App() {
           ;(take.takes ??= []).push({ takeNumber: Number(number), audio })
         }
         setTakes(restored)
-        setPendingTurnDraftsCount(localDrafts.length)
+        setPendingTurnDraftsCount(localDrafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
       } catch (draftError) {
         setTakes({})
         setPendingTurnDraftsCount((current) => Math.max(current, 1))
@@ -2433,7 +2431,7 @@ function App() {
           loadTicketTurnDrafts(ticket.id), readWritingForRecovery(ticket.id),
         ])
         interrupted = latestInterruption(summaries)
-        const response = await awaitResume(apiClient, ticket.id, drafts.length + writing.length, {
+        const response = await awaitResume(apiClient, ticket.id, drafts.filter(d => !isUnconfirmedTake(d.metadata)).length + writing.length, {
           id: crypto.randomUUID(), kind: 'SESSION_INTERRUPTED',
           captureId: interrupted?.metadata.captureId, questionId: interrupted?.metadata.questionId,
           questionItemId: interrupted?.metadata.questionItemId,
@@ -2444,7 +2442,7 @@ function App() {
         setGrantReport(response)
         const refreshedTicket = await apiClient.getCurrentTicket()
         if (!isCurrent() || refreshedTicket.id !== ticket.id) return
-        if (refreshedTicket.resumeState !== 'ACTIVE' && refreshedTicket.resumeState !== 'SYNC_ONLY') {
+        if (refreshedTicket.resumeState !== 'ACTIVE' && refreshedTicket.resumeState !== 'SYNC_ONLY' && refreshedTicket.resumeState !== 'SEALED_SYNC') {
           throw new Error('Không thể khôi phục phiên thi này. Vui lòng báo Giám thị.')
         }
         workingTicket = refreshedTicket
@@ -2487,7 +2485,13 @@ function App() {
       await flushPendingAntiCheatLogs(updatedTicket.id).catch(() => undefined)
       if (byodConflictRef.current || sessionRevokedRef.current) return
 
-      if (updatedTicket.resumeState === 'SYNC_ONLY') {
+      if (updatedTicket.resumeState === 'SYNC_ONLY' || updatedTicket.resumeState === 'SEALED_SYNC') {
+        ticketRef.current = updatedTicket
+        setTicket(updatedTicket)
+        if (sealed) pendingFinal.current = { ...sealed, ticketId: ticket.id }
+        setWaitingSince(serverNow())
+        screenRef.current = 'exam'
+        setScreen('exam')
         setResumeView(undefined)
         await submitExam(true, updatedTicket)
         return
@@ -2496,7 +2500,7 @@ function App() {
       let flushByodConflict = false
       if ((!needsResume || sealed) && updatedTicket.questions.length > 0) {
         // Replay any pending encrypted turn drafts from previous offline session first (recovering follow-ups too).
-        await flushPendingTurnDrafts(updatedTicket, true, false, true).catch((flushError: unknown) => {
+        await flushPendingTurnDrafts(updatedTicket, true, false).catch((flushError: unknown) => {
           const conflict = classifyByodConflict(flushError)
           if (conflict) {
             flushByodConflict = true
@@ -2596,7 +2600,7 @@ function App() {
         refreshedTicket.isExamPublished !== false
       ) {
         let flushByodConflict = false
-        await flushPendingTurnDraftsRef.current(refreshedTicket, true, false, true).catch((flushError: unknown) => {
+        await flushPendingTurnDraftsRef.current(refreshedTicket, true, false).catch((flushError: unknown) => {
           const conflict = classifyByodConflict(flushError)
           if (conflict) {
             flushByodConflict = true
@@ -3282,9 +3286,9 @@ function App() {
         const questionPolicy = resolveQuestionPolicy(question, ticket)
         const policy = recordingPolicy(question, activeQuestionItemId, activeFollowUp?.followUpIndex ?? 0, false, activeTake)
         const isVoiceOnly = questionPolicy.inputMode === 'VoiceOnly' || policy.reviewBeforeSending
-        // Closing a part suppresses the preview, not the count of the capture just stopped.
+        // A transcript timer must never choose a recording on the student’s behalf.
         const capturedCount = sendReview ? undefined : policy.nextLocalCount
-        const reviewCount = isAutoBufferFinalize ? undefined : capturedCount
+        const reviewCount = capturedCount
         const expectedRecordingCount = capturedCount || policy.reviewing ? 0 : policy.serverCount
         const elapsed = questionStartedAt ? Math.max(1, Math.round((serverNow() - questionStartedAt) / 1000)) : 1
         const currentFollowUpIndex = activeFollowUp ? activeFollowUp.followUpIndex : 0
@@ -3366,7 +3370,7 @@ function App() {
                 setTakes(current => ({ ...current, [draftKey]: preview }))
               }
               const savedDrafts = await loadTicketTurnDrafts(ticket.id)
-              setPendingTurnDraftsCount(savedDrafts.length)
+              setPendingTurnDraftsCount(savedDrafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
               if (reviewCount && isVoiceOnly) return null
             } catch (error) {
               setRecordingEvidenceNotice(RECORDING_EVIDENCE_FAILURE_MESSAGE)
@@ -3551,7 +3555,7 @@ function App() {
               pendingTimestampsRef.current = null
               setTranscriptReviewPending(false)
               setTranscriptBufferRemaining(0)
-              setPendingTurnDraftsCount((await loadTicketTurnDrafts(ticket.id)).length)
+              setPendingTurnDraftsCount((await loadTicketTurnDrafts(ticket.id)).filter(d => !isUnconfirmedTake(d.metadata)).length)
               const remaining = question.items?.filter(item => item.id !== activeQuestionItemId &&
                 !submittedQuestionItemIdsRef.current.includes(item.id) &&
                 !takes[buildTurnDraftKey(ticket.id, question.questionId, 0, item.id)]?.syncing) ?? []
@@ -3563,6 +3567,13 @@ function App() {
               if (currentTurn.current === activeTakeKey) setNotice('Bài đã lưu trên máy, đang chờ đồng bộ.')
             })
             return { questionId: question.questionId, followUpIndex: currentFollowUpIndex, rawVoiceTranscript, finalTranscript }
+          }
+          if (sendReview) {
+            const chosen = (await loadTicketTurnDrafts(ticket.id)).find(d => d.metadata.draftKey === activeTakeKey)
+            if (!chosen) throw new Error('Recording unavailable')
+            await saveTurnDraft({ audio, metadata: { ...chosen.metadata, queued: true,
+              selectedTakeNumber: policy.selectedTakeNumber, initialVoiceTranscript: rawVoiceTranscript,
+              transcriptWhisper: finalTranscript, timestampsWhisper, isManuallyEdited } }, false)
           }
           answerResult = await uploadAndSubmitTurn(
             ticket,
@@ -3873,7 +3884,7 @@ function App() {
               await recordAnswerReceipt(ticket.id, draftKey, local.metadata.sha256, receipt.submissionId)
               await deleteTurnDraft(draftKey)
               const remainingDrafts = await loadTicketTurnDrafts(ticket.id)
-              setPendingTurnDraftsCount(remainingDrafts.length)
+              setPendingTurnDraftsCount(remainingDrafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
               if (answerScopeIsCurrent()) {
                 pendingTranscriptAudioRef.current = null
                 pendingTimestampsRef.current = null
@@ -4503,7 +4514,7 @@ function App() {
       const late = syncReport.current?.incidents.some(i => i.status === 'LATE_ALLOWED' && i.captureId === digest.hex && i.questionId === question.questionId && (i.questionItemId ?? null) === targetItemId)
       if (late) effectiveDraftVersion = draftVersion
       const savedOnServer = activeDraft?.writtenAnswerText === text && activeDraft.draftVersion <= draftVersion
-      if (!late && !savedOnServer && lastSyncedWritingHashByKeyRef.current.get(draftKey) !== digest.hex) {
+      if (currentTicket.resumeState !== 'SEALED_SYNC' && !late && !savedOnServer && lastSyncedWritingHashByKeyRef.current.get(draftKey) !== digest.hex) {
         const saved = await sendDraft(draftVersion)
         effectiveDraftVersion = saved.draftVersion
         lastSyncedWritingHashByKeyRef.current.set(draftKey, digest.hex)
@@ -4890,7 +4901,7 @@ function App() {
     }, false)
     try {
       const savedDrafts = await loadTicketTurnDrafts(currentTicket.id)
-      setPendingTurnDraftsCount(savedDrafts.length)
+      setPendingTurnDraftsCount(savedDrafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
     } catch {
       setPendingTurnDraftsCount((current) => Math.max(current, 1))
     }
@@ -4898,6 +4909,15 @@ function App() {
     pendingTimestampsRef.current = null
     setTranscriptReviewPending(false)
     setTranscriptBufferRemaining(0)
+  }
+
+  async function finalizeClosingCapture(source: StudentWorkstationTicket) {
+    const question = source.questions[questionIndex]
+    if (question && recordingPolicy(question, activeQuestionItemId, activeFollowUp?.followUpIndex ?? 0, false, takes[activeTakeKey]).nextLocalCount) {
+      await sealActiveVoiceDraftForSlotTimeout(source)
+      return true
+    }
+    return Boolean(await completeQuestion(true))
   }
 
   async function completeActiveSlot(
@@ -4955,7 +4975,7 @@ function App() {
           }
         }
       } else if (recordingRef.current || pendingTranscriptAudioRef.current) {
-        const savedAnswer = await completeQuestion(true)
+        const savedAnswer = await finalizeClosingCapture(currentTicket)
         if (!savedAnswer) {
           if (
             examTerminatedRef.current ||
@@ -4969,6 +4989,7 @@ function App() {
           throw new Error('Chưa thể lưu câu trả lời hiện tại. Hãy thử lại hoặc báo Giám thị.')
         }
       }
+      await archiveUnconfirmedTakes(currentTicket.id, m => m.structureSlotId === activeSlot.slotId)
       if (reason !== 'SLOT_TIMEOUT' && activeTake?.reviewing) await flushPendingTurnDrafts(currentTicket, false)
       const response = await apiClient.completeSlot(currentTicket.id, activeSlot.slotId, { reason, confirmUnanswered })
       applyServerTime(response.serverUtcNow)
@@ -5083,7 +5104,7 @@ function App() {
         await completeQuestionPromiseRef.current
       }
       if (recordingRef.current || pendingTranscriptAudioRef.current) {
-        const savedAnswer = await completeQuestion(true)
+        const savedAnswer = await finalizeClosingCapture(currentTicket)
         if (!savedAnswer) {
           if (
             examTerminatedRef.current ||
@@ -5100,6 +5121,7 @@ function App() {
       const finalConfirmed = reason === 'MANUAL_NEXT' &&
         currentTicket.sections?.length && activeSection.sectionOrderIndex ===
           Math.max(...currentTicket.sections.map(section => section.orderIndex))
+      await archiveUnconfirmedTakes(currentTicket.id, m => m.sectionId === activeSection.sectionId)
       if (reason === 'SECTION_TIMEOUT' || finalConfirmed) await sealSectionWriting(currentTicket)
       if (finalConfirmed && !pendingFinal.current && apiClient.getDeviceId() && currentTicket.examStartedAt) {
         const intent = await rememberFinal(currentTicket, apiClient.getDeviceId()!, activeSection.sectionId)
@@ -5228,10 +5250,20 @@ function App() {
         return
       }
       if (recordingRef.current || pendingTranscriptAudioRef.current) {
-        await completeQuestion(true)
+        await finalizeClosingCapture(activeTicket)
       }
       if (isExamTerminated()) return
-      if (allowIncomplete) await sealSectionWriting(activeTicket)
+      if (allowIncomplete) {
+        await archiveUnconfirmedTakes(activeTicket.id)
+        if (activeTicket.resumeState !== 'SEALED_SYNC' && activeTicket.resumeState !== 'SYNC_ONLY') {
+          await sealSectionWriting(activeTicket)
+          if (!pendingFinal.current && activeTicket.activeSectionId && apiClient.getDeviceId() && activeTicket.examStartedAt &&
+              serverNow() >= (getExamDeadlineMs(activeTicket) ?? Infinity)) {
+            const intent = await rememberFinal(activeTicket, apiClient.getDeviceId()!, activeTicket.activeSectionId)
+            pendingFinal.current = { ...intent, ticketId: activeTicket.id }
+          }
+        }
+      }
       if (waitingSince && isOnline) await reportPending(activeTicket).catch(() => undefined)
       await flushActiveWritingDraftBeforeTransition(activeTicket, allowIncomplete, 'ticket')
       if (isExamTerminated()) {
@@ -5247,7 +5279,7 @@ function App() {
         loadTicketTurnDrafts(activeTicket.id),
         loadTicketWritingDrafts(activeTicket.id),
       ])
-      setPendingTurnDraftsCount(remainingTurnDrafts.length)
+      setPendingTurnDraftsCount(remainingTurnDrafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
       if (remainingTurnDrafts.length > 0 || remainingWritingDrafts.length > 0) {
         throw new Error(
           'Bài làm vẫn còn dữ liệu đã lưu an toàn trên máy nhưng máy chủ chưa xác nhận. Hệ thống sẽ giữ nguyên bài và thử lại; vui lòng chưa tắt ứng dụng và báo Giám thị nếu cảnh báo kéo dài.',
@@ -5272,7 +5304,9 @@ function App() {
       }
 
       await reportQueue.current.drain()
-      if (syncReport.current?.ticketId === activeTicket.id) await reportPending(activeTicket)
+      if (activeTicket.resumeState === 'SEALED_SYNC' || syncReport.current?.ticketId === activeTicket.id) {
+        await reportPending(activeTicket)
+      }
       const response = await retryOnce(() => apiClient.submitExam(activeTicket.id, [], true))
       if (!submittedStatuses.has(response.status)) {
         throw new Error('Máy chủ chưa xác nhận trạng thái SUBMITTED.')
@@ -5332,7 +5366,11 @@ function App() {
       if (allowIncomplete) {
         autoSubmitTriggeredRef.current = false
       }
-      setError(errorMessage(submitError))
+      if (activeTicket.resumeState === 'SEALED_SYNC' && submitError instanceof ApiProblemError &&
+          submitError.status === 409 && (isSectionLockedError(submitError) || isSlotLockedError(submitError) ||
+            /SHIFT_ENDED|EXAM_ENDED|SHIFT_CLOSED|OUTSIDE_SHIFT_WINDOW/.test(submitError.message))) {
+        setError('')
+      } else setError(errorMessage(submitError))
     } finally {
       submitInFlightRef.current = false
       setBusy(false)
@@ -5569,7 +5607,12 @@ function App() {
           <p>{!isOnline ? t('Mất kết nối. Bài sẽ tự gửi lại.', 'Offline. Your answers will be retried automatically.')
             : t('Đang đối soát bài làm. Vui lòng giữ màn hình này.', 'Checking your answers. Please keep this screen open.')}</p>
           {studentError && <p role="alert">{studentError}</p>}
-          {waitingSince && clockNow - waitingSince >= 120000 &&
+          {ticket?.resumeState === 'SEALED_SYNC' && isOnline && (
+            <p>{clockNow >= (getExamDeadlineMs(ticket) ?? Infinity) + 120000
+              ? t('Bài đã khóa. Vui lòng báo Giám thị để Khảo thí kiểm tra việc gửi trễ.', 'Answers locked. Notify your proctor so the exam office can review late delivery.')
+              : t('Bài đã khóa. Hệ thống sẽ tự gửi lại các đáp án còn chờ.', 'Answers locked. Pending answers will be retried automatically.')}</p>
+          )}
+          {ticket?.resumeState !== 'SEALED_SYNC' && waitingSince && clockNow - waitingSince >= 120000 &&
             <p>{t('Vui lòng báo Giám thị và chờ nộp thành công.', 'Notify your proctor and wait for submission confirmation.')}</p>}
         </section>
       </div>}

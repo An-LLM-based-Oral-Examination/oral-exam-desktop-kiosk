@@ -152,7 +152,7 @@ test('P0 R4: loadTicketTurnDrafts fails closed on corrupted encrypted records an
   }
 })
 
-test('P0 R4 & R3: App.tsx preserves reviewCount after transcribe and during SLOT_TIMEOUT seal, updates pendingTurnDraftsCount for VoiceOnly review, and flushes review drafts on timeout/submit', async () => {
+test('P0 R4 & R3: preserve review metadata during capture and replay only an explicitly queued choice', async () => {
   const appSource = read('src/App.tsx')
 
   // R4: post-transcribe saveTurnDraft preserves reviewCount
@@ -163,7 +163,7 @@ test('P0 R4 & R3: App.tsx preserves reviewCount after transcribe and during SLOT
   // R3: pendingTurnDraftsCount updated BEFORE early return when reviewCount && isVoiceOnly
   const voiceReviewBranchStart = appSource.indexOf('if (reviewCount && isVoiceOnly && answerScopeIsCurrent())')
   const voiceReviewBranch = appSource.slice(voiceReviewBranchStart, voiceReviewBranchStart + 600)
-  const countUpdateIdx = voiceReviewBranch.indexOf('setPendingTurnDraftsCount(savedDrafts.length)')
+  const countUpdateIdx = voiceReviewBranch.indexOf('setPendingTurnDraftsCount(savedDrafts.filter(d => !isUnconfirmedTake(d.metadata)).length)')
   const earlyReturnIdx = voiceReviewBranch.indexOf('if (reviewCount && isVoiceOnly) return null')
   assert.ok(countUpdateIdx > 0 && earlyReturnIdx > countUpdateIdx, 'setPendingTurnDraftsCount must run before early return for reviewCount && isVoiceOnly')
 
@@ -190,7 +190,7 @@ test('P0 R4 & R3: App.tsx preserves reviewCount after transcribe and during SLOT
     'SLOT_TIMEOUT must await bounded in-flight completeQuestion before completeSlot',
   )
 
-  // R3 runtime: flushPendingTurnDraftsQueue with requestFollowUp: false flushes reviewCount drafts
+  // A previously confirmed answer must still be sent on final flush.
   const originalIndexedDb = globalThis.indexedDB
   globalThis.indexedDB = createFakeIndexedDb()
   try {
@@ -231,6 +231,7 @@ test('P0 R4 & R3: App.tsx preserves reviewCount after transcribe and during SLOT
         expectedRecordingCount: 0,
         reviewCount: 2,
         selectedTakeNumber: 1,
+        queued: true,
         stage: 'RECORDED',
         createdAt: now,
         updatedAt: now,

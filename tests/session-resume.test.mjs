@@ -90,7 +90,7 @@ test('DK-04 & R1 #16a: RecoveryReport.resumeState includes SYNC_ONLY and awaitRe
   const apiSource = readFileSync(path.join(rootDir, 'src/services/api.ts'), 'utf8')
   assert.match(
     apiSource,
-    /export interface RecoveryReport \{\s*resumeState\?: 'ACTIVE' \| 'HOLD' \| 'RESUME_READY' \| 'BLOCKED' \| 'SYNC_ONLY' \| null/,
+    /export interface RecoveryReport \{\s*resumeState\?: 'ACTIVE' \| 'HOLD' \| 'RESUME_READY' \| 'BLOCKED' \| 'SYNC_ONLY' \| 'SEALED_SYNC' \| null/,
   )
   const states = []
   const report = await awaitResume(
@@ -181,9 +181,9 @@ test('P2-A02: ApiClient.getCurrentTicket allows empty content under SYNC_ONLY & 
   assert.doesNotMatch(checkInBlock, /checkedIn\.resumeState/)
   assert.match(checkInBlock, /const postCheckInTicket = await apiClient\.getCurrentTicket\(\)/)
   assert.match(checkInBlock, /postCheckInTicket\.resumeState === 'HOLD' \|\|\s*postCheckInTicket\.resumeState === 'RESUME_READY' \|\|\s*postCheckInTicket\.resumeState === 'BLOCKED'/)
-  const syncOnlyIdx = checkInBlock.indexOf("if (updatedTicket.resumeState === 'SYNC_ONLY')")
+  const syncOnlyIdx = checkInBlock.indexOf("if (updatedTicket.resumeState === 'SYNC_ONLY' || updatedTicket.resumeState === 'SEALED_SYNC')")
   assert.ok(syncOnlyIdx > 0)
-  const syncOnlyBranch = checkInBlock.slice(syncOnlyIdx, syncOnlyIdx + 220)
+  const syncOnlyBranch = checkInBlock.slice(syncOnlyIdx, checkInBlock.indexOf('let flushByodConflict', syncOnlyIdx))
   assert.match(syncOnlyBranch, /await submitExam\(true, updatedTicket\)/)
   assert.doesNotMatch(syncOnlyBranch, /autoEnter\.current|startExam|flushPendingTurnDrafts/)
 })
