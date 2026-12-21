@@ -2,6 +2,46 @@
 
 ## V3 · Chốt bản ghi tại Desktop (1A, 2A, 3A)
 
+### Việc để sau đợt chuyển Part offline
+
+Các mục sau đang chờ xử lý hoặc nghiệm thu. Chưa thay đổi quyền của Giám thị, Khảo thí hoặc chính sách lượt nghe.
+
+| Ưu tiên | Phần còn mở | Điều kiện kiểm tra |
+|---|---|---|
+| P0 | Listening giới hạn lượt vẫn cần API dù đã tải audio | Chốt cách xác nhận lượt trước khi cho nghe khi mất mạng. Thử mất phản hồi, mở lại và đối soát số lượt. |
+| P0 | Crash khi chưa có mạng | Hiển thị đúng trạng thái dữ liệu trên máy và chờ kết nối. Giữ quy trình xác minh và phê duyệt trước khi thi tiếp. |
+| P0 | Đồng bộ bị từ chối kéo dài | Phân biệt lỗi mạng, máy chủ quá tải, hết quyền gửi và xung đột. Bảo toàn dữ liệu, không báo nộp thành công khi chưa có xác nhận. |
+| P1 | Mất mạng trước khi nhận lịch chuyển Part | Kiểm tra khi vừa vào thi và ngay sau chuyển Part. Không mở Part khi chưa có quyền. |
+| P1 | Vòng đời bằng chứng mã hóa | Xác định hạn lưu do máy chủ cấp và tích hợp dọn bản ghi gián đoạn, lượt chưa chọn. Bảo vệ vé còn chờ xử lý và kiểm tra nhiều môn trên cùng máy. |
+| P1 | AI Roleplay phụ thuộc dịch vụ sinh câu hỏi | Ngắt mạng giữa hai lượt rồi khôi phục. Kiểm tra không nhân đôi câu phụ, bản ghi và điểm. |
+| P2 | Xuất và nhập bằng chứng khi đồng bộ thất bại | Cần chốt nghiệp vụ phân quyền và nhật ký trước khi phát triển. |
+
+Nghiệm thu bổ sung trên EXE mới với Writing offline, quá hạn toàn bài, nộp đồng thời với hết giờ, đổi hai laptop, ngắt mic USB/Bluetooth, gián đoạn Windows Agent, Azure bằng giọng thật, Windows sạch và nhiều máy nộp đồng thời. Kiểm tra hạn dọn dữ liệu thực tế. Không bao gồm thử làm đầy ổ đĩa vật lý.
+
+### Chuyển Part khi mất mạng · 21/12/2026
+
+- Desktop chỉ mở Part liền kề khi có lịch offline đúng vé, được phép chuyển thủ công, đã có dữ liệu đề và cả hai Part đều không tính giờ riêng từng câu. Thiếu điều kiện thì giữ bài trên máy và chờ kết nối.
+- Khi xác nhận, lưu bản Writing đã khóa và mốc chuyển trên máy. Part mới tính giờ ngay từ mốc chuyển, không cộng thời gian dư và không vượt hạn thi. Nộp toàn bài vẫn chờ máy chủ xác nhận.
+- Khi nối lại hoặc khôi phục sau sự cố, gửi đáp án theo từng Part trước khi gửi yêu cầu hoàn thành Part tương ứng. API kiểm tra thứ tự, mốc `offlineCompletedAtUtc` và thời gian bù từ sự cố đã xác minh. Lịch khôi phục cung cấp thêm `allowManualNext` và `allocatedSeconds`.
+- Kiểm thử PEN401 local bằng Electron với mic và camera mô phỏng, API và PostgreSQL thật. Đã chuyển liên tiếp từ Part 1 đến Part 4 khi mất kết nối, đồng bộ audio và đối chiếu nguyên văn Writing. Trong lượt thử crash sau khi chuyển từ Writing, Giám thị chuyển yêu cầu và Khảo thí duyệt. Khi vào lại, Part 4 được 480 + 10 giây bù. Nộp cuối khi offline hiển thị chờ rồi nhận xác nhận sau kết nối lại.
+- Chưa kiểm thử bằng giọng thật trên EXE mới hoặc mất mạng kéo dài qua hạn nộp toàn bài trong lượt này.
+
+### Khôi phục sau crash · kiểm thử local 21/12/2026
+
+Giám thị xác minh và chuyển sự cố phiên thi. Khảo thí duyệt một lần cho mỗi sự cố. Khi vào lại, Desktop dùng quyền ghi thay thế của phiên `SESSION_INTERRUPTED` đã `RESUMED` cho đúng bản bị ngắt. Đoạn lưu được có thể nghe và dùng nếu giải mã được và đạt điều kiện âm thanh. Câu đã chốt giữ nguyên. Các yêu cầu hoàn lượt cũ chỉ phục vụ tra cứu lịch sử.
+
+Kiểm thử trên Electron với mic mô phỏng, tắt tiến trình chính đang ghi, mở lại cùng hồ sơ và thao tác qua hai cổng web với API và PostgreSQL local. Đề PEN401 có hai từ mỗi bài. Kết quả của lượt chạy cuối:
+
+| Cấu hình | Sự cố và lựa chọn | Kết quả |
+| --- | --- | --- |
+| Một lượt | Crash, nghe đoạn dở rồi ghi thay thế | Tự chốt, chuyển từ tiếp theo |
+| Một lượt | Crash, dùng đoạn khôi phục | Tự chốt bản khôi phục |
+| Hai lượt | Crash lượt đầu, ghi thay thế | Còn một lần ghi lại |
+| Hai lượt | Crash tiếp ở lượt hai của cùng từ | Nghe được cả hai bản, ghi thay thế rồi chọn trong hai bản, không có lượt thứ ba |
+| Hai lượt | Crash lượt đầu ở từ khác, dùng đoạn khôi phục và xác nhận | Lưu một đáp án |
+
+Đối chiếu 5 sự cố đã vào lại, 4 đáp án riêng biệt có mã băm audio, không phát sinh yêu cầu hoàn lượt. Phạm vi là khôi phục Part 1, chưa xác nhận trên máy thi thật.
+
 V3 kế thừa quyền khôi phục và bù giờ V2. Giám thị chuyển yêu cầu, Khảo thí quyết định. Quy tắc bù giờ, chốt lượt và gửi trễ theo biên bản tích hợp dưới đây.
 
 1. Kiểm kê điểm gọi, vé cũ, schema local. Chỉ thi chính thức trên Desktop. Web giữ luyện tập, tra cứu, giám sát và hậu kiểm.
@@ -213,7 +253,7 @@ Dùng IndexedDB tại sessionData của Electron. Profile portable thử nghiệ
 - Mic thật, thiết bị khác, nhiều máy đồng thời. Thử restart khi chuyển Part offline và lúc nộp chờ xác nhận.
 - Kiểm tra E2E chọn nháp xung đột, duyệt gửi sau 120 giây, chuyển thiết bị và thu hồi dữ liệu sau 7 ngày. Chưa kết luận đủ mọi tình huống của 20 mục LOSS.
 
-### Hoàn lượt sau khi ghi thay thế (LOSS 01, 14, 17)
+### Lịch sử V1 đã ngừng áp dụng · Hoàn lượt sau khi ghi thay thế (LOSS 01, 14, 17)
 
 Dùng lượt thường ngay hoặc dùng bản khôi phục. Trước khi chốt, sinh viên đã ghi thay thế có thể xin hoàn lượt theo mã bản ghi gián đoạn. Giám thị kiểm tra và cấp có lý do, dùng chung hạn mức. Khảo thí tra lịch sử. Kiểm tra số lượt trước và sau duyệt, chống cấp trùng, chốt câu và nộp offline.
 

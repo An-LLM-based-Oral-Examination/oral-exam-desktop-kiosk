@@ -1,11 +1,11 @@
 # Khôi phục phiên thi và Part 1 tiếng Anh
 
-V2 áp dụng thi chính thức ENT và SE khi Kiosk gửi header `X-Kiosk-Recovery: 2` (Web Kiosk Fallback giữ `ResumeState = null`). Giám thị xác minh và chuyển yêu cầu. Khảo thí duyệt vào lại hoặc cấp lượt ghi âm. Bù thời gian xác minh được tới khi máy nhận lại quyền, không lấn ca sau, cho vượt giờ ca riêng vé đó (`ExamShiftWindow.EndFor`). Không bù nếu chỉ mất mạng. Từ chối giữ khóa (`BLOCKED` / `Status = Locked`) và bảo toàn bằng chứng. Chỉ được nghe ngoại lệ bản gián đoạn. Ghi thay thì loại bản dở khỏi danh sách chọn. Part 1 ẩn từ ở cả đoạn và danh sách. TBM quy định số đoạn và tổng từ mỗi bài. Giảng viên tự phân bổ và chọn số ký tự gợi ý từng từ. Quyết định đã chốt và phương án kỹ thuật đề xuất được tách dưới đây.
+V2 áp dụng thi chính thức ENT và SE khi Kiosk gửi header `X-Kiosk-Recovery: 2` (Web Kiosk Fallback giữ `ResumeState = null`). Giám thị xác minh và chuyển yêu cầu. Khảo thí duyệt vào lại. V3 khôi phục lượt bị gián đoạn theo phiên đã duyệt. Bù thời gian xác minh được tới khi máy nhận lại quyền, không lấn ca sau, cho vượt giờ ca riêng vé đó (`ExamShiftWindow.EndFor`). Không bù nếu chỉ mất mạng. Từ chối giữ khóa (`BLOCKED` / `Status = Locked`) và bảo toàn bằng chứng. Chỉ được nghe ngoại lệ bản gián đoạn. Ghi thay thì loại bản dở khỏi danh sách chọn. Part 1 ẩn từ ở cả đoạn và danh sách. TBM quy định số đoạn và tổng từ mỗi bài. Giảng viên tự phân bổ và chọn số ký tự gợi ý từng từ. Quyết định đã chốt và phương án kỹ thuật đề xuất được tách dưới đây.
 
 ## Quyết định nghiệp vụ đã chốt
 
 - Sinh viên thoát bất thường báo Giám thị. Giám thị xác minh tại phòng và chuyển yêu cầu (`FORWARD`). Chỉ Khảo thí được quyết định cho thi tiếp (`APPROVE_RESUME`) hoặc từ chối (`DENY_RESUME`). Khi xác định gian lận, từ chối. Tín hiệu bất thường riêng lẻ cần đối chiếu.
-- Chỉ Khảo thí được cấp lượt ghi âm. Giám thị có quyền chuyển yêu cầu gián đoạn phiên trong phòng được phân công.
+- Không có yêu cầu hoàn lượt riêng. Quyền ghi thay thế gắn với mã bản ghi gián đoạn của phiên đã vào lại. Giám thị có quyền chuyển yêu cầu gián đoạn phiên trong phòng được phân công.
 - Mỗi lần gián đoạn mới được xét riêng, không áp số lần duyệt cố định. Mở lại nhiều lần trong lúc chờ vẫn là cùng sự cố.
 - Chấp thuận tự bù thời gian mất, không nhập tay. Khôi phục lượt trong cùng quyết định. Không cần sinh viên gửi yêu cầu thứ hai.
 - Từ chối giữ khóa và bảo toàn dữ liệu để xử lý sau, không tự nộp hoặc cho 0 điểm. Mất mạng khi ứng dụng vẫn hoạt động tiếp tục cơ chế offline hiện hành.
@@ -57,10 +57,10 @@ Tiền tố /api/v1/official-exams. Đối chiếu ExamRecoveryController.cs, Co
 | POST tickets/{ticketId}/recovery | Sinh viên đúng vé, thiết bị và phiên | Báo đồng bộ, incident.kind = SESSION_INTERRUPTED kèm mã sự cố và thông tin capture nếu có. Trả resumeState, resumeIncidentId và incidents |
 | GET shifts/{shiftId}/recovery | Giám thị được phân công, Khảo thí | Đối soát từng vé và sự cố |
 | POST shifts/{shiftId}/recovery/report | Giám thị | ticketId, reason. Báo từ phòng |
-| POST recovery/{incidentId}/decision | Giám thị hoặc Khảo thí | `action` và `reason`. Giám thị được `FORWARD` cho `SESSION_INTERRUPTED`. Khảo thí được `APPROVE_RESUME`, `DENY_RESUME` (`FORWARDED`/`APPROVED`), `GRANT_RECORDING` (không giới hạn), `ALLOW_LATE`, `RESOLVE` |
+| POST recovery/{incidentId}/decision | Giám thị hoặc Khảo thí | `action` và `reason`. Giám thị được `FORWARD` cho `SESSION_INTERRUPTED`. Khảo thí được `APPROVE_RESUME`, `DENY_RESUME` (`FORWARDED`/`APPROVED`), `ALLOW_LATE`, `RESOLVE` |
 | POST tickets/{ticketId}/resume | Sinh viên | `incidentId` đã duyệt. Ghi thời gian bù (không lấn ca kế tiếp), trả hạn mới. Gửi lại cùng mã khi đã `RESUMED` không bù lần hai |
 
-Dùng khóa hàng, chỉ mục duy nhất có điều kiện và kiểm tra trạng thái. Ghi AuditLogs cho thao tác chuyển, cấp lượt, duyệt, từ chối và nhận quyền. Giữ mã capture để đối chiếu. `ExamRecoveryController` trả mã lỗi chuẩn: `400` (validation/thiếu lý do/hash/question), `403` (`FORBIDDEN`), `404` (`NOT_FOUND`), `409` (xung đột trạng thái ca/vé/sự cố), `422` (dữ liệu không xử lý được). `SYNC_ONLY` dành cho retry nộp cuối khi mọi phần đã xong, chặn start, phát đề nghe, làm mới media, lưu nháp và sinh câu phụ. Dấu niêm phong do client báo chưa tự chứng minh nội dung đã khóa trên máy.
+Dùng khóa hàng, chỉ mục duy nhất có điều kiện và kiểm tra trạng thái. Ghi AuditLogs cho thao tác chuyển, duyệt, từ chối và nhận quyền. Giữ mã capture để đối chiếu. `ExamRecoveryController` trả mã lỗi chuẩn: `400` (validation/thiếu lý do/hash/question), `403` (`FORBIDDEN`), `404` (`NOT_FOUND`), `409` (xung đột trạng thái ca/vé/sự cố), `422` (dữ liệu không xử lý được). `SYNC_ONLY` dành cho retry nộp cuối khi mọi phần đã xong, chặn start, phát đề nghe, làm mới media, lưu nháp và sinh câu phụ. Dấu niêm phong do client báo chưa tự chứng minh nội dung đã khóa trên máy.
 
 ## Part 1 tiếng Anh
 
