@@ -79,6 +79,7 @@ interface ExamScreenProps {
   activeQuestionItemId?: string | null
   submittedQuestionItemIds?: string[]
   submittedItemAnswers?: Record<string, string>
+  isTakeSyncing?: (id: string, item?: string) => boolean
   hasPendingTake?: (id: string, item?: string) => boolean
   recordedTake?: RecordedTake
   recoveringRecording?: boolean
@@ -146,7 +147,7 @@ export function ExamScreen({
   activeQuestionItemId = null,
   submittedQuestionItemIds = EMPTY_SUBMITTED_ITEM_IDS,
   submittedItemAnswers = {},
-  hasPendingTake, recordedTake, recoveringRecording, attemptsLeft, refundControl, onSendReview, onChooseTake,
+  isTakeSyncing, hasPendingTake, recordedTake, recoveringRecording, attemptsLeft, refundControl, onSendReview, onChooseTake,
   onToggleRecording,
   onTranscript,
   onRestoreOriginalTranscript,
@@ -248,7 +249,7 @@ export function ExamScreen({
   writingSaveScopeRef.current = writingRecoveryKey
   const writingTextRef = useRef(writingText)
   const lastLocalSavedTextRef = useRef(itemDraft?.writtenAnswerText ?? '')
-  const lastServerSyncedTextRef = useRef(itemDraft?.writtenAnswerText ?? '')
+  const lastServerSyncedTextRef = useRef<string | null>(itemDraft?.writtenAnswerText ?? '')
   const onSaveWritingLocalRef = useRef(onSaveWritingLocal)
   const onSaveWritingRef = useRef(onSaveWriting)
   const onWritingTextChangeRef = useRef(onWritingTextChange)
@@ -308,7 +309,7 @@ export function ExamScreen({
   )
   const freeNavigation = Boolean(onSelectQuestion && !strictSlotId && activeSectionState?.status === 'IN_PROGRESS')
   const entries = freeNavigation
-    ? sectionEntries(activeSectionQuestions, completedMainIds, submittedItemIds, activeSectionDefinition?.slotIds, hasPendingTake)
+    ? sectionEntries(activeSectionQuestions, completedMainIds, submittedItemIds, activeSectionDefinition?.slotIds, hasPendingTake, isTakeSyncing)
     : []
   const currentEntry = entries.find(entry =>
     entry.questionId === question.questionId && entry.itemId === activeSubItem?.id)
@@ -407,7 +408,9 @@ export function ExamScreen({
           }
           throw new Error('VERSION_CONFLICT')
         }
-        if (localDraft && localDraft.draftVersion > serverVersion && localDraft.writtenAnswerText !== serverText) {
+        if (localDraft && localDraft.draftVersion > serverVersion) {
+          // Choosing the server copy also produces a newer local version, even for identical text.
+          lastServerSyncedTextRef.current = null
           writingTextRef.current = localDraft.writtenAnswerText
           lastLocalSavedTextRef.current = localDraft.writtenAnswerText
           setWritingText(localDraft.writtenAnswerText)
@@ -829,7 +832,7 @@ export function ExamScreen({
               historyManager={writingHistory}
               historyKey={writingRecoveryKey}
               authoringConfigJson={question.authoringConfigJson}
-              transitioning={writingTransition || sealedWriting}
+              transitioning={writingTransition || sealedWriting || conflict?.key === writingRecoveryKey}
               value={currentQuestionCompleted
                 ? submittedWriting[writingRecoveryKey] ?? (activeSubItem && submittedItemAnswers?.[activeSubItem.id]) ?? savedWritingDraftText
                 : writingRecoveryPending ? savedWritingDraftText : writingText}
@@ -841,7 +844,7 @@ export function ExamScreen({
               savingLocal={savingWritingLocal}
               onSaveLocal={() => void saveWritingDraftOnRequest()}
               recovering={writingRecoveryPending}
-              recoveryFailed={writingRecoveryFailed}
+              recoveryFailed={writingRecoveryFailed && conflict?.key !== writingRecoveryKey}
               onRetryRecovery={() => setWritingRecoveryAttempt((attempt) => attempt + 1)}
               onChange={(nextValue) => {
                 writingTextRef.current = nextValue

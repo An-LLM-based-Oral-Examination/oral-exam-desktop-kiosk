@@ -129,11 +129,11 @@ export function WritingAnswerPanel({ historyManager, historyKey = '', value, aut
         aria-label={t('Nội dung bài viết', 'Essay text')} />
       <div className="v41-writing-actions">
         <button className="btn btn-secondary" type="button" onClick={onSaveLocal}
-          disabled={!onSaveLocal || savingLocal || busy || finalizing || submitted || recovering || recoveryFailed}>
+          disabled={!onSaveLocal || savingLocal || busy || locked}>
           {savingLocal ? t('Đang lưu…', 'Saving…') : t('Lưu bản nháp', 'Save draft')}
         </button>
         <button className="practice-primary-btn" type="button"
-          disabled={busy || finalizing || submitted || recovering || recoveryFailed || !value.trim()} onClick={onSubmit}>
+          disabled={busy || locked || !value.trim()} onClick={onSubmit}>
           {submitted ? t('Đã nộp bài viết', 'Essay submitted') : finalizing || busy ? t('Đang nộp…', 'Submitting…') : t('Hoàn thành bài viết →', 'Finish essay →')}
         </button>
       </div>

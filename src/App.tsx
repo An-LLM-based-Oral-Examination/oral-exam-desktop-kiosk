@@ -90,7 +90,7 @@ import {
 } from './utils/audio-playback'
 import { retryOnce, sha256HexAndBase64 } from './utils/crypto'
 import { errorMessage, isStudentRole, normalizeShiftStatus } from './utils/formatters'
-import { supportsTakeSelection, recordingPolicy, type RecordedTake } from './utils/recording-policy'
+import { recordingPolicy, type RecordedTake } from './utils/recording-policy'
 import { presentationKind, resolveQuestionPolicy } from './utils/question-policy'
 import {
   canRequestFollowUpForActiveScope,
@@ -1488,12 +1488,36 @@ function App() {
   const recoveryRunning = useRef(false)
   const [syncProblem, setSyncProblem] = useState(false)
   const [pendingCount, setPendingCount] = useState(0)
+  const unreadableDraft = useRef<{ ticketId: string; incident: RecoveryIncident } | null>(null)
+
+  async function readWritingForRecovery(ticketId: string) {
+    try {
+      const drafts = await loadTicketWritingDrafts(ticketId)
+      if (unreadableDraft.current?.ticketId === ticketId) unreadableDraft.current = null
+      return drafts
+    } catch (error) {
+      // A failed read must neither silence monitoring nor report a clean queue.
+      if (ticketRef.current?.id === ticketId && !examTerminatedRef.current) {
+        if (unreadableDraft.current?.ticketId !== ticketId) {
+          unreadableDraft.current = { ticketId, incident: {
+            id: crypto.randomUUID(), kind: 'STORAGE_ERROR', detectedAt: new Date(serverNow()).toISOString(),
+          } }
+        }
+        const minimum = Math.max(1, pendingCount, syncReport.current?.ticketId === ticketId ? syncReport.current.pendingCount : 0)
+        setPendingCount(minimum)
+        if (navigator.onLine) {
+          await apiClient.reportRecovery(ticketId, minimum, unreadableDraft.current.incident).catch(() => undefined)
+        }
+      }
+      throw error
+    }
+  }
   const incidents = useRef(new Map<string, RecoveryIncident>())
 
   function reportPending(source: StudentWorkstationTicket, issue?: Omit<RecoveryIncident, 'id' | 'detectedAt'>) {
     return reportQueue.current.run(source.id, async () => {
       if (ticketRef.current?.id !== source.id || examTerminatedRef.current) return
-      const [audio, writing] = await Promise.all([loadTicketTurnDrafts(source.id), loadTicketWritingDrafts(source.id)])
+      const [audio, writing] = await Promise.all([loadTicketTurnDrafts(source.id), readWritingForRecovery(source.id)])
       const pending = audio.length + writing.filter(w => w.sealedAt ||
         lastSyncedWritingHashByKeyRef.current.get(buildWritingDraftKey(source.id, w.questionId, w.questionItemId)) !== w.contentHash).length
       setPendingCount(pending)
@@ -1890,7 +1914,7 @@ function App() {
     incidents.current.clear()
     deferredSections.current.clear()
     deferredRevision.current = undefined
-    const existingWriting = await loadTicketWritingDrafts(loadedTicket.id)
+    const existingWriting = await readWritingForRecovery(loadedTicket.id)
     setSealedWriting(new Set(existingWriting.filter(w => w.sealedAt).map(w =>
       buildWritingDraftKey(w.ticketId, w.questionId, w.questionItemId))))
     setTicket(loadedTicket)
@@ -1912,6 +1936,16 @@ function App() {
     )
     lastSyncedWritingHashByKeyRef.current.clear()
     lastSyncedWritingVersionByKeyRef.current.clear()
+    for (const local of existingWriting) {
+      const question = loadedTicket.questions.find(q => q.questionId === local.questionId)
+      const saved = local.questionItemId
+        ? question?.items?.find(item => item.id === local.questionItemId)?.savedWritingDraft
+        : question?.savedWritingDraft
+      if (saved?.draftVersion !== local.draftVersion || saved.writtenAnswerText !== local.writtenAnswerText) continue
+      const key = buildWritingDraftKey(loadedTicket.id, local.questionId, local.questionItemId)
+      lastSyncedWritingHashByKeyRef.current.set(key, local.contentHash)
+      lastSyncedWritingVersionByKeyRef.current.set(key, saved.draftVersion)
+    }
     latestWritingTextByKeyRef.current.clear()
     setFinalizingWriting(false)
     setQuestionIndex(0)
@@ -2363,7 +2397,7 @@ function App() {
       if (resuming) {
         const [summaries, drafts, writing] = await Promise.all([
           recordingEvidenceRepository.listSummaries(ticket.id, device),
-          loadTicketTurnDrafts(ticket.id), loadTicketWritingDrafts(ticket.id),
+          loadTicketTurnDrafts(ticket.id), readWritingForRecovery(ticket.id),
         ])
         interrupted = latestInterruption(summaries)
         const response = await awaitResume(apiClient, ticket.id, drafts.length + writing.length, {
@@ -3090,7 +3124,7 @@ function App() {
         audio = draft.audio
         await saveTurnDraft({ audio, metadata: { ...draft.metadata, draftKey: activeTakeKey,
           reviewCount: policy.count, selectedTakeNumber: takeNumber } })
-      } else {
+      } else if (policy.legacySelection) {
         submissionId = await apiClient.selectRecording(ticket.id, {
           questionId: question.questionId, questionItemId: activeQuestionItemId,
           expectedRecordingCount: policy.count, takeNumber, finalize,
@@ -3160,17 +3194,17 @@ function App() {
         const questionPolicy = resolveQuestionPolicy(question, ticket)
         const policy = recordingPolicy(question, activeQuestionItemId, activeFollowUp?.followUpIndex ?? 0, false, activeTake)
         const isVoiceOnly = questionPolicy.inputMode === 'VoiceOnly' || policy.reviewBeforeSending
-        const localReview = policy.reviewBeforeSending || (supportsTakeSelection(question, activeFollowUp?.followUpIndex ?? 0)
-          && (policy.count === 0 || policy.reviewing))
-        const reviewCount = localReview && !isAutoBufferFinalize && !sendReview ? policy.count + 1 : undefined
-        const expectedRecordingCount = localReview ? 0 : policy.serverCount
+        // Closing a part suppresses the preview, not the count of the capture just stopped.
+        const capturedCount = sendReview ? undefined : policy.nextLocalCount
+        const reviewCount = isAutoBufferFinalize ? undefined : capturedCount
+        const expectedRecordingCount = capturedCount || policy.reviewing ? 0 : policy.serverCount
         const elapsed = questionStartedAt ? Math.max(1, Math.round((serverNow() - questionStartedAt) / 1000)) : 1
         const currentFollowUpIndex = activeFollowUp ? activeFollowUp.followUpIndex : 0
         const currentParentId = activeFollowUp ? activeFollowUp.parentSubmissionId : null
         const currentPrompt = activeFollowUp ? activeFollowUp.prompt : null
 
         let answerResult: { submissionId: string; canRequestFollowUp?: boolean; recordingCount?: number }
-        const selectable = !localReview && supportsTakeSelection(question, currentFollowUpIndex)
+        const selectable = policy.legacySelection
         if (confirmedId) {
           answerResult = { submissionId: confirmedId, canRequestFollowUp: questionPolicy.hasFollowUp }
         } else {
@@ -3229,7 +3263,7 @@ function App() {
                   sha256Base64: digestPair.base64,
                   uploadAuthorization: null,
                   recordingLeaseToken: null,
-                  expectedRecordingCount, reviewCount,
+                  expectedRecordingCount, reviewCount: capturedCount,
                   stage: 'RECORDED',
                   createdAt: nowIso,
                   updatedAt: nowIso,
@@ -3283,7 +3317,7 @@ function App() {
                 sha256Base64: digestPair.base64,
                 uploadAuthorization,
                 recordingLeaseToken: uploadAuthorization.recordingLeaseToken ?? null,
-                expectedRecordingCount, reviewCount,
+                expectedRecordingCount, reviewCount: capturedCount,
                 stage: 'UPLOAD_AUTHORIZED',
                 createdAt: nowIso,
                 updatedAt: new Date(serverNow()).toISOString(),
@@ -3336,7 +3370,7 @@ function App() {
                   sha256Base64: digestPair.base64,
                   uploadAuthorization,
                   recordingLeaseToken: uploadAuthorization.recordingLeaseToken ?? null,
-                  expectedRecordingCount, reviewCount,
+                  expectedRecordingCount, reviewCount: capturedCount,
                   stage: 'UPLOAD_AUTHORIZED',
                   createdAt: nowIso,
                   updatedAt: new Date(serverNow()).toISOString(),
@@ -4657,7 +4691,8 @@ function App() {
     ) return
 
     let audio = pendingTranscriptAudioRef.current
-    if (!audio && recordingRef.current) {
+    const stoppingCapture = !audio && recordingRef.current
+    if (stoppingCapture) {
       audio = await stopQuestionRecording()
     }
     if (!audio || audio.size === 0) return
@@ -4683,9 +4718,12 @@ function App() {
       existingDraft = undefined
     }
     const nowIso = new Date(serverNow()).toISOString()
+    // Never attach the previous choice, transcript or upload lease to a new capture.
+    const policy = recordingPolicy(question, activeQuestionItemId, followUpIndex, false, takes[draftKey])
+    if (stoppingCapture) existingDraft = undefined
     const expectedRecordingCount = existingDraft?.metadata.expectedRecordingCount ??
-      recordingPolicy(question, activeQuestionItemId, followUpIndex, false, takes[draftKey]).serverCount
-    const preservedReviewCount = existingDraft?.metadata.reviewCount
+      (policy.nextLocalCount ? 0 : policy.serverCount)
+    const preservedReviewCount = existingDraft?.metadata.reviewCount ?? policy.nextLocalCount
     const preservedSelectedTakeNumber = existingDraft?.metadata.selectedTakeNumber
     if (!existingDraft) {
       await saveTurnDraft({
@@ -4719,7 +4757,7 @@ function App() {
           updatedAt: nowIso,
         },
         audio,
-      }, false)
+      })
     }
     const uploadAuthorization = existingDraft?.metadata.uploadAuthorization ??
       await apiClient.createQuestionAudioUploadAuthorization(
@@ -5634,6 +5672,7 @@ function App() {
                         </button>}
                     </div>
                   ) : null}
+                  isTakeSyncing={(questionId, itemId) => Boolean(takes[buildTurnDraftKey(ticket.id, questionId, 0, itemId ?? null)]?.syncing)}
                   hasPendingTake={(questionId, itemId) => Boolean(takes[buildTurnDraftKey(ticket.id, questionId, 0, itemId ?? null)]?.reviewing)}
                   onChooseTake={chooseTake}
                   onSendReview={() => void completeQuestion(false, true)}
