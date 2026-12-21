@@ -503,7 +503,7 @@ export interface ExamAnswer {
 export interface SubmitQuestionAnswerRequest {
   localRecordingCount?: number
   confirmedTakeNumber?: number
-  enableTakeSelection?: boolean
+  localTakeTimesUtc?: (string | null)[]
   followUpIndex: number
   parentSubmissionId: string | null
   questionItemId?: string | null

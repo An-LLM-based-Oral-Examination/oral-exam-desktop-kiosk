@@ -183,6 +183,33 @@ export function takeBackupKey(turnKey: string, number: number) {
   return turnKey + ':take:' + number
 }
 
+// Optional audit evidence. Only decrypt metadata for the confirmed answer's own takes.
+export async function loadLocalTakeTimes(ticketId: string, draftKey: string, count: number): Promise<(string | null)[]> {
+  const times = Array<string | null>(count).fill(null)
+  const database = await openDatabase()
+  try {
+    const key = await getEncryptionKey(database)
+    for (let i = 0; i < count; i++) {
+      const id = takeBackupKey(draftKey, i + 1)
+      const record = await idbGet<EncryptedTurnRecord>(database, turnDraftStoreName, id)
+      if (record?.ticketId !== ticketId) continue
+      try {
+        const bytes = await decryptBytes(key, record.metadataIv, record.metadataCiphertext)
+        const { metadata } = JSON.parse(new TextDecoder().decode(bytes)) as TurnDraftPayload
+        if (metadata.ticketId === ticketId && metadata.draftKey === id && metadata.reviewCount === i + 1 &&
+            typeof metadata.createdAt === 'string' && Number.isFinite(Date.parse(metadata.createdAt))) {
+          times[i] = new Date(metadata.createdAt).toISOString()
+        }
+      } catch {
+        // Missing history must not block an intact confirmed answer.
+      }
+    }
+    return times
+  } finally {
+    database.close()
+  }
+}
+
 export async function loadTicketTurnDrafts(ticketId: string, backups = false): Promise<TurnDraft[]> {
   if (!crypto?.subtle || typeof indexedDB === 'undefined') return []
   const database = await openDatabase()

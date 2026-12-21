@@ -14,6 +14,7 @@ import {
   deletePendingAntiCheatLog,
   deleteTurnDraft,
   takeBackupKey,
+  loadLocalTakeTimes,
   loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
   saveTurnDraft,
@@ -33,7 +34,7 @@ import type {
   TurnDraftStage,
 } from '../types/offline-draft.types'
 import { retryOnce, sha256HexAndBase64 } from '../utils/crypto'
-import { supportsTakeSelection } from '../utils/recording-policy'
+import { hasLegacySelection } from '../utils/recording-policy'
 import { resolveQuestionPolicy } from '../utils/question-policy'
 import { waitForDevelopmentDelay } from '../utils/development-delay'
 
@@ -261,7 +262,7 @@ export async function executeTurnUploadAndSubmit({
   }
 
   const localCount = resume?.reviewCount
-  const enableTakeSelection = !localCount && supportsTakeSelection(question, followUpIndex)
+  const legacySelection = !localCount && hasLegacySelection(question, questionItemId, followUpIndex)
     && (resume?.expectedRecordingCount ?? 0) > 0
   const saveStage = async (key = draftKey) => {
     const nowIso = new Date(Date.now()).toISOString()
@@ -352,10 +353,10 @@ export async function executeTurnUploadAndSubmit({
       await saveStage()
     }
 
+    const localTakeTimesUtc = localCount ? await loadLocalTakeTimes(ticket.id, draftKey, localCount).catch(() => undefined) : undefined
     const response = await retryOnce(() =>
       apiClient.submitQuestionAnswer(ticket.id, questionId, {
-        ...(localCount ? { localRecordingCount: localCount, confirmedTakeNumber: resume?.selectedTakeNumber ?? localCount }
-          : enableTakeSelection ? { enableTakeSelection } : {}),
+        ...(localCount ? { localRecordingCount: localCount, confirmedTakeNumber: resume?.selectedTakeNumber ?? localCount, localTakeTimesUtc } : {}),
         followUpIndex,
         parentSubmissionId,
         questionItemId,
@@ -369,7 +370,7 @@ export async function executeTurnUploadAndSubmit({
         recordingLeaseToken,
       }),
       // A replacement already has a durable upload. Reuse that same lease after a short disconnect.
-      enableTakeSelection ? 4000 : 600,
+      legacySelection ? 4000 : 600,
     )
 
     if (response.audioHashSha256 && response.audioHashSha256.toLowerCase() !== sha256) {
@@ -379,7 +380,7 @@ export async function executeTurnUploadAndSubmit({
         (response.questionItemId ?? null) !== (questionItemId ?? null)) throw new Error('Unexpected audio receipt')
     await recordAnswerReceipt(ticket.id, draftKey, digestPair.hex, response.submissionId)
     stage = 'ANSWER_SUBMITTED'
-    if (enableTakeSelection && response.recordingCount) {
+    if (legacySelection && response.recordingCount) {
       await saveStage(takeBackupKey(draftKey, response.recordingCount)).catch(() => undefined)
     }
     await deleteTurnDraft(draftKey)
@@ -505,7 +506,7 @@ export async function flushPendingTurnDraftsQueue({
     )
 
     const question = ticket.questions.find((candidate) => candidate.questionId === metadata.questionId)
-    if (!metadata.reviewCount && supportsTakeSelection(question, metadata.followUpIndex) && answerResult.recordingCount) {
+    if (!metadata.reviewCount && hasLegacySelection(question, metadata.questionItemId ?? null, metadata.followUpIndex) && answerResult.recordingCount) {
       onTakeAccepted?.(metadata.draftKey, answerResult.recordingCount, audio)
       continue
     }

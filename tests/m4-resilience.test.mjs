@@ -5006,6 +5006,11 @@ test('local review stays offline during recovery and uploads only the selected a
     const draftKey = buildTurnDraftKey(ticket.id, 'q1', 0)
     const metadata = { ticketId: ticket.id, draftKey, questionId: 'q1', followUpIndex: 0,
       stage: 'RECORDED', createdAt: new Date().toISOString(), expectedRecordingCount: 0, reviewCount: 2, selectedTakeNumber: 1 }
+    const times = ['2026-01-01T12:00:00.000Z', '2026-01-01T12:02:00.000Z']
+    for (const [i, createdAt] of times.entries()) {
+      await saveTurnDraft({ metadata: { ...metadata, createdAt, reviewCount: i + 1, selectedTakeNumber: undefined },
+        audio: new Blob([i ? 'second' : 'first']) })
+    }
     await saveTurnDraft({ metadata, audio: new Blob(['first']) })
     const uploads = []
     const answers = []
@@ -5022,5 +5027,6 @@ test('local review stays offline during recovery and uploads only the selected a
     assert.equal(answers[0].confirmedTakeNumber, 1)
     assert.equal(answers[0].localRecordingCount, 2)
     assert.equal(answers[0].enableTakeSelection, undefined)
+    assert.deepEqual(answers[0].localTakeTimesUtc, times)
   } finally { globalThis.indexedDB = previous }
 })

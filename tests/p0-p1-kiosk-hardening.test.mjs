@@ -158,7 +158,7 @@ test('P0 R4 & R3: App.tsx preserves reviewCount after transcribe and during SLOT
   // R4: post-transcribe saveTurnDraft preserves reviewCount
   const transcribeStart = appSource.indexOf('const transcription = await apiClient.transcribe(')
   const postTranscribeSave = appSource.slice(transcribeStart, transcribeStart + 2600)
-  assert.match(postTranscribeSave, /expectedRecordingCount,\s*reviewCount,/)
+  assert.match(postTranscribeSave, /expectedRecordingCount,\s*reviewCount: capturedCount,/)
 
   // R3: pendingTurnDraftsCount updated BEFORE early return when reviewCount && isVoiceOnly
   const voiceReviewBranchStart = appSource.indexOf('if (reviewCount && isVoiceOnly && answerScopeIsCurrent())')
@@ -171,6 +171,7 @@ test('P0 R4 & R3: App.tsx preserves reviewCount after transcribe and during SLOT
   const sealStart = appSource.indexOf('async function sealActiveVoiceDraftForSlotTimeout')
   const sealEnd = appSource.indexOf('async function completeActiveSlot', sealStart)
   const sealSource = appSource.slice(sealStart, sealEnd)
+  assert.match(sealSource, /if \(stoppingCapture\) existingDraft = undefined/)
   assert.match(sealSource, /const preservedReviewCount = existingDraft\?\.metadata\.reviewCount/)
   assert.match(sealSource, /const preservedSelectedTakeNumber = existingDraft\?\.metadata\.selectedTakeNumber/)
   assert.match(sealSource, /reviewCount:\s*preservedReviewCount/)

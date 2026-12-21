@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createFakeIndexedDb } from './helpers/fake-indexeddb.mjs'
 import { scheduleSnapshots, KeyedQueue, scheduledAdvance, resolveWritingSnapshot } from '../node_modules/.tmp/test-dist/services/loss-prevention.js'
-import { loadWritingDraft, saveWritingDraft, deleteWritingDraft } from '../node_modules/.tmp/test-dist/services/offline-draft.js'
+import { checkLocalStorage, loadWritingDraft, saveWritingDraft, deleteWritingDraft } from '../node_modules/.tmp/test-dist/services/offline-draft.js'
 import { recordAnswerReceipt, reconcileSubmission, pruneSubmissionReceipts } from '../node_modules/.tmp/test-dist/services/submission-receipts.js'
 
 test('LOSS-02 persists continuous typing and cancels timers on scope changes', t => {
@@ -75,6 +75,28 @@ test('LOSS-16 rejects conflicting drafts and retains the latest deletion', () =>
   assert.equal(resolveWritingSnapshot(newer, older), '')
   assert.equal(resolveWritingSnapshot(older, older), 'old')
   assert.throws(() => resolveWritingSnapshot(older, { ...newer, draftVersion: 1 }), /VERSION_CONFLICT/)
+})
+
+test('LOSS-15 low IndexedDB quota blocks preflight without deleting an unsent essay', async () => {
+  const previous = globalThis.indexedDB
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  globalThis.indexedDB = createFakeIndexedDb()
+  const quota = 64 * 1024 * 1024
+  let usage = quota - 1024
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, value: { storage: { estimate: async () => ({ quota, usage }) } },
+  })
+  try {
+    await saveWritingDraft({ ticketId: 'quota', questionId: 'q', draftVersion: 1, writtenAnswerText: 'pending' })
+    await assert.rejects(checkLocalStorage(), /Insufficient storage/)
+    usage = 0
+    await checkLocalStorage()
+    assert.equal((await loadWritingDraft('quota', 'q')).writtenAnswerText, 'pending')
+  } finally {
+    globalThis.indexedDB = previous
+    if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator)
+    else delete globalThis.navigator
+  }
 })
 
 test('LOSS-03/15 request success followed by transaction abort must not acknowledge a write', async () => {

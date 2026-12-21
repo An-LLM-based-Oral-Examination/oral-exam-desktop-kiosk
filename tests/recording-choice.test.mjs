@@ -19,6 +19,27 @@ function render(policy) {
   }))
 }
 
+test('stopping at deadline counts the new local capture without consuming another server turn', () => {
+  const q = { ...question, sectionId: 's' }
+  assert.equal(recordingPolicy(q, 'other', 0, false).nextLocalCount, 1)
+  assert.equal(recordingPolicy(q, 'other', 0, false, { count: 1, reviewing: true }).nextLocalCount, 2)
+  assert.equal(recordingPolicy(q, 'other', 0, false, { count: 2, reviewing: true }).nextLocalCount, undefined)
+  assert.equal(recordingPolicy(q, 'target', 0, true).nextLocalCount, undefined)
+  assert.equal(recordingPolicy({ ...q, maxReRecordings: 0 }, 'other', 0, false).nextLocalCount, undefined)
+})
+
+test('only existing unsealed server takes permit legacy selection', () => {
+  assert.equal(recordingPolicy(question, 'target', 0, true).legacySelection, true)
+  assert.equal(recordingPolicy(question, 'target', 1, false).legacySelection, false)
+  const local = { count: 1, takes: [{ takeNumber: 1 }] }
+  const bare = { ...question, recordingStates: [{ questionItemId: 'target', recordingCount: 1 }] }
+  assert.equal(recordingPolicy(bare, 'target', 0, true, local).canChoose, false)
+  const fresh = recordingPolicy(question, 'other', 0, false, { ...local, reviewing: true })
+  assert.equal(fresh.canChoose, true)
+  assert.equal(fresh.legacySelection, false)
+  assert.equal(recordingPolicy({ ...question, recordingStates: [{ ...server, isFinalized: true }] }, 'target', 0, true).legacySelection, false)
+})
+
 test('restored recording options select the saved take and do not cross item boundaries', () => {
   const policy = recordingPolicy(question, 'target', 0, true)
   assert.equal(policy.remaining, 0)

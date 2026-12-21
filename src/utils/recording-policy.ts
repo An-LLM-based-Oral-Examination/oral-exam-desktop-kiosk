@@ -25,6 +25,13 @@ export function supportsTakeSelection(question: WorkstationExamQuestion | undefi
   return Boolean(question?.sectionId && followUpIndex === 0 && (question.maxReRecordings ?? 0) > 0 && !isRoleplay(question))
 }
 
+// Existing tickets alone may finish choosing previously uploaded alternatives.
+export function hasLegacySelection(question: WorkstationExamQuestion | undefined, itemId: string | null, followUpIndex: number) {
+  if (!question || followUpIndex !== 0 || isRoleplay(question) || !question.maxReRecordings) return false
+  const state = question.recordingStates?.find(entry => entry.questionItemId === itemId)
+  return Boolean(state && !state.isFinalized && state.recordingCount > 0 && state.takes?.length)
+}
+
 export function recordingPolicy(
   question: WorkstationExamQuestion, itemId: string | null, followUpIndex: number,
   saved: boolean, local?: RecordedTake,
@@ -38,6 +45,7 @@ export function recordingPolicy(
   const reviewing = Boolean(local?.reviewing && !saved && !server)
   const locked = (roleplay || followUpIndex > 0) && count > 0 && !reviewing
   const isFinalized = Boolean(server?.isFinalized || local?.isFinalized || locked)
+  const legacySelection = !isFinalized && hasLegacySelection(question, itemId, followUpIndex)
   const useLocal = local?.count === count && !server?.isFinalized
   const selectedTakeNumber = (useLocal ? local.selectedTakeNumber : undefined)
     ?? server?.selectedTakeNumber ?? count
@@ -63,6 +71,8 @@ export function recordingPolicy(
   return {
     count,
     serverCount: roleplay ? 0 : count,
+    nextLocalCount: !isFinalized && !server && limit > 0 && count <= limit &&
+      (roleplay || supportsTakeSelection(question, followUpIndex)) ? count + 1 : undefined,
     reviewBeforeSending: roleplay && limit > 0,
     reviewing,
     remaining: isFinalized ? 0 : Math.max(0, limit + 1 - count),
@@ -70,6 +80,7 @@ export function recordingPolicy(
     takes,
     selectedTakeNumber,
     isFinalized,
-    canChoose: limit > 0 && !isFinalized && takes.some(take => take.takeNumber === selectedTakeNumber),
+    legacySelection,
+    canChoose: limit > 0 && (reviewing || legacySelection) && !isFinalized && takes.some(take => take.takeNumber === selectedTakeNumber),
   }
 }
