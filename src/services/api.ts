@@ -265,7 +265,7 @@ interface WindowWithKioskR2Bridge {
 
 export interface RecoveryIncident {
   id: string
-  kind: 'SESSION_INTERRUPTED' | 'RECORDING_INTERRUPTED' | 'RECORDING_REFUND' | 'SYNC_TIMEOUT' | 'STORAGE_ERROR' | 'VERSION_CONFLICT'
+  kind: 'SESSION_INTERRUPTED' | 'SYNC_TIMEOUT' | 'STORAGE_ERROR' | 'VERSION_CONFLICT'
   questionId?: string | null
   questionItemId?: string | null
   captureId?: string | null
@@ -275,7 +275,7 @@ export interface RecoveryReport {
   resumeState?: 'ACTIVE' | 'HOLD' | 'RESUME_READY' | 'BLOCKED' | 'SYNC_ONLY' | 'SEALED_SYNC' | null
   resumeIncidentId?: string | null
   compensationSeconds?: number
-  offlineSections?: { sectionId: string; startsAt: string; deadlineUtc: string }[]
+  offlineSections?: { sectionId: string; startsAt: string; deadlineUtc: string; allocatedSeconds?: number; allowManualNext?: boolean }[]
   ticketId: string
   status: string
   pendingCount: number

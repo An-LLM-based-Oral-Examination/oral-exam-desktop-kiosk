@@ -3116,12 +3116,10 @@ textarea:focus-visible {
 }
 
 .recording-recovery-panel {
-  position: fixed;
-  right: 2vw;
-  bottom: 6rem;
-  z-index: 40;
-  padding: 1rem;
-  width: min(25rem, 90vw);
+  flex: none;
+  align-self: center;
+  padding: 0.75rem;
+  width: min(25rem, 100%);
   background: #ffffff;
   color: #142d52;
   border: 1px solid #87abe6;
@@ -3129,22 +3127,6 @@ textarea:focus-visible {
   box-shadow: 0 6px 28px rgba(22, 53, 98, 0.15);
   display: grid;
   gap: 0.65rem;
-}
-
-.recording-recovery-closed {
-  margin: 0;
-  padding: 0.65rem 0.8rem;
-  border: 1px solid var(--warning-border);
-  border-radius: var(--radius-sm);
-  background: var(--warning-soft);
-  color: var(--warning-ink);
-  font-size: 0.85rem;
-  line-height: 1.45;
-}
-
-.recording-refund-control {
-  font-size: 0.9rem;
-  margin-top: 0.5rem;
 }
 
 .draft-conflict-list {

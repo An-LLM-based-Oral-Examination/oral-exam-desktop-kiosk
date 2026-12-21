@@ -93,6 +93,7 @@ export interface FlushPendingTurnDraftsParams {
   >
   ticket: StudentWorkstationTicket
   queuedOnly?: boolean
+  onlySectionId?: string
   onAccepted?: (draft: TurnDraft, answer: SubmitQuestionAnswerResponse) => void
   onTakeAccepted?: (key: string, count: number, audio: Blob) => void
   requestFollowUp: boolean
@@ -408,6 +409,7 @@ export async function flushPendingTurnDraftsQueue({
   onTakeAccepted,
   onAccepted,
   queuedOnly,
+  onlySectionId,
   nowMs = Date.now(),
   onDraftsCountChange,
   onByodConflict,
@@ -420,6 +422,7 @@ export async function flushPendingTurnDraftsQueue({
 
   for (const draft of drafts) {
     const { metadata, audio } = draft
+    if (onlySectionId && (metadata.sectionId ?? ticket.questions.find(q => q.questionId === metadata.questionId)?.sectionId) !== onlySectionId) continue
     if (queuedOnly && !metadata.queued) continue
     if (isUnconfirmedTake(metadata)) continue
     if (audio.size === 0) {

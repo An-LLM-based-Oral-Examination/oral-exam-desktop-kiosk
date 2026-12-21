@@ -404,6 +404,7 @@ export interface KioskEnvironmentPolicy {
 }
 
 export interface CompleteTicketSectionRequest {
+  offlineCompletedAtUtc?: string
   reason: 'MANUAL_NEXT' | 'SECTION_TIMEOUT'
   confirmUnanswered: boolean
 }
