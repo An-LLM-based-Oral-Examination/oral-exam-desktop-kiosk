@@ -24,15 +24,16 @@ test('Only a resumed ticket can recover an interrupted attempt; never a finished
   assert.equal(restoredGrant(report, { ...interrupted, state: 'STOPPED' }), undefined)
   assert.equal(latestInterruption([interrupted, { metadata: { replacesCaptureId: 'a' }, state: 'STOPPED' }]), undefined)
 })
-test('R1 #16c: restoredGrant accepts RECORDING_GRANTED for RECORDING_INTERRUPTED and RECORDING_REFUND', () => {
+test('Only explicit V3 session grants can replace a lost recording', () => {
   const mkReport = (kind, status, canUseGrant = true, captureId = 'a') => ({
     ticketId: 'ticket',
     resumeState: 'ACTIVE',
     resumeIncidentId: null,
     incidents: [{ id: 'rec-grant-1', kind, status, captureId, canUseGrant }],
   })
-  assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED'), interrupted), 'rec-grant-1')
-  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED', undefined), interrupted), 'rec-grant-1')
+  assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED'), interrupted), undefined)
+  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED'), interrupted), undefined)
+  assert.equal(restoredGrant(mkReport('SESSION_INTERRUPTED', 'RESUMED', false), interrupted), undefined)
   assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED', false), interrupted), undefined)
   assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED', true, 'other-cap'), interrupted), undefined)
   assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RESOLVED', true), interrupted), undefined)

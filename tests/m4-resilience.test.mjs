@@ -36,6 +36,7 @@ import { PreCheckScreen } from '../node_modules/.tmp/test-dist/screens/PreCheckS
 import { LobbyScreen } from '../node_modules/.tmp/test-dist/screens/LobbyScreen.js'
 import { ExamScreen } from '../node_modules/.tmp/test-dist/screens/ExamScreen.js'
 import { WritingAnswerPanel } from '../node_modules/.tmp/test-dist/components/WritingAnswerPanel.js'
+import { ExamLanguageContext } from '../node_modules/.tmp/test-dist/i18n/exam.js'
 import { WaitingTicketScreen } from '../node_modules/.tmp/test-dist/screens/WaitingTicketScreen.js'
 import { BlockedScreen } from '../node_modules/.tmp/test-dist/screens/BlockedScreen.js'
 
@@ -137,6 +138,23 @@ test('B01 writing recovery preserves unreadable evidence and rejects a draft cop
     database?.close()
     globalThis.indexedDB = originalIndexedDb
   }
+})
+
+test('A sealed essay is locked locally until the server acknowledges it', () => {
+  const props = { value: 'Saved essay', busy: true, finalizing: true, sealed: true,
+    syncState: 'synced', saveMessage: 'stale draft notice', onChange() {}, onSubmit() {} }
+  const render = (language, submitted) => renderToStaticMarkup(
+    React.createElement(ExamLanguageContext.Provider, { value: language },
+      React.createElement(WritingAnswerPanel, { ...props, submitted })))
+  const pending = render('en', false)
+  assert.match(pending, /<textarea[^>]*disabled=""/)
+  assert.match(pending, /Saved on this device/)
+  assert.match(pending, /will be sent automatically/)
+  assert.doesNotMatch(pending, /Submitting|Draft synced|stale draft notice|Essay submitted/)
+  assert.match(render('vi', false), /Đã lưu trên máy/)
+  const acknowledged = render('en', true)
+  assert.match(acknowledged, /Essay submitted/)
+  assert.doesNotMatch(acknowledged, /Saved on this device|Draft synced|stale draft notice|will be sent automatically/)
 })
 
 test('B01 writing controls explain recovery and block editing and submission until it finishes', () => {
@@ -2538,7 +2556,10 @@ test('M4: executeTurnUploadAndSubmit forwards timestampsWhisper, concurrent save
   }
 })
 
-test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscriptEdit state on upload error, forwards timestampsJson, and locks immediately on isKioskLocked / 409 TICKET_LOCKED', async () => {
+test('M4: single attempt mic disconnect cannot request or consume an extra recording', () => exerciseMicDisconnect(0))
+test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscriptEdit state on upload error, forwards timestampsJson, and locks immediately on isKioskLocked / 409 TICKET_LOCKED', () => exerciseMicDisconnect(1))
+
+async function exerciseMicDisconnect(maxReRecordings) {
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
   const App = require('../node_modules/.tmp/test-dist/App.js').default
@@ -2859,7 +2880,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
       const { incident } = JSON.parse(init.body)
       if (incident) recoveryRequests.push(incident)
       return jsonResponse({ ticketId: 't-m4', status: 'IN_PROGRESS', pendingCount: 0, lastSyncAt: nowIso,
-        incidents: incident ? [{ ...incident, status: 'RECORDING_GRANTED' }] : [] })
+        incidents: [] })
     }
     if (urlStr.endsWith('/auth/kiosk/password-login')) {
       return jsonResponse({
@@ -2898,6 +2919,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
         questions: [
           {
             questionId: 'q1',
+            maxReRecordings,
             orderIndex: 1,
             title: 'DIP',
             content: 'Explain DIP',
@@ -3090,26 +3112,24 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
       await new Promise((r) => setTimeout(r, 15))
     })
     assert.match(container.textContent, /Microphone bị ngắt kết nối đột ngột/)
-
-    // Reconnecting must not silently issue a new single-attempt recording.
+    // With a spare turn, reconnecting still requires an explicit choice.
     await act(async () => {
       const record = findButton(container, 'Ghi âm')
       if (record && !record.disabled) clickEl(record)
       await new Promise((r) => setTimeout(r, 30))
     })
-    assert.ok(findButton(container, 'Yêu cầu giám thị hỗ trợ'))
     assert.equal(getUserMediaCount, countBeforeDisconnect)
     assert.equal(submittedAnswers.length, 0)
+    assert.equal(recoveryRequests.length, 0)
+    assert.ok(!findButton(container, 'Yêu cầu giám thị hỗ trợ'))
+    if (!maxReRecordings) {
+      assert.match(container.textContent, /Hết lượt ghi âm/)
+      assert.ok(!findButton(container, 'Dùng lượt tiếp theo'))
+      return
+    }
+    assert.ok(findButton(container, 'Dùng lượt tiếp theo'))
     await act(async () => {
-      clickEl(findButton(container, 'Yêu cầu giám thị hỗ trợ'))
-      await new Promise((r) => setTimeout(r, 25))
-    })
-    assert.equal(recoveryRequests.length, 1)
-    assert.equal(recoveryRequests[0].kind, 'RECORDING_INTERRUPTED')
-    assert.equal(recoveryRequests[0].questionId, 'q1')
-    assert.ok(recoveryRequests[0].captureId)
-    await act(async () => {
-      clickEl(findButton(container, 'Dùng lượt được cấp'))
+      clickEl(findButton(container, 'Dùng lượt tiếp theo'))
       await new Promise((r) => setTimeout(r, 1_550))
     })
     assert.equal(getUserMediaCount, countBeforeDisconnect + 1)
@@ -3189,7 +3209,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     delete globalThis.HTMLInputElement
     delete globalThis.HTMLTextAreaElement
   }
-})
+}
 
 test('M4 Iter2 Stress: Oes.WindowsAgent --watch 2000 --parent-pid exits cleanly with code 0 and empty stderr across staggered parent exits', async () => {
   const exeCandidates = [

@@ -94,37 +94,27 @@ test('roleplay can choose a local take before sending but never edit a sent turn
   assert.equal(recordingPolicy(q, null, 1, true, draft).canChoose, false)
 })
 
-test('DK-01: ACTIVE resumeState allows proctor help and refund controls, while HOLD/SYNC_ONLY stay sessionControlled', () => {
+test('DK-01: recovered audio accepts the session grant even if regular attempts remain', () => {
   const summary = {
     state: 'RECORDING',
     metadata: { captureId: 'cap-1', ticketId: 'ticket-1', startedAtUtc: '2026-12-20T06:00:00Z' },
   }
-  const activeControlled = Boolean('ACTIVE' && 'ACTIVE' !== 'ACTIVE')
-  const holdControlled = Boolean('HOLD' && 'HOLD' !== 'ACTIVE')
-  const syncOnlyControlled = Boolean('SYNC_ONLY' && 'SYNC_ONLY' !== 'ACTIVE')
-  assert.equal(activeControlled, false)
-  assert.equal(holdControlled, true)
-  assert.equal(syncOnlyControlled, true)
-
-  const renderPanel = (sessionControlled) => renderToStaticMarkup(React.createElement(RecordingRecoveryPanel, {
+  const renderPanel = (remaining, approvedId) => renderToStaticMarkup(React.createElement(RecordingRecoveryPanel, {
     summary,
     en: true,
     allowPlayback: true,
-    remaining: 0,
-    sessionControlled,
-    report: async () => ({ ticketId: 'ticket-1', status: 'IN_PROGRESS', pendingCount: 0, lastSyncAt: '', incidents: [] }),
+    remaining, approvedId,
     onUse() {},
     onRecord() {},
   }))
 
-  assert.match(renderPanel(activeControlled), /Request proctor help/)
-  assert.doesNotMatch(renderPanel(activeControlled), /No recording attempts left\./)
-  assert.match(renderPanel(syncOnlyControlled), /No recording attempts left\./)
-  assert.doesNotMatch(renderPanel(syncOnlyControlled), /Request proctor help/)
-
-  const appSource = readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8')
-  assert.match(appSource, /sessionControlled=\{Boolean\(ticket\.resumeState && ticket\.resumeState !== 'ACTIVE'\)\}/)
-  assert.match(appSource, /refundControl=\{\(!ticket\.resumeState \|\| ticket\.resumeState === 'ACTIVE'\) && refund && !recoveryCandidate && !recording && !frozen \?/)
+  assert.match(renderPanel(0), /No recording attempts left/)
+  assert.doesNotMatch(renderPanel(0), /Request proctor help/)
+  assert.match(renderPanel(1), /Use next attempt/)
+  for (const left of [0, 1]) {
+    assert.match(renderPanel(left, 'session'), /Use approved attempt/)
+    assert.doesNotMatch(renderPanel(left, 'session'), /Use next attempt/)
+  }
 })
 
 test('DK-02: only confirmation queues an audio choice, including after reconnect or timeout', async () => {
