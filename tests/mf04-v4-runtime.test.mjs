@@ -48,7 +48,7 @@ test('writing and multi-item oral runtime follow V4.1 constraints', () => {
   assert.match(screen, /const currentQuestionCompleted = !activeFollowUp/)
   assert.match(screen, /showWritingSubmitConfirm/)
   assert.match(writingPanel, /'Đã nộp bài viết'/)
-  assert.match(writingPanel, /const locked = transitioning \|\| finalizing \|\| submitted \|\| recovering \|\| recoveryFailed/)
+  assert.match(writingPanel, /const locked = transitioning \|\| finalizing \|\| submitted \|\| sealed \|\| recovering \|\| recoveryFailed/)
   assert.match(writingPanel, /<textarea[^>]*disabled=\{locked\}/)
   assert.match(screen, /reviewTake \? \(/)
   assert.match(screen, /\(busy && !answerInteractionCompleted\)/)

@@ -17,12 +17,8 @@ export function resolveCaptureRecovery(summaries: RecordingEvidenceSummary[], sc
   const candidate = matching
     .filter(s => !s.disposition && !replaced.has(s.metadata.captureId) && s.metadata.priorCount === count)
     .sort((a,b) => Date.parse(b.metadata.startedAtUtc) - Date.parse(a.metadata.startedAtUtc))[0]
-  // An interrupted attempt replaced with a normal turn can be refunded once.
-  const usedGrants = new Set(matching.flatMap(s => [s.metadata.refundedCaptureId, s.metadata.grantedByIncidentId].filter(Boolean)))
-  const refund = matching.find(s => s.state === 'RECORDING' && !usedGrants.has(s.metadata.captureId) &&
-    matching.some(next => next.metadata.replacesCaptureId === s.metadata.captureId && !next.metadata.grantedByIncidentId))
   return {
-    scope, count, refund,
+    scope, count,
     candidate,
     remaining: Math.max(0, max - count - spent - Number(Boolean(candidate))),
   }
@@ -33,7 +29,7 @@ export async function checkRecordingRecovery(ticketId: string, deviceId: string,
 }
 
 /** A contiguous encrypted prefix alone does not establish that Chromium can decode speech. */
-export async function decodeRecoveredAudio(summary: RecordingEvidenceSummary): Promise<RecoveredAudio | null> {
+export async function decodeRecoveredAudio(summary: RecordingEvidenceSummary, singleWord = false): Promise<RecoveredAudio | null> {
   const { ticketId, deviceId, captureId } = summary.metadata
   const [capture] = await loadRecordingCaptures(ticketId, deviceId, captureId)
   if (!capture || capture.disposition || !capture.audio.size || capture.chunkCount !== summary.chunkCount ||
@@ -48,5 +44,5 @@ export async function decodeRecoveredAudio(summary: RecordingEvidenceSummary): P
     peak = Math.max(peak, Math.round(100 + 20 * Math.log10(Math.sqrt(sum / (end - offset)))))
   }
   const durationMs = buffer.duration * 1000
-  return evaluateAudioCapture(durationMs, peak) ? null : { audio: capture.audio, captureId, durationMs }
+  return evaluateAudioCapture(durationMs, peak, singleWord) ? null : { audio: capture.audio, captureId, durationMs }
 }

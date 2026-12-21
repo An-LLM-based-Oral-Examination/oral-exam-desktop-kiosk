@@ -404,6 +404,7 @@ export interface KioskEnvironmentPolicy {
 }
 
 export interface CompleteTicketSectionRequest {
+  offlineCompletedAtUtc?: string
   reason: 'MANUAL_NEXT' | 'SECTION_TIMEOUT'
   confirmUnanswered: boolean
 }
@@ -505,7 +506,7 @@ export interface ExamAnswer {
 export interface SubmitQuestionAnswerRequest {
   localRecordingCount?: number
   confirmedTakeNumber?: number
-  enableTakeSelection?: boolean
+  localTakeTimesUtc?: (string | null)[]
   followUpIndex: number
   parentSubmissionId: string | null
   questionItemId?: string | null

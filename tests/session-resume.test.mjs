@@ -24,15 +24,16 @@ test('Only a resumed ticket can recover an interrupted attempt; never a finished
   assert.equal(restoredGrant(report, { ...interrupted, state: 'STOPPED' }), undefined)
   assert.equal(latestInterruption([interrupted, { metadata: { replacesCaptureId: 'a' }, state: 'STOPPED' }]), undefined)
 })
-test('R1 #16c: restoredGrant accepts RECORDING_GRANTED for RECORDING_INTERRUPTED and RECORDING_REFUND', () => {
+test('Only explicit V3 session grants can replace a lost recording', () => {
   const mkReport = (kind, status, canUseGrant = true, captureId = 'a') => ({
     ticketId: 'ticket',
     resumeState: 'ACTIVE',
     resumeIncidentId: null,
     incidents: [{ id: 'rec-grant-1', kind, status, captureId, canUseGrant }],
   })
-  assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED'), interrupted), 'rec-grant-1')
-  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED', undefined), interrupted), 'rec-grant-1')
+  assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED'), interrupted), undefined)
+  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED'), interrupted), undefined)
+  assert.equal(restoredGrant(mkReport('SESSION_INTERRUPTED', 'RESUMED', false), interrupted), undefined)
   assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED', false), interrupted), undefined)
   assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED', true, 'other-cap'), interrupted), undefined)
   assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RESOLVED', true), interrupted), undefined)
@@ -90,7 +91,7 @@ test('DK-04 & R1 #16a: RecoveryReport.resumeState includes SYNC_ONLY and awaitRe
   const apiSource = readFileSync(path.join(rootDir, 'src/services/api.ts'), 'utf8')
   assert.match(
     apiSource,
-    /export interface RecoveryReport \{\s*resumeState\?: 'ACTIVE' \| 'HOLD' \| 'RESUME_READY' \| 'BLOCKED' \| 'SYNC_ONLY' \| null/,
+    /export interface RecoveryReport \{\s*resumeState\?: 'ACTIVE' \| 'HOLD' \| 'RESUME_READY' \| 'BLOCKED' \| 'SYNC_ONLY' \| 'SEALED_SYNC' \| null/,
   )
   const states = []
   const report = await awaitResume(
@@ -181,9 +182,9 @@ test('P2-A02: ApiClient.getCurrentTicket allows empty content under SYNC_ONLY & 
   assert.doesNotMatch(checkInBlock, /checkedIn\.resumeState/)
   assert.match(checkInBlock, /const postCheckInTicket = await apiClient\.getCurrentTicket\(\)/)
   assert.match(checkInBlock, /postCheckInTicket\.resumeState === 'HOLD' \|\|\s*postCheckInTicket\.resumeState === 'RESUME_READY' \|\|\s*postCheckInTicket\.resumeState === 'BLOCKED'/)
-  const syncOnlyIdx = checkInBlock.indexOf("if (updatedTicket.resumeState === 'SYNC_ONLY')")
+  const syncOnlyIdx = checkInBlock.indexOf("if (updatedTicket.resumeState === 'SYNC_ONLY' || updatedTicket.resumeState === 'SEALED_SYNC')")
   assert.ok(syncOnlyIdx > 0)
-  const syncOnlyBranch = checkInBlock.slice(syncOnlyIdx, syncOnlyIdx + 220)
+  const syncOnlyBranch = checkInBlock.slice(syncOnlyIdx, checkInBlock.indexOf('let flushByodConflict', syncOnlyIdx))
   assert.match(syncOnlyBranch, /await submitExam\(true, updatedTicket\)/)
   assert.doesNotMatch(syncOnlyBranch, /autoEnter\.current|startExam|flushPendingTurnDrafts/)
 })

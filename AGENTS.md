@@ -1,5 +1,13 @@
 # AGENTS.md — Quy Chuẩn Phát Triển Desktop Kiosk (`desktop-kiosk/`)
 
+## Quyền thao tác Git và production
+
+- Mặc định lấy code từ `origin/develop` và đồng bộ vào nhánh tính năng đang làm. Chỉ commit, push và merge khi người dùng yêu cầu rõ ràng. Khi được phép push, dùng nhánh tính năng và tạo PR vào `develop` theo yêu cầu.
+- **Tuyệt đối không push lên `main`, tạo PR nhắm vào `main`, merge vào `main` hoặc deploy production nếu chưa có sự cho phép rõ ràng của người dùng cho đúng repo, thao tác và đích.** Áp dụng cả với Git, GitHub CLI, API, auto-merge, workflow, tag và các cách kích hoạt gián tiếp.
+- Quyền merge vào `main` và quyền triển khai production phải được xác nhận riêng. Nếu merge hoặc push sẽ tự kích hoạt triển khai, phải có phép cho cả hai trước khi thực hiện. Quy tắc này cũng áp dụng cho migration, rollback và thay đổi dữ liệu production.
+- “Đồng ý với đề xuất”, “tiếp tục”, “đồng bộ code”, “build EXE kết nối production”, yêu cầu kiểm tra kết nối hoặc CI đã đạt đều không thay thế chỉ định rõ thao tác với `main` hoặc production. Nếu chưa rõ, dừng bước đó và hỏi lại.
+- Trước khi ghi lên remote, kiểm tra repo, remote, nhánh nguồn, đích của refspec hoặc base của PR và workflow có thể được kích hoạt. Không tự ý đổi đích, force-push hay viết lại lịch sử.
+
 > **Phạm vi sở hữu:** Thư mục `desktop-kiosk/` là phân hệ Desktop Client độc lập cho luồng thi chính thức **MF-04** (BYOD phòng Lab có Giám thị). Mọi chỉnh sửa Desktop Kiosk chỉ nằm trong `desktop-kiosk/` và không được can thiệp vào `frontend/` hay `backend/`.
 
 ---

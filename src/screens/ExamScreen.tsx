@@ -79,11 +79,11 @@ interface ExamScreenProps {
   activeQuestionItemId?: string | null
   submittedQuestionItemIds?: string[]
   submittedItemAnswers?: Record<string, string>
+  isTakeSyncing?: (id: string, item?: string) => boolean
   hasPendingTake?: (id: string, item?: string) => boolean
   recordedTake?: RecordedTake
-  recoveringRecording?: boolean
+  recoveryPanel?: React.ReactNode
   attemptsLeft?: number
-  refundControl?: React.ReactNode
   onSendReview?: () => void
   onChooseTake?: (takeNumber: number, finalize: boolean) => void
   onToggleRecording: () => void
@@ -146,7 +146,7 @@ export function ExamScreen({
   activeQuestionItemId = null,
   submittedQuestionItemIds = EMPTY_SUBMITTED_ITEM_IDS,
   submittedItemAnswers = {},
-  hasPendingTake, recordedTake, recoveringRecording, attemptsLeft, refundControl, onSendReview, onChooseTake,
+  isTakeSyncing, hasPendingTake, recordedTake, recoveryPanel, attemptsLeft, onSendReview, onChooseTake,
   onToggleRecording,
   onTranscript,
   onRestoreOriginalTranscript,
@@ -248,7 +248,7 @@ export function ExamScreen({
   writingSaveScopeRef.current = writingRecoveryKey
   const writingTextRef = useRef(writingText)
   const lastLocalSavedTextRef = useRef(itemDraft?.writtenAnswerText ?? '')
-  const lastServerSyncedTextRef = useRef(itemDraft?.writtenAnswerText ?? '')
+  const lastServerSyncedTextRef = useRef<string | null>(itemDraft?.writtenAnswerText ?? '')
   const onSaveWritingLocalRef = useRef(onSaveWritingLocal)
   const onSaveWritingRef = useRef(onSaveWriting)
   const onWritingTextChangeRef = useRef(onWritingTextChange)
@@ -308,7 +308,7 @@ export function ExamScreen({
   )
   const freeNavigation = Boolean(onSelectQuestion && !strictSlotId && activeSectionState?.status === 'IN_PROGRESS')
   const entries = freeNavigation
-    ? sectionEntries(activeSectionQuestions, completedMainIds, submittedItemIds, activeSectionDefinition?.slotIds, hasPendingTake)
+    ? sectionEntries(activeSectionQuestions, completedMainIds, submittedItemIds, activeSectionDefinition?.slotIds, hasPendingTake, isTakeSyncing)
     : []
   const currentEntry = entries.find(entry =>
     entry.questionId === question.questionId && entry.itemId === activeSubItem?.id)
@@ -316,7 +316,7 @@ export function ExamScreen({
   const reviewEntries = (showAdvanceConfirm || submitConfirmMode) ? entries.filter(entry => {
     if (entry.saved) return false
     if (entry === currentEntry && (transcriptReviewPending || recording)) return false
-    if (entry === currentEntry && isWriting && !writingRecoveryBlocked) return !writingText.trim()
+    if (entry === currentEntry && isWriting && !writingRecoveryBlocked) return !sealedWriting && !writingText.trim()
     return !hasWritingDraft?.(entry.questionId, entry.itemId ?? null)
   }) : []
   const taskEntries = entries.filter(entry => entry.slot === currentEntry?.slot)
@@ -407,7 +407,9 @@ export function ExamScreen({
           }
           throw new Error('VERSION_CONFLICT')
         }
-        if (localDraft && localDraft.draftVersion > serverVersion && localDraft.writtenAnswerText !== serverText) {
+        if (localDraft && localDraft.draftVersion > serverVersion) {
+          // Choosing the server copy also produces a newer local version, even for identical text.
+          lastServerSyncedTextRef.current = null
           writingTextRef.current = localDraft.writtenAnswerText
           lastLocalSavedTextRef.current = localDraft.writtenAnswerText
           setWritingText(localDraft.writtenAnswerText)
@@ -824,24 +826,26 @@ export function ExamScreen({
               disabled={freeNavigation ? navigationBusy : itemSelectionBusy || playingMedia || answerInteractionCompleted} onSelect={selectItem} />}
           {(reading || listening || question.archetypeCode === 'STIMULUS_MULTI_ORAL') && !hasSubItems &&
             <p role="alert" className="missing-items">{t('Đề chưa có câu hỏi con.', 'No questions are available for this task.')}</p>}
+          {recoveryPanel}
           {isWriting ? (
             <WritingAnswerPanel key={writingRecoveryKey}
               historyManager={writingHistory}
               historyKey={writingRecoveryKey}
               authoringConfigJson={question.authoringConfigJson}
-              transitioning={writingTransition || sealedWriting}
+              transitioning={writingTransition || conflict?.key === writingRecoveryKey}
               value={currentQuestionCompleted
                 ? submittedWriting[writingRecoveryKey] ?? (activeSubItem && submittedItemAnswers?.[activeSubItem.id]) ?? savedWritingDraftText
                 : writingRecoveryPending ? savedWritingDraftText : writingText}
               busy={busy}
-              finalizing={finalizingWriting || !!sealedWriting}
+              finalizing={finalizingWriting}
+              sealed={sealedWriting}
               submitted={currentQuestionCompleted}
               syncState={writingStatus === 'synced' && writingText !== lastServerSyncedTextRef.current ? 'local' : writingStatus}
               saveMessage={writingSaveMessage}
               savingLocal={savingWritingLocal}
               onSaveLocal={() => void saveWritingDraftOnRequest()}
               recovering={writingRecoveryPending}
-              recoveryFailed={writingRecoveryFailed}
+              recoveryFailed={writingRecoveryFailed && conflict?.key !== writingRecoveryKey}
               onRetryRecovery={() => setWritingRecoveryAttempt((attempt) => attempt + 1)}
               onChange={(nextValue) => {
                 writingTextRef.current = nextValue
@@ -880,7 +884,6 @@ export function ExamScreen({
               <RecordingReview key={JSON.stringify([question.questionId, activeSubItem?.id, turn])}
                 policy={policy} busy={navigationBusy} onPlaying={setPlayingMedia}
                 onRecord={onToggleRecording} onSend={onSendReview} onChooseTake={onChooseTake} />
-              {refundControl}
               {!wordItems && taskEntries.length > 1 && <p>{taskEntries.filter(entry => entry.saved).length}/{taskEntries.length} {t('câu đã lưu', 'questions saved')}</p>}
             </div>
           ) : allowsTranscriptEdit && transcriptReviewPending && editEval ? (
@@ -973,7 +976,7 @@ export function ExamScreen({
                 </button>
               </div>
             </div>
-          ) : recoveringRecording ? null : (
+          ) : recoveryPanel ? null : (
             <VoiceAnswerPanel
               retrying={policy.count > 0}
               remaining={policy.remaining}

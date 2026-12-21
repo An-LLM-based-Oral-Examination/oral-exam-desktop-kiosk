@@ -36,6 +36,7 @@ import { PreCheckScreen } from '../node_modules/.tmp/test-dist/screens/PreCheckS
 import { LobbyScreen } from '../node_modules/.tmp/test-dist/screens/LobbyScreen.js'
 import { ExamScreen } from '../node_modules/.tmp/test-dist/screens/ExamScreen.js'
 import { WritingAnswerPanel } from '../node_modules/.tmp/test-dist/components/WritingAnswerPanel.js'
+import { ExamLanguageContext } from '../node_modules/.tmp/test-dist/i18n/exam.js'
 import { WaitingTicketScreen } from '../node_modules/.tmp/test-dist/screens/WaitingTicketScreen.js'
 import { BlockedScreen } from '../node_modules/.tmp/test-dist/screens/BlockedScreen.js'
 
@@ -137,6 +138,23 @@ test('B01 writing recovery preserves unreadable evidence and rejects a draft cop
     database?.close()
     globalThis.indexedDB = originalIndexedDb
   }
+})
+
+test('A sealed essay is locked locally until the server acknowledges it', () => {
+  const props = { value: 'Saved essay', busy: true, finalizing: true, sealed: true,
+    syncState: 'synced', saveMessage: 'stale draft notice', onChange() {}, onSubmit() {} }
+  const render = (language, submitted) => renderToStaticMarkup(
+    React.createElement(ExamLanguageContext.Provider, { value: language },
+      React.createElement(WritingAnswerPanel, { ...props, submitted })))
+  const pending = render('en', false)
+  assert.match(pending, /<textarea[^>]*disabled=""/)
+  assert.match(pending, /Saved on this device/)
+  assert.match(pending, /will be sent automatically/)
+  assert.doesNotMatch(pending, /Submitting|Draft synced|stale draft notice|Essay submitted/)
+  assert.match(render('vi', false), /Đã lưu trên máy/)
+  const acknowledged = render('en', true)
+  assert.match(acknowledged, /Essay submitted/)
+  assert.doesNotMatch(acknowledged, /Saved on this device|Draft synced|stale draft notice|will be sent automatically/)
 })
 
 test('B01 writing controls explain recovery and block editing and submission until it finishes', () => {
@@ -714,8 +732,9 @@ test('M4: submitExam uses single completeQuestion flow, resets autoSubmitTrigger
   const submitStart = appSource.indexOf('async function submitExam(')
   const submitEnd = appSource.indexOf('async function handleReturnToSignInFromBlocked', submitStart)
   const submitSource = appSource.slice(submitStart, submitEnd)
-  const completeCallsInSubmit = submitSource.match(/await completeQuestion\(true\)/g) ?? []
-  assert.equal(completeCallsInSubmit.length, 1, 'submitExam must invoke completeQuestion(true) only once')
+  assert.match(appSource, /async function finalizeClosingCapture[\s\S]+?nextLocalCount[\s\S]+?await sealActiveVoiceDraftForSlotTimeout\(source\)[\s\S]+?return Boolean\(await completeQuestion\(true\)\)/)
+  const completeCallsInSubmit = submitSource.match(/await finalizeClosingCapture\(activeTicket\)/g) ?? []
+  assert.equal(completeCallsInSubmit.length, 1, 'submitExam must finalize the active capture only once')
 
   assert.match(appSource, /if\s*\(allowIncomplete\)\s*\{\s*autoSubmitTriggeredRef\.current\s*=\s*false/)
   assert.match(
@@ -2537,7 +2556,10 @@ test('M4: executeTurnUploadAndSubmit forwards timestampsWhisper, concurrent save
   }
 })
 
-test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscriptEdit state on upload error, forwards timestampsJson, and locks immediately on isKioskLocked / 409 TICKET_LOCKED', async () => {
+test('M4: single attempt mic disconnect cannot request or consume an extra recording', () => exerciseMicDisconnect(0))
+test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscriptEdit state on upload error, forwards timestampsJson, and locks immediately on isKioskLocked / 409 TICKET_LOCKED', () => exerciseMicDisconnect(1))
+
+async function exerciseMicDisconnect(maxReRecordings) {
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
   const App = require('../node_modules/.tmp/test-dist/App.js').default
@@ -2858,7 +2880,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
       const { incident } = JSON.parse(init.body)
       if (incident) recoveryRequests.push(incident)
       return jsonResponse({ ticketId: 't-m4', status: 'IN_PROGRESS', pendingCount: 0, lastSyncAt: nowIso,
-        incidents: incident ? [{ ...incident, status: 'RECORDING_GRANTED' }] : [] })
+        incidents: [] })
     }
     if (urlStr.endsWith('/auth/kiosk/password-login')) {
       return jsonResponse({
@@ -2897,6 +2919,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
         questions: [
           {
             questionId: 'q1',
+            maxReRecordings,
             orderIndex: 1,
             title: 'DIP',
             content: 'Explain DIP',
@@ -3089,26 +3112,24 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
       await new Promise((r) => setTimeout(r, 15))
     })
     assert.match(container.textContent, /Microphone bị ngắt kết nối đột ngột/)
-
-    // Reconnecting must not silently issue a new single-attempt recording.
+    // With a spare turn, reconnecting still requires an explicit choice.
     await act(async () => {
       const record = findButton(container, 'Ghi âm')
       if (record && !record.disabled) clickEl(record)
       await new Promise((r) => setTimeout(r, 30))
     })
-    assert.ok(findButton(container, 'Yêu cầu giám thị hỗ trợ'))
     assert.equal(getUserMediaCount, countBeforeDisconnect)
     assert.equal(submittedAnswers.length, 0)
+    assert.equal(recoveryRequests.length, 0)
+    assert.ok(!findButton(container, 'Yêu cầu giám thị hỗ trợ'))
+    if (!maxReRecordings) {
+      assert.match(container.textContent, /Hết lượt ghi âm/)
+      assert.ok(!findButton(container, 'Dùng lượt tiếp theo'))
+      return
+    }
+    assert.ok(findButton(container, 'Dùng lượt tiếp theo'))
     await act(async () => {
-      clickEl(findButton(container, 'Yêu cầu giám thị hỗ trợ'))
-      await new Promise((r) => setTimeout(r, 25))
-    })
-    assert.equal(recoveryRequests.length, 1)
-    assert.equal(recoveryRequests[0].kind, 'RECORDING_INTERRUPTED')
-    assert.equal(recoveryRequests[0].questionId, 'q1')
-    assert.ok(recoveryRequests[0].captureId)
-    await act(async () => {
-      clickEl(findButton(container, 'Dùng lượt được cấp'))
+      clickEl(findButton(container, 'Dùng lượt tiếp theo'))
       await new Promise((r) => setTimeout(r, 1_550))
     })
     assert.equal(getUserMediaCount, countBeforeDisconnect + 1)
@@ -3188,7 +3209,7 @@ test('M4: App recovers from mid-exam mic disconnect, preserves VoiceWithTranscri
     delete globalThis.HTMLInputElement
     delete globalThis.HTMLTextAreaElement
   }
-})
+}
 
 test('M4 Iter2 Stress: Oes.WindowsAgent --watch 2000 --parent-pid exits cleanly with code 0 and empty stderr across staggered parent exits', async () => {
   const exeCandidates = [
@@ -3560,7 +3581,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
 
     const nowMs = Date.now()
     const nowIso = new Date(nowMs).toISOString()
-    const endIso = new Date(nowMs + (scenario === 'deadline-locked' ? 750 : 600_000)).toISOString()
+    const endIso = new Date(nowMs + (scenario === 'deadline-locked' ? 1600 : 600_000)).toISOString()
 
     globalThis.fetch = async (url, init = {}) => {
       const urlStr = String(url)
@@ -3817,7 +3838,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
         })
         // Wait for deadline auto-submit to fire while recording === true
         await act(async () => {
-          for (let i = 0; i < 60; i += 1) {
+          for (let i = 0; i < 100; i += 1) {
             await new Promise((r) => setTimeout(r, 40))
             if (container.textContent.includes('Phiên thi đã tạm dừng')) break
           }
@@ -4998,7 +5019,7 @@ test('encrypted take backups never enter the retry queue or overwrite the chosen
   }
 })
 
-test('local review stays offline during recovery and uploads only the selected audio at part confirmation', async () => {
+test('local review stays offline until the student confirms the selected audio', async () => {
   const previous = globalThis.indexedDB
   globalThis.indexedDB = createFakeIndexedDb()
   try {
@@ -5006,6 +5027,11 @@ test('local review stays offline during recovery and uploads only the selected a
     const draftKey = buildTurnDraftKey(ticket.id, 'q1', 0)
     const metadata = { ticketId: ticket.id, draftKey, questionId: 'q1', followUpIndex: 0,
       stage: 'RECORDED', createdAt: new Date().toISOString(), expectedRecordingCount: 0, reviewCount: 2, selectedTakeNumber: 1 }
+    const times = ['2026-01-01T12:00:00.000Z', '2026-01-01T12:02:00.000Z']
+    for (const [i, createdAt] of times.entries()) {
+      await saveTurnDraft({ metadata: { ...metadata, createdAt, reviewCount: i + 1, selectedTakeNumber: undefined },
+        audio: new Blob([i ? 'second' : 'first']) })
+    }
     await saveTurnDraft({ metadata, audio: new Blob(['first']) })
     const uploads = []
     const answers = []
@@ -5016,12 +5042,14 @@ test('local review stays offline during recovery and uploads only the selected a
     }
     await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true })
     assert.equal(uploads.length, 0)
+    await saveTurnDraft({ metadata: { ...metadata, queued: true }, audio: new Blob(['first']) })
     await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: false })
     assert.deepEqual(uploads, ['first'])
     assert.equal(answers.length, 1)
     assert.equal(answers[0].confirmedTakeNumber, 1)
     assert.equal(answers[0].localRecordingCount, 2)
     assert.equal(answers[0].enableTakeSelection, undefined)
+    assert.deepEqual(answers[0].localTakeTimesUtc, times)
   } finally { globalThis.indexedDB = previous }
 })
 

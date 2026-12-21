@@ -87,6 +87,19 @@ try {
       await new Promise(resolve => setTimeout(resolve, 250))
     }
     await audioWriter.flush()
+    // The audio clock is now running. Persist a separate, short word before the same crash.
+    const word = await startEvidenceAudioRecorder({
+      stream: destination.stream,
+      metadata: { ...writer.metadata, captureId: 'short-word', ticketId: 'word-ticket', priorCount: 0 },
+      repository: journal.recordingEvidenceRepository,
+    })
+    window.shortWord = word
+    const wordDeadline = performance.now() + 5000
+    while (performance.now() < wordDeadline) {
+      const [summary] = await journal.listRecordingEvidenceSummaries('word-ticket', 'test-device')
+      if (summary.chunkCount >= 3) break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
     window.keepRecordingAlive = { session, oscillator, audioContext, audioWriter }
     // Intentionally omit stop(), as happens if the recording process disappears.
   })
@@ -124,6 +137,16 @@ try {
   assert.ok(recoveredAudio.chunks > 0)
   assert.equal(recoveredAudio.state, 'RECORDING')
   check('real MediaRecorder WebM chunks remain decodable after renderer crash and process restart')
+
+  const shortWord = await page.evaluate(async () => {
+    const { listRecordingEvidenceSummaries } = await import('/src/services/recording-journal.ts')
+    const { decodeRecoveredAudio } = await import('/src/services/recording-recovery.ts')
+    const [summary] = await listRecordingEvidenceSummaries('word-ticket', 'test-device')
+    const word = await decodeRecoveredAudio(summary, true)
+    return { ms: word?.durationMs, ordinary: Boolean(await decodeRecoveredAudio(summary)) }
+  })
+  assert.ok(shortWord.ms >= 300 && shortWord.ms < 1500 && !shortWord.ordinary)
+  check('short word survives restart without relaxing the ordinary answer duration guard')
 
   const recovery = await page.evaluate(async () => {
     const journal = await import('/src/services/recording-journal.ts')
@@ -314,6 +337,39 @@ try {
   })
   assert.equal(missingChunk, true)
   check('missing chunks in interrupted captures are detected by the atomically committed manifest')
+  const receiptTime = Date.parse('2026-12-20T10:00:00Z')
+  const reconciled = await page.evaluate(async now => {
+    const receipts = await import('/src/services/submission-receipts.ts')
+    for (const id of ['final', 'blocked', 'pending']) {
+      await receipts.recordAnswerReceipt(id, id + ':q:root:0', 'test-hash', 'submission-' + id)
+    }
+    await new Promise((resolve, reject) => {
+      const req = indexedDB.open('oral-exam-desktop-kiosk')
+      req.onerror = () => reject(req.error)
+      req.onsuccess = () => {
+        const tx = req.result.transaction('encrypted-drafts', 'readwrite')
+        tx.objectStore('encrypted-drafts').put({ id: 'blocked' })
+        tx.oncomplete = () => { req.result.close(); resolve() }
+        tx.onabort = () => reject(tx.error)
+      }
+    })
+    return [
+      await receipts.reconcileSubmission('final', now, false),
+      await receipts.reconcileSubmission('blocked', now, false),
+      await receipts.reconcileSubmission('pending', now, true),
+    ]
+  }, receiptTime)
+  assert.deepEqual(reconciled, [true, false, false])
+  await context.close()
+  page = await launch()
+  const pruned = await page.evaluate(async now => {
+    const { pruneSubmissionReceipts } = await import('/src/services/submission-receipts.ts')
+    const deadline = now + 7 * 86_400_000
+    return [await pruneSubmissionReceipts(deadline - 1), await pruneSubmissionReceipts(deadline),
+      await pruneSubmissionReceipts(deadline + 1)]
+  }, receiptTime)
+  assert.deepEqual(pruned, [0, 2, 0])
+  check('only reconciled receipts expire at seven days across a Chromium restart')
   assert.deepEqual(errors, [])
   console.log(`${passed}/${passed} browser recording journal checks passed. Disposable profile: ${profilePath}`)
 } finally {

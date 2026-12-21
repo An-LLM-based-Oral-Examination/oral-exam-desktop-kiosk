@@ -11,6 +11,7 @@ export function sectionEntries(
   submitted: ReadonlySet<string>,
   slotIds: string[] = [],
   pending?: (id: string, item?: string) => boolean,
+  syncing?: (id: string, item?: string) => boolean,
 ) {
   const order = new Map(slotIds.map((id, i) => [id, i + 1]))
   const sorted = [...questions].sort((a, b) => a.orderIndex - b.orderIndex).flatMap(question => {
@@ -20,6 +21,7 @@ export function sectionEntries(
     order.set(key, slot)
     const ids = items?.length ? [...items].sort((a, b) => a.orderIndex - b.orderIndex).map(item => item.id) : [undefined]
     return ids.map(itemId => ({
+      ...(syncing?.(questionId, itemId) ? { syncing: true } : {}),
       ...(pending?.(questionId, itemId) ? { pending: true } : {}),
       slot, questionId, itemId, saved: itemId ? submitted.has(itemId) : completed.includes(questionId),
     }))
@@ -104,9 +106,16 @@ export function SectionNavigation({ entries, active, disabled, onSelect, showIte
 
 export function SectionReview({ entries }: { entries: Entries }) {
   const t = useExamText()
-  const pending = byTask(entries.filter(entry => !entry.saved && entry.pending))
-  const unanswered = byTask(entries.filter(entry => !entry.saved && !entry.pending))
+  const syncing = byTask(entries.filter(entry => !entry.saved && entry.syncing))
+  const pending = byTask(entries.filter(entry => !entry.saved && !entry.syncing && entry.pending))
+  const unanswered = byTask(entries.filter(entry => !entry.saved && !entry.syncing && !entry.pending))
   return <>
+    {syncing.length > 0 && <div className="task-unanswered task-pending">
+      <strong>{t('Đã lưu trên máy, chờ đồng bộ', 'Saved locally, awaiting sync')}</strong>
+      {syncing.map(([slot, group]) => <div key={slot}>
+        <span>{t('Bài', 'Task')} {slot}</span> {t('Câu', 'Question')} {group.map(entry => entry.number).join(', ')}
+      </div>)}
+    </div>}
     {pending.length > 0 && <div className="task-unanswered task-pending">
       <strong>{t('Câu chờ xác nhận', 'Pending confirmation')}</strong>
       {pending.map(([slot, group]) => <div key={slot}>

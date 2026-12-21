@@ -14,8 +14,10 @@ import {
   deletePendingAntiCheatLog,
   deleteTurnDraft,
   takeBackupKey,
+  loadLocalTakeTimes,
   loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
+  isUnconfirmedTake,
   saveTurnDraft,
 } from './offline-draft'
 import type {
@@ -33,7 +35,7 @@ import type {
   TurnDraftStage,
 } from '../types/offline-draft.types'
 import { retryOnce, sha256HexAndBase64 } from '../utils/crypto'
-import { supportsTakeSelection } from '../utils/recording-policy'
+import { hasLegacySelection } from '../utils/recording-policy'
 import { resolveQuestionPolicy } from '../utils/question-policy'
 import { waitForDevelopmentDelay } from '../utils/development-delay'
 
@@ -91,7 +93,7 @@ export interface FlushPendingTurnDraftsParams {
   >
   ticket: StudentWorkstationTicket
   queuedOnly?: boolean
-  includeReviewDrafts?: boolean
+  onlySectionId?: string
   onAccepted?: (draft: TurnDraft, answer: SubmitQuestionAnswerResponse) => void
   onTakeAccepted?: (key: string, count: number, audio: Blob) => void
   requestFollowUp: boolean
@@ -217,6 +219,7 @@ export async function executeTurnUploadAndSubmit({
   nowMs = Date.now(),
   resume,
 }: ExecuteTurnUploadAndSubmitParams): Promise<SubmitQuestionAnswerResponse> {
+  if (resume && isUnconfirmedTake(resume)) throw new Error('Recording confirmation required')
   await waitForDevelopmentDelay(
     developmentMode,
     developmentTurnSyncDelayMs,
@@ -262,7 +265,7 @@ export async function executeTurnUploadAndSubmit({
   }
 
   const localCount = resume?.reviewCount
-  const enableTakeSelection = !localCount && supportsTakeSelection(question, followUpIndex)
+  const legacySelection = !localCount && hasLegacySelection(question, questionItemId, followUpIndex)
     && (resume?.expectedRecordingCount ?? 0) > 0
   const saveStage = async (key = draftKey) => {
     const nowIso = new Date(Date.now()).toISOString()
@@ -353,10 +356,10 @@ export async function executeTurnUploadAndSubmit({
       await saveStage()
     }
 
+    const localTakeTimesUtc = localCount ? await loadLocalTakeTimes(ticket.id, draftKey, localCount).catch(() => undefined) : undefined
     const response = await retryOnce(() =>
       apiClient.submitQuestionAnswer(ticket.id, questionId, {
-        ...(localCount ? { localRecordingCount: localCount, confirmedTakeNumber: resume?.selectedTakeNumber ?? localCount }
-          : enableTakeSelection ? { enableTakeSelection } : {}),
+        ...(localCount ? { localRecordingCount: localCount, confirmedTakeNumber: resume?.selectedTakeNumber ?? localCount, localTakeTimesUtc } : {}),
         followUpIndex,
         parentSubmissionId,
         questionItemId,
@@ -370,7 +373,7 @@ export async function executeTurnUploadAndSubmit({
         recordingLeaseToken,
       }),
       // A replacement already has a durable upload. Reuse that same lease after a short disconnect.
-      enableTakeSelection ? 4000 : 600,
+      legacySelection ? 4000 : 600,
     )
 
     if (response.audioHashSha256 && response.audioHashSha256.toLowerCase() !== sha256) {
@@ -380,7 +383,7 @@ export async function executeTurnUploadAndSubmit({
         (response.questionItemId ?? null) !== (questionItemId ?? null)) throw new Error('Unexpected audio receipt')
     await recordAnswerReceipt(ticket.id, draftKey, digestPair.hex, response.submissionId)
     stage = 'ANSWER_SUBMITTED'
-    if (enableTakeSelection && response.recordingCount) {
+    if (legacySelection && response.recordingCount) {
       await saveStage(takeBackupKey(draftKey, response.recordingCount)).catch(() => undefined)
     }
     await deleteTurnDraft(draftKey)
@@ -406,7 +409,7 @@ export async function flushPendingTurnDraftsQueue({
   onTakeAccepted,
   onAccepted,
   queuedOnly,
-  includeReviewDrafts = false,
+  onlySectionId,
   nowMs = Date.now(),
   onDraftsCountChange,
   onByodConflict,
@@ -414,13 +417,14 @@ export async function flushPendingTurnDraftsQueue({
   onSectionLocked,
 }: FlushPendingTurnDraftsParams): Promise<void> {
   const drafts: TurnDraft[] = await loadTicketTurnDrafts(ticket.id)
-  onDraftsCountChange?.(drafts.length)
+  onDraftsCountChange?.(drafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
   if (drafts.length === 0) return
 
   for (const draft of drafts) {
     const { metadata, audio } = draft
+    if (onlySectionId && (metadata.sectionId ?? ticket.questions.find(q => q.questionId === metadata.questionId)?.sectionId) !== onlySectionId) continue
     if (queuedOnly && !metadata.queued) continue
-    if (metadata.reviewCount && requestFollowUp && !metadata.queued && !includeReviewDrafts) continue
+    if (isUnconfirmedTake(metadata)) continue
     if (audio.size === 0) {
       throw new Error('Empty recording · Vui lòng báo Giám thị.')
     }
@@ -473,14 +477,14 @@ export async function flushPendingTurnDraftsQueue({
           onAccepted?.(draft, { ...wasAccepted, ticketId: ticket.id, status: "RECORDED", canRequestFollowUp: false } as SubmitQuestionAnswerResponse)
           await deleteTurnDraft(metadata.draftKey)
           const remainingAfterReplay = await loadTicketTurnDrafts(ticket.id)
-          onDraftsCountChange?.(remainingAfterReplay.length)
+          onDraftsCountChange?.(remainingAfterReplay.filter(d => !isUnconfirmedTake(d.metadata)).length)
           continue
         }
       }
       if (isSectionLockedError(turnError)) {
         await onSectionLocked?.(metadata.sectionId ?? null, turnError)
         const remainingAfterLockedSection = await loadTicketTurnDrafts(ticket.id)
-        onDraftsCountChange?.(remainingAfterLockedSection.length)
+        onDraftsCountChange?.(remainingAfterLockedSection.filter(d => !isUnconfirmedTake(d.metadata)).length)
         continue
       }
       if (isSlotLockedError(turnError)) {
@@ -489,7 +493,7 @@ export async function flushPendingTurnDraftsQueue({
         // a later recovery flow can reconcile it without losing student evidence.
         await onSectionLocked?.(metadata.sectionId ?? null, turnError)
         const remainingAfterLockedSlot = await loadTicketTurnDrafts(ticket.id)
-        onDraftsCountChange?.(remainingAfterLockedSlot.length)
+        onDraftsCountChange?.(remainingAfterLockedSlot.filter(d => !isUnconfirmedTake(d.metadata)).length)
         continue
       }
       if (isTicketLockedError(turnError)) {
@@ -507,7 +511,7 @@ export async function flushPendingTurnDraftsQueue({
     )
 
     const question = ticket.questions.find((candidate) => candidate.questionId === metadata.questionId)
-    if (!metadata.reviewCount && supportsTakeSelection(question, metadata.followUpIndex) && answerResult.recordingCount) {
+    if (!metadata.reviewCount && hasLegacySelection(question, metadata.questionItemId ?? null, metadata.followUpIndex) && answerResult.recordingCount) {
       onTakeAccepted?.(metadata.draftKey, answerResult.recordingCount, audio)
       continue
     }
@@ -535,7 +539,7 @@ export async function flushPendingTurnDraftsQueue({
   }
 
   const remaining = await loadTicketTurnDrafts(ticket.id)
-  onDraftsCountChange?.(remaining.length)
+  onDraftsCountChange?.(remaining.filter(d => !isUnconfirmedTake(d.metadata)).length)
 }
 
 function extractServerBlurCount(response: ExamAntiCheatLogResponse): number | null {

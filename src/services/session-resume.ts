@@ -15,10 +15,7 @@ export function restoredGrant(report: RecoveryReport | undefined, entry: Recordi
   if (!entry || entry.state !== 'RECORDING' || report?.ticketId !== entry.metadata.ticketId) return
   return report.incidents.find(i =>
     i.captureId === entry.metadata.captureId &&
-    ((i.kind === 'SESSION_INTERRUPTED' && i.status === 'RESUMED' && i.canUseGrant === true) ||
-      ((i.kind === 'RECORDING_INTERRUPTED' || i.kind === 'RECORDING_REFUND') &&
-        i.status === 'RECORDING_GRANTED' &&
-        i.canUseGrant !== false)),
+    i.kind === 'SESSION_INTERRUPTED' && i.status === 'RESUMED' && i.canUseGrant === true,
   )?.id
 }
 
@@ -42,7 +39,7 @@ export async function awaitResume(
         show('blocked')
         return
       }
-      if (report.resumeState === 'ACTIVE' || report.resumeState === 'SYNC_ONLY') return report
+      if (report.resumeState === 'ACTIVE' || report.resumeState === 'SYNC_ONLY' || report.resumeState === 'SEALED_SYNC') return report
       if (report.resumeState === 'RESUME_READY' && report.resumeIncidentId && !requested) {
         requested = report.resumeIncidentId
         show('restoring')

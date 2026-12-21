@@ -14,6 +14,7 @@ interface Manifest {
   course: string | null
   startsAt: string
   pending: string[]
+  manualTimes?: [string, string][]
   schedule: RecoveryReport['offlineSections']
 }
 
@@ -59,32 +60,45 @@ async function commit(id: string, expected: string | undefined, row?: Row) {
 }
 
 export async function restoreParts(ticket: StudentWorkstationTicket, deviceId: string, nowMs: number) {
+  const manualTimes = new Map<string, string>()
   const row = await database(db => read(db, ticket.id))
-  if (!row) return { pending: new Set<string>(), revision: undefined }
+  if (!row) return { pending: new Set<string>(), revision: undefined, manualTimes }
   const data = await crypto.subtle.decrypt({
     name: 'AES-GCM', iv: row.iv, additionalData: identity(ticket, deviceId, row.revision),
   }, await getReceiptEncryptionKey(), row.ciphertext)
   const saved: Manifest = JSON.parse(new TextDecoder().decode(data))
   const pending = new Set<string>()
+  const times = new Map(saved.manualTimes)
+  const states = [...(ticket.sectionStates ?? [])].sort((a, b) => a.sectionOrderIndex - b.sectionOrderIndex)
+  let cursor: number | undefined
   for (const id of saved.pending) {
-    const section = ticket.sectionStates?.find(s => s.sectionId === id)
+    const index = states.findIndex(s => s.sectionId === id)
+    const section = states[index]
     if (!section) throw new Error('SECTION_NOT_FOUND')
-    // Fresh server state takes priority, including reschedules or extended deadlines.
     if (section.status === 'COMPLETED' || section.status === 'TIMED_OUT') continue
-    if (section.status !== 'IN_PROGRESS' || !section.deadlineUtc ||
+    // Never drop a sealed manual transition on restart, even if the server changed
+    // the deadline. Only the backend may reconcile its timestamp or reject it.
+    if (section.status !== 'IN_PROGRESS' && !(section.status === 'NOT_STARTED' && cursor === index)) break
+    const manual = times.get(id)
+    if (manual !== undefined) {
+      if (!Number.isFinite(Date.parse(manual))) throw new Error('INVALID_OFFLINE_TIMESTAMP')
+      manualTimes.set(id, manual)
+    } else if (cursor === undefined && !times.size && (!section.deadlineUtc ||
         !(nowMs >= Date.parse(section.deadlineUtc)) ||
-        !saved.schedule?.some(s => Date.parse(s.startsAt) === Date.parse(section.deadlineUtc!))) continue
+        !saved.schedule?.some(s => Date.parse(s.startsAt) === Date.parse(section.deadlineUtc!)))) break
     pending.add(id)
+    cursor = index + 1
   }
   if (!pending.size) {
     await commit(ticket.id, row.revision)
-    return { pending, revision: undefined }
+    return { pending, revision: undefined, manualTimes }
   }
-  return { pending, revision: row.revision }
+  return { pending, revision: row.revision, manualTimes }
 }
 
 export async function persistParts(ticket: StudentWorkstationTicket, deviceId: string,
-  pending: Set<string>, report: RecoveryReport | undefined, expected: string | undefined) {
+  pending: Set<string>, report: RecoveryReport | undefined, expected: string | undefined,
+  manualTimes = new Map<string, string>()) {
   if (!pending.size) {
     if (expected) await commit(ticket.id, expected)
     return undefined
@@ -93,7 +107,8 @@ export async function persistParts(ticket: StudentWorkstationTicket, deviceId: s
     throw new Error('OFFLINE_SCHEDULE_REQUIRED')
   const manifest: Manifest = {
     shift: ticket.shiftId, startsAt: ticket.startTime, course: ticket.courseCode ?? null,
-    pending: [...pending], schedule: report.offlineSections.map(({ sectionId, startsAt, deadlineUtc }) =>
+    pending: [...pending], manualTimes: [...manualTimes].filter(([id]) => pending.has(id)),
+    schedule: report.offlineSections.map(({ sectionId, startsAt, deadlineUtc }) =>
       ({ sectionId, startsAt, deadlineUtc })),
   }
   const revision = crypto.randomUUID()

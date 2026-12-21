@@ -17,6 +17,7 @@ interface WritingAnswerPanelProps {
   busy: boolean
   finalizing: boolean
   submitted: boolean
+  sealed?: boolean
   syncState?: 'local' | 'syncing' | 'synced'
   saveMessage?: string
   savingLocal?: boolean
@@ -28,13 +29,14 @@ interface WritingAnswerPanelProps {
   onSubmit: () => void
 }
 
-export function WritingAnswerPanel({ historyManager, historyKey = '', value, authoringConfigJson, transitioning, busy, finalizing, submitted, syncState = 'local', saveMessage = '', savingLocal = false, onSaveLocal, recovering = false, recoveryFailed = false, onRetryRecovery, onChange, onSubmit }: WritingAnswerPanelProps) {
+export function WritingAnswerPanel({ historyManager, historyKey = '', value, authoringConfigJson, transitioning, busy, finalizing, submitted, sealed = false, syncState = 'local', saveMessage = '', savingLocal = false, onSaveLocal, recovering = false, recoveryFailed = false, onRetryRecovery, onChange, onSubmit }: WritingAnswerPanelProps) {
   const t = useExamText()
   const editor = useRef<HTMLTextAreaElement>(null)
   const [fallback] = useState(() => new WritingHistoryManager())
   const manager = historyManager ?? fallback
   const history = manager.status(historyKey, value)
-  const locked = transitioning || finalizing || submitted || recovering || recoveryFailed
+  const locked = transitioning || finalizing || submitted || sealed || recovering || recoveryFailed
+  const editingDraft = !submitted && !sealed && !recovering && !recoveryFailed
   const before = useRef<ReturnType<typeof snapshot> | null>(null)
   const restore = useRef<ReturnType<typeof snapshot> | null>(null)
 
@@ -129,20 +131,26 @@ export function WritingAnswerPanel({ historyManager, historyKey = '', value, aut
         aria-label={t('Nội dung bài viết', 'Essay text')} />
       <div className="v41-writing-actions">
         <button className="btn btn-secondary" type="button" onClick={onSaveLocal}
-          disabled={!onSaveLocal || savingLocal || busy || finalizing || submitted || recovering || recoveryFailed}>
+          disabled={!onSaveLocal || savingLocal || busy || locked}>
           {savingLocal ? t('Đang lưu…', 'Saving…') : t('Lưu bản nháp', 'Save draft')}
         </button>
         <button className="practice-primary-btn" type="button"
-          disabled={busy || finalizing || submitted || recovering || recoveryFailed || !value.trim()} onClick={onSubmit}>
-          {submitted ? t('Đã nộp bài viết', 'Essay submitted') : finalizing || busy ? t('Đang nộp…', 'Submitting…') : t('Hoàn thành bài viết →', 'Finish essay →')}
+          disabled={busy || locked || !value.trim()} onClick={onSubmit}>
+          {submitted ? t('Đã nộp bài viết', 'Essay submitted')
+            : sealed ? t('Đã lưu trên máy', 'Saved on this device')
+            : finalizing ? t('Đang nộp…', 'Submitting…')
+            : t('Hoàn thành bài viết →', 'Finish essay →')}
         </button>
       </div>
       <div className="essay-feedback">
         {recovering ? <p role="status">{t('Đang khôi phục bài viết đã lưu trên máy.', 'Restoring your local draft.')}</p> : null}
         {recoveryFailed ? <div role="alert"><p>{t('Chưa đọc được bài viết đã lưu trên máy. Dữ liệu hiện có chưa bị thay đổi.', 'Unable to read your local draft. Your existing data is unchanged.')}</p>
           <button type="button" className="btn btn-ghost" onClick={onRetryRecovery}>{t('Thử khôi phục lại', 'Retry recovery')}</button></div> : null}
-        {saveMessage ? <p role="status" aria-live="polite">{saveMessage}</p> : null}
-        {!recovering && !recoveryFailed && !submitted && (value.trim() || syncState !== "local") ? <p className={`exam-writing-sync is-${syncState}`} role="status">
+        {sealed && !submitted && !recovering && !recoveryFailed && <p role="status">
+          {t('Bài viết đã khóa và sẽ tự động gửi. Bạn có thể tiếp tục làm bài.', 'Your essay is locked and will be sent automatically. You can continue.')}
+        </p>}
+        {editingDraft && saveMessage ? <p role="status" aria-live="polite">{saveMessage}</p> : null}
+        {editingDraft && (value.trim() || syncState !== "local") ? <p className={`exam-writing-sync is-${syncState}`} role="status">
           <span aria-hidden="true" />{syncState === 'synced' ? t('Bản nháp đã được đồng bộ.', 'Draft synced.') : syncState === 'syncing' ? t('Đang đồng bộ bản nháp…', 'Syncing draft…') : value.trim() ? t('Bản nháp có thay đổi chưa đồng bộ.', 'Your draft has unsynced changes.') : ''}
         </p> : null}
       </div>

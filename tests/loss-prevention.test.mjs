@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createFakeIndexedDb } from './helpers/fake-indexeddb.mjs'
-import { scheduleSnapshots, KeyedQueue, scheduledAdvance, resolveWritingSnapshot } from '../node_modules/.tmp/test-dist/services/loss-prevention.js'
-import { loadWritingDraft, saveWritingDraft, deleteWritingDraft } from '../node_modules/.tmp/test-dist/services/offline-draft.js'
+import { scheduleSnapshots, KeyedQueue, scheduledAdvance, manualAdvance, resolveWritingSnapshot } from '../node_modules/.tmp/test-dist/services/loss-prevention.js'
+import { checkLocalStorage, loadWritingDraft, saveWritingDraft, deleteWritingDraft } from '../node_modules/.tmp/test-dist/services/offline-draft.js'
 import { recordAnswerReceipt, reconcileSubmission, pruneSubmissionReceipts } from '../node_modules/.tmp/test-dist/services/submission-receipts.js'
 
 test('LOSS-02 persists continuous typing and cancels timers on scope changes', t => {
@@ -77,6 +77,28 @@ test('LOSS-16 rejects conflicting drafts and retains the latest deletion', () =>
   assert.throws(() => resolveWritingSnapshot(older, { ...newer, draftVersion: 1 }), /VERSION_CONFLICT/)
 })
 
+test('LOSS-15 low IndexedDB quota blocks preflight without deleting an unsent essay', async () => {
+  const previous = globalThis.indexedDB
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  globalThis.indexedDB = createFakeIndexedDb()
+  const quota = 64 * 1024 * 1024
+  let usage = quota - 1024
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, value: { storage: { estimate: async () => ({ quota, usage }) } },
+  })
+  try {
+    await saveWritingDraft({ ticketId: 'quota', questionId: 'q', draftVersion: 1, writtenAnswerText: 'pending' })
+    await assert.rejects(checkLocalStorage(), /Insufficient storage/)
+    usage = 0
+    await checkLocalStorage()
+    assert.equal((await loadWritingDraft('quota', 'q')).writtenAnswerText, 'pending')
+  } finally {
+    globalThis.indexedDB = previous
+    if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator)
+    else delete globalThis.navigator
+  }
+})
+
 test('LOSS-03/15 request success followed by transaction abort must not acknowledge a write', async () => {
   const db = createFakeIndexedDb()
   globalThis.indexedDB = {
@@ -121,7 +143,7 @@ test('Waiting screen describes a blocked submission without showing server error
   assert.match(translateExamMessage(toStudentMessage('Insufficient storage')),/not enough storage/)
 })
 
-test('LOSS-14 replacement consumes the interrupted attempt and exposes only one refundable capture', async () => {
+test('LOSS-14 unapproved replacement consumes a turn, V3 session recovery preserves the interrupted turn only', async () => {
   const { resolveCaptureRecovery } = await import('../node_modules/.tmp/test-dist/services/recording-recovery.js')
   const { recordingAnswerScopeKey } = await import('../node_modules/.tmp/test-dist/services/evidence-audio-recorder.js')
   const metadata = { ticketId: 't', questionId: 'q', questionItemId: 'word1', priorCount: 0, captureId: 'lost' }
@@ -131,41 +153,21 @@ test('LOSS-14 replacement consumes the interrupted attempt and exposes only one 
   entries.push({ state: 'STOPPED', metadata: { ...metadata, captureId: 'next', replacesCaptureId: 'lost' } })
   const replaced = resolveCaptureRecovery(entries, scope, 1, 2)
   assert.equal(replaced.remaining, 0)
-  assert.equal(replaced.refund.metadata.captureId, 'lost')
-  assert.equal(resolveCaptureRecovery(entries, recordingAnswerScopeKey({ ...metadata, questionItemId: 'word2' }), 0, 2).refund, undefined)
-  entries.push({ state: 'STOPPED', metadata: { ...metadata, captureId: 'last', priorCount: 1, grantedByIncidentId: 'lost' } })
-  assert.equal(resolveCaptureRecovery(entries, scope, 2, 2).refund, undefined)
-})
-
-test('P2-A13: refundedCaptureId blocks duplicate refund even when grantedByIncidentId is a distinct backend incident UUID', async () => {
-  const { resolveCaptureRecovery } = await import('../node_modules/.tmp/test-dist/services/recording-recovery.js')
-  const { recordingAnswerScopeKey } = await import('../node_modules/.tmp/test-dist/services/evidence-audio-recorder.js')
-  const metadata = { ticketId: 't-p2', questionId: 'q-p2', questionItemId: null, priorCount: 0, captureId: 'lost-cap' }
-  const scope = recordingAnswerScopeKey(metadata)
-  const entries = [
-    { state: 'RECORDING', metadata },
-    { state: 'STOPPED', metadata: { ...metadata, captureId: 'normal-cap', replacesCaptureId: 'lost-cap' } },
-  ]
-  assert.equal(resolveCaptureRecovery(entries, scope, 1, 2).refund?.metadata.captureId, 'lost-cap')
-
-  entries.push({
-    state: 'STOPPED',
-    metadata: {
-      ...metadata,
-      captureId: 'refunded-cap',
-      priorCount: 1,
-      grantedByIncidentId: 'incident-uuid-999',
-      refundedCaptureId: 'lost-cap',
-    },
-  })
-  assert.equal(resolveCaptureRecovery(entries, scope, 2, 2).refund, undefined)
+  assert.equal(replaced.candidate, undefined)
+  assert.equal(resolveCaptureRecovery(entries, recordingAnswerScopeKey({ ...metadata, questionItemId: 'word2' }), 0, 2).remaining, 2)
+  entries[1].metadata.grantedByIncidentId = 'resumed-session'
+  for (const [max, priorCount, left] of [[1,0,0], [2,0,1], [2,1,0]]) {
+    for (const entry of entries) entry.metadata.priorCount = priorCount
+    const afterReplacement = resolveCaptureRecovery(entries, scope, priorCount + 1, max)
+    assert.equal(afterReplacement.remaining, left)
+    assert.equal(afterReplacement.candidate, undefined)
+  }
 })
 
 test('P2-C06: toStudentMessage maps all recovery and lock error codes to clean Vietnamese messages', async () => {
   const { toStudentMessage } = await import('../node_modules/.tmp/test-dist/utils/student-message.js')
   const codes = [
     'INCIDENT_NOT_OPEN',
-    'RECORDING_GRANT_LIMIT_EXCEEDED',
     'SYNC_WINDOW_ACTIVE',
     'ANSWER_FINALIZED',
     'SESSION_WORKFLOW_REQUIRED',
@@ -195,4 +197,28 @@ test('P2-C06: toStudentMessage maps all recovery and lock error codes to clean V
     assert.equal(mapped.includes(code), false, `${code} must not leak raw error code`)
     assert.notEqual(mapped, code, `${code} must map to a localized Vietnamese message`)
   }
+})
+
+test('LOSS-05 manual offline finish starts next part now, with no carry or skipped parts', () => {
+  const iso = n => new Date(n * 1000).toISOString()
+  const ticket = { id:'t', activeSectionId:'a', examDeadlineUtc:iso(200),
+    sections:['a','b','c'].map(sectionId=>({sectionId})),
+    questions:[{sectionId:'b'},{sectionId:'c'}],
+    sectionStates:[{sectionId:'a',sectionOrderIndex:1,status:'IN_PROGRESS',startedAt:iso(1),deadlineUtc:iso(100)},
+      {sectionId:'b',sectionOrderIndex:2,status:'NOT_STARTED',allocatedSeconds:20},
+      {sectionId:'c',sectionOrderIndex:3,status:'NOT_STARTED',allocatedSeconds:40}] }
+  const b = {sectionId:'b',startsAt:iso(100),deadlineUtc:iso(120),allocatedSeconds:20,allowManualNext:true}
+  const c = {sectionId:'c',startsAt:iso(120),deadlineUtc:iso(160),allocatedSeconds:40,allowManualNext:true}
+  const grant = {ticketId:'t', offlineSections:[b,c]}
+  assert.equal(manualAdvance(ticket, grant, 0), null)
+  assert.equal(manualAdvance(ticket, grant, 100000), null)
+  assert.equal(manualAdvance(ticket, {...grant,offlineSections:[c]}, 2000), null)
+  assert.equal(manualAdvance(ticket, {...grant,offlineSections:[{...b,allowManualNext:false}]}, 2000), null)
+  assert.equal(manualAdvance({...ticket,sections:[{sectionId:'b',hasStrictSlotTimers:true}]}, grant, 2000), null)
+  const second = manualAdvance(ticket, grant, 2000)
+  assert.equal(second.sectionStates[0].completedAt,iso(2))
+  assert.equal(second.sectionStates[1].deadlineUtc,iso(22))
+  assert.equal(scheduledAdvance(second,grant,22000).sectionStates[2].deadlineUtc,iso(62))
+  assert.equal(manualAdvance(second,grant,3000).sectionStates[2].deadlineUtc,iso(43))
+  assert.equal(manualAdvance({...second,examDeadlineUtc:iso(29)},grant,3000).sectionStates[2].deadlineUtc,iso(29))
 })

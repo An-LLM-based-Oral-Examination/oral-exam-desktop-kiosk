@@ -98,3 +98,11 @@ test('SectionReview separates pending-confirmation takes from unanswered items w
   const htmlSaved = renderToStaticMarkup(createElement(SectionReview, { entries: savedPending }))
   assert.doesNotMatch(htmlSaved, /Câu chờ xác nhận|Câu chưa trả lời/)
 })
+
+test('a locally confirmed take awaiting sync is neither blank nor awaiting selection', () => {
+  const entries = sectionEntries([question], [], new Set(['a']), [], undefined, (_, item) => item === 'b')
+  const html = renderToStaticMarkup(createElement(SectionReview, { entries }))
+  assert.match(html, /chờ đồng bộ[\s\S]*Câu 2/)
+  assert.doesNotMatch(html, /Câu chờ xác nhận|Câu chưa trả lời/)
+  assert.equal(entries[1].saved, false)
+})
