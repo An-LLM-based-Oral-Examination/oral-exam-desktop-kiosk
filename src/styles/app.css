@@ -2856,6 +2856,53 @@ textarea:focus-visible {
   box-shadow: 0 24px 70px rgba(3, 13, 32, 0.32);
 }
 
+/* Anchor the title while longer recovery messages grow downwards. */
+.section-modal-backdrop.submission-overlay {
+  align-items: start;
+  padding-top: max(1.25rem, calc(50dvh - 5rem));
+  background: rgba(10, 29, 56, .56);
+}
+
+.section-modal.submission-wait {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .45rem 1rem;
+  width: min(100%, 28rem);
+  max-height: min(calc(100dvh - 2.5rem), calc(50dvh + 3.75rem));
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  box-shadow: 0 12px 42px #06193930;
+}
+
+.submission-wait .submission-indicator {
+  grid-row: 1 / 3;
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 50%;
+  background: #edf4ff;
+}
+
+.submission-indicator::before {
+  content: '';
+  width: 1.2rem;
+  height: 1.2rem;
+  border: 3px solid #bfd6fc;
+  border-top-color: #1858b9;
+  border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .submission-indicator::before { animation: submission-spin 1.2s linear infinite; }
+}
+
+@keyframes submission-spin { to { transform: rotate(360deg); } }
+
+.section-modal.submission-wait h2 { margin: 0; }
+.submission-wait > p { grid-column: 2; }
+.section-modal.submission-wait > p[role="alert"] { color: #a32918; }
+
 .section-modal h2 {
   margin: 0.35rem 0 0.65rem;
   color: #0f2854;

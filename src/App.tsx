@@ -5098,7 +5098,7 @@ function App() {
     setGeneratingFollowUp(false)
     sectionTransitionInFlightRef.current = true
     setBusy(true)
-    setError('')
+    if (waitingSince === null) setError('')
     try {
       if (completeQuestionPromiseRef.current) {
         await completeQuestionPromiseRef.current
@@ -5239,7 +5239,7 @@ function App() {
     submitInFlightRef.current = true
     recordingEpochRef.current += 1
     setBusy(true)
-    setError('')
+    if (waitingSince === null) setError('')
     setNotice('Đang kiểm tra và nộp bài thi. Vui lòng giữ nguyên màn hình…')
 
     try {
@@ -5570,6 +5570,7 @@ function App() {
   const studentSecurityWarning = toStudentMessage(securityWarning)
   const studentNotice = toStudentMessage(notice)
   const studentError = language === 'en' ? translateExamMessage(toStudentMessage(error)) : toStudentMessage(error)
+  const connectionError = /Connection lost|Mất kết nối/i.test(studentError)
   const activeStudentBanner = studentError
     ? { kind: 'error' as const, message: studentError }
     : studentSecurityWarning
@@ -5601,12 +5602,13 @@ function App() {
           </div>}
         </section>
       </div>}
-      {frozen && <div className="section-modal-backdrop" style={{ zIndex: 10000 }}>
-        <section className="section-modal" role="alertdialog" aria-modal="true">
-          <h2>{t('Đang chờ máy chủ xác nhận', 'Waiting for confirmation')}</h2>
-          <p>{!isOnline ? t('Mất kết nối. Bài sẽ tự gửi lại.', 'Offline. Your answers will be retried automatically.')
+      {frozen && <div className="section-modal-backdrop submission-overlay" style={{ zIndex: 10000 }}>
+        <section className="section-modal submission-wait" role="alertdialog" aria-modal="true" aria-labelledby="submission-title">
+          <span className="submission-indicator" aria-hidden="true" />
+          <h2 id="submission-title">{t('Đang chờ máy chủ xác nhận', 'Waiting for confirmation')}</h2>
+          <p role="status">{!isOnline || connectionError ? t('Mất kết nối. Bài sẽ tự gửi lại.', 'Offline. We’ll retry automatically when you reconnect.')
             : t('Đang đối soát bài làm. Vui lòng giữ màn hình này.', 'Checking your answers. Please keep this screen open.')}</p>
-          {studentError && <p role="alert">{studentError}</p>}
+          {studentError && !connectionError && <p role="alert">{studentError}</p>}
           {ticket?.resumeState === 'SEALED_SYNC' && isOnline && (
             <p>{clockNow >= (getExamDeadlineMs(ticket) ?? Infinity) + 120000
               ? t('Bài đã khóa. Vui lòng báo Giám thị để Khảo thí kiểm tra việc gửi trễ.', 'Answers locked. Notify your proctor so the exam office can review late delivery.')
