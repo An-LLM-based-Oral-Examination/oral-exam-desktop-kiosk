@@ -2,7 +2,7 @@
 
 ## V3 · Chốt bản ghi tại Desktop (1A, 2A, 3A)
 
-V3 kế thừa quyền khôi phục và bù giờ V2. Giám thị chuyển yêu cầu, Khảo thí quyết định. Không thay đổi hạn thi, quy tắc cấp lại lượt hay chấm phát âm trong đợt này.
+V3 kế thừa quyền khôi phục và bù giờ V2. Giám thị chuyển yêu cầu, Khảo thí quyết định. Quy tắc bù giờ, chốt lượt và gửi trễ theo biên bản tích hợp dưới đây.
 
 1. Kiểm kê điểm gọi, vé cũ, schema local. Chỉ thi chính thức trên Desktop. Web giữ luyện tập, tra cứu, giám sát và hậu kiểm.
 2. Ghi từng lượt trong IndexedDB mã hóa. Một lượt tự chốt, nhiều lượt chỉ gửi đáp án đã chọn. Giữ journal, hàng đợi, bằng chứng và ACK. Không tự chọn lại bản gần nhất khi khởi động.
@@ -10,6 +10,35 @@ V3 kế thừa quyền khôi phục và bù giờ V2. Giám thị chuyển yêu 
 4. Không mở lựa chọn phía server cho đáp án mới. Vé có lượt cũ chưa chốt được nghe, chọn và hoàn tất theo quyền cũ. Giữ hàng đợi pending_recording_deletions và bảo vệ cả file được duyệt gửi muộn.
 5. Kiểm thử LOSS 01–20 theo tiêu chí V2 bên dưới, phân biệt kiểm thử tự động từng lớp và E2E thiết bị. Kiểm tra hồi quy vé cũ, ACK thất lạc, gửi muộn, chốt một lần và chọn lượt trước.
 6. Trước phát hành phải kiểm kê client, lượt chưa chốt, vé và nhật ký production, chuyển giữa các ca. Chỉ gỡ nhánh tương thích sau khi mọi phiên cũ đã đối soát, có sao lưu và hết thời gian rollback. Migration xóa recording_takes là đợt riêng, chưa được phép thực hiện trong V3.
+
+### Tích hợp develop ngày 21/12/2026
+
+Kiểm tra trên local với PEN401 mẫu, Electron dùng mic mô phỏng, Chromium chạy Giám thị và Khảo thí. Mỗi ca có một sinh viên. Các ca kiểm tra phần mềm dùng dữ liệu riêng. Các mục ghi “tự động” chỉ được kiểm tra ở lớp ghi trong bảng, chưa nghiệm thu trên thiết bị thật.
+
+| LOSS | Phạm vi kiểm tra | Kết quả |
+|---|---|---|
+| 01 | E2E và Chromium | Tắt Electron khi đang ghi, mở lại có bản dở và lượt thay thế sau duyệt. |
+| 02 | E2E | Gõ liên tục và dừng gõ tạo các phiên bản nháp riêng. |
+| 03 | E2E | Hủy giao dịch IndexedDB sau khi ghi, UI báo lỗi, lưu lại thành công. |
+| 04 | E2E | Chọn lượt 1 trong 2, một đáp án trên máy chủ. Lượt đơn tự chốt. |
+| 05 | Tự động, section-journal | Lịch offline, cô lập và phát lại. E2E chuyển phần thủ công sau khi nối mạng. Chưa chạy xuyên màn hình khi phần tự hết giờ offline và còn phần tiếp theo. |
+| 06 | E2E | Hai lượt chưa Confirm khi hết giờ chỉ còn bằng chứng mã hóa. Không có yêu cầu gửi audio hoặc file chấm. |
+| 07 | E2E | Chưa nhận đủ thì giữ màn hình chờ. Hai trang quản lý chưa cho chốt ca. |
+| 08 | E2E và Chromium | Khởi động lại vẫn còn bản Writing niêm phong. Kiểm thử tự động phát hiện dữ liệu hỏng. |
+| 09 | E2E và API | Bản trùng máy chủ nộp được trong 120 giây. Bản 68 ký tự chưa đồng bộ chỉ nộp sau khi Khảo thí duyệt. |
+| 10 | Tự động, API và journal | Ràng buộc thiết bị và vé. Chưa thử hai laptop. |
+| 11 | E2E và tự động | Roleplay gửi sau xác nhận, next-followup trả HTTP 200. Chưa nghiệm thu nội dung AI thật. |
+| 12 | E2E và giao dịch | Cắt phản hồi thành công lần đầu, hai HTTP 200 cùng một đáp án. |
+| 13 | E2E và Web | Mất cập nhật sau 45 giây, hết chờ khi nhận đủ. Web hiển thị sau lần lấy trạng thái tiếp theo. 24 ghế bằng dữ liệu mô phỏng. |
+| 14 | E2E và API | Giám thị chuyển, Khảo thí duyệt, ca thử bù 28 giây. Kiểm thử đồng hồ xác nhận 16 phút khi có bằng chứng và 15 phút khi tính từ lúc chuyển. Chặn lấn ca sau. |
+| 15 | E2E mô phỏng | Ném QuotaExceededError, bản cũ còn nguyên, ghi lại thành công. |
+| 16 | Tự động, API và Desktop | Đối soát khác nội dung cùng phiên bản và nháp cũ. |
+| 17 | E2E và API | Đúng vai trò xử lý sự cố, kiểm thử quyền và nhật ký ở backend. |
+| 18 | Tự động, Chromium | Dọn theo biên nhận, giữ bằng chứng chưa đối soát. Không chờ bảy ngày thực. |
+| 19 | E2E và tự động | Xóa hết offline thành bản 5 rỗng, viết lại, bản cuối 7 dài 48 ký tự tới máy chủ. |
+| 20 | Tự động, Desktop | Kết quả bất đồng bộ cũ không ghi sang vé, câu hoặc lượt khác. |
+
+Sau khi mở lại, SEALED_SYNC chỉ chờ giao bài. SYNC_ONLY dành cho vé đã hoàn thành mọi phần. Hai màn hình quản lý chấp nhận cả hai trạng thái. Không dựa riêng vào header của Desktop để phê duyệt dữ liệu trễ. Không thay đổi bảng production.
 
 ### Kết quả hồi quy V3 ngày 20/12/2026
 
