@@ -13,8 +13,13 @@ export function latestInterruption(entries: RecordingEvidenceSummary[]) {
 
 export function restoredGrant(report: RecoveryReport | undefined, entry: RecordingEvidenceSummary | undefined) {
   if (!entry || entry.state !== 'RECORDING' || report?.ticketId !== entry.metadata.ticketId) return
-  return report.incidents.find(i => i.kind === 'SESSION_INTERRUPTED' && i.status === 'RESUMED' &&
-    i.captureId === entry.metadata.captureId && i.canUseGrant === true)?.id
+  return report.incidents.find(i =>
+    i.captureId === entry.metadata.captureId &&
+    ((i.kind === 'SESSION_INTERRUPTED' && i.status === 'RESUMED' && i.canUseGrant === true) ||
+      ((i.kind === 'RECORDING_INTERRUPTED' || i.kind === 'RECORDING_REFUND') &&
+        i.status === 'RECORDING_GRANTED' &&
+        i.canUseGrant !== false)),
+  )?.id
 }
 
 // Reuse the same report ID after a lost response. Poll serially so an older HOLD cannot overtake approval.
@@ -37,7 +42,7 @@ export async function awaitResume(
         show('blocked')
         return
       }
-      if (report.resumeState === 'ACTIVE' && requested) return report
+      if (report.resumeState === 'ACTIVE' || report.resumeState === 'SYNC_ONLY') return report
       if (report.resumeState === 'RESUME_READY' && report.resumeIncidentId && !requested) {
         requested = report.resumeIncidentId
         show('restoring')

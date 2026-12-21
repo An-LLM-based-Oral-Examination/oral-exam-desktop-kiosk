@@ -272,7 +272,7 @@ export interface RecoveryIncident {
   detectedAt: string
 }
 export interface RecoveryReport {
-  resumeState?: 'ACTIVE' | 'HOLD' | 'RESUME_READY' | 'BLOCKED' | null
+  resumeState?: 'ACTIVE' | 'HOLD' | 'RESUME_READY' | 'BLOCKED' | 'SYNC_ONLY' | null
   resumeIncidentId?: string | null
   compensationSeconds?: number
   offlineSections?: { sectionId: string; startsAt: string; deadlineUtc: string }[]
@@ -1436,6 +1436,7 @@ function normalizeDirectVerificationStatus(value: unknown): 'NONE' | 'PENDING' |
 function normalizeTicket(payload: unknown): StudentWorkstationTicket {
   const record = unwrapRecord(payload, 'Vé thi tại máy trạm không hợp lệ.')
   const examStartedAt = nullableString(record, 'examStartedAt')
+  const resumeState = nullableString(record, 'resumeState')
   const questionsValue = record.questions
   const questions = Array.isArray(questionsValue)
     ? questionsValue.map((value) => {
@@ -1470,7 +1471,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
                 }
               }) : [],
           content: audioOnly || (wordReading && Array.isArray(question.items) && question.items.length &&
-            !(typeof question.content === 'string' && /\[\d+:[A-Za-z'-]*_+\]/.test(question.content))) ? '' : (examStartedAt ? requiredString : requiredStringAllowEmpty)(
+            !(typeof question.content === 'string' && /\[\d+:[A-Za-z'-]*_+\]/.test(question.content))) ? '' : ((examStartedAt && resumeState !== 'SYNC_ONLY') ? requiredString : requiredStringAllowEmpty)(
             question, 'content', 'Câu hỏi thiếu nội dung.',
           ),
           bloomLevel: requiredString(question, 'bloomLevel', 'Câu hỏi thiếu Bloom.'),
@@ -1564,7 +1565,8 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     examAttemptType: nullableString(record, 'examAttemptType'),
     followUps: normalizeFollowUps(record.followUps),
     sessionSetId: nullableString(record, 'sessionSetId'),
-    resumeState: nullableString(record, 'resumeState'),
+    resumeState,
+    compensatedSeconds: optionalNumber(record, 'compensatedSeconds') ?? 0,
     examStartedAt,
     examDeadlineUtc: nullableString(record, 'examDeadlineUtc'),
     remainingExamSeconds: optionalNumber(record, 'remainingExamSeconds') ?? null,

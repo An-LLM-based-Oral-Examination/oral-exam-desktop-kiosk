@@ -652,7 +652,7 @@ export function ExamScreen({
     : <PenPrompt kind={kind} content={question.content} dialogue={(reading || (question.archetypeCode === 'STIMULUS_MULTI_ORAL' && kind !== 'LISTENING_SPEAKING' && kind !== 'CUE_CARD_MULTI')) && presentation.textFormat === 'dialogue'} />
 
   const passage = passageCloze && <div className="passage-cloze" lang="en">
-    {question.content.split(/\r?\n[ \t]*\r?\n/).map((text,part)=>
+    {question.content.trim().split(/\r?\n[ \t]*\r?\n/).map((text,part)=>
       <p key={part}>{text.split(/(\[\d+:[A-Za-z'-]*_+\])/).map(segment=>{
         const match = /^\[(\d+):([A-Za-z'-]*_+)\]$/.exec(segment)
         if (!match) return segment
@@ -1012,23 +1012,28 @@ export function ExamScreen({
       {conflict?.key === writingRecoveryKey && !currentQuestionCompleted && <div className="section-modal-backdrop">
         <div className="section-modal" role="dialog" aria-modal="true" aria-labelledby="conflict-title" tabIndex={-1}>
           <h2 id="conflict-title">{t('Chọn bản nháp để tiếp tục', 'Choose a draft to continue')}</h2>
-          {(['local', 'remote'] as const).map(origin => <div key={origin}>
-            <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '22vh', overflowY: 'auto' }}>
-              {conflict[origin] || t('(Bản trống)', '(Empty draft)')}
-            </p>
-            <button type="button" disabled={busy || savingWritingLocal || writingTransition || !onSaveWritingLocal}
-              onClick={async () => {
-                setSavingWritingLocal(true)
-                try {
-                  await onSaveWritingLocal?.(conflict[origin], conflict.version)
-                  if (writingSaveScopeRef.current === conflict.key) setWritingRecoveryAttempt(n => n + 1)
-                } catch {
-                  setWritingSaveMessage(t('Chưa lưu được. Hãy báo giám thị.', 'Save failed. Notify your proctor.'))
-                } finally { setSavingWritingLocal(false) }
-              }}>
-              {origin === 'local' ? t('Dùng bản trên máy', 'Use device draft') : t('Dùng bản trên máy chủ', 'Use server draft')}
-            </button>
-          </div>)}
+          <div className="draft-conflict-list">
+            {(['local', 'remote'] as const).map(origin => <div key={origin} className="draft-conflict-option">
+              <p>
+                {conflict[origin] || t('(Bản trống)', '(Empty draft)')}
+              </p>
+              <button
+                type="button"
+                className={origin === 'local' ? 'btn btn-primary' : 'btn btn-secondary'}
+                disabled={busy || savingWritingLocal || writingTransition || !onSaveWritingLocal}
+                onClick={async () => {
+                  setSavingWritingLocal(true)
+                  try {
+                    await onSaveWritingLocal?.(conflict[origin], conflict.version)
+                    if (writingSaveScopeRef.current === conflict.key) setWritingRecoveryAttempt(n => n + 1)
+                  } catch {
+                    setWritingSaveMessage(t('Chưa lưu được. Hãy báo giám thị.', 'Save failed. Notify your proctor.'))
+                  } finally { setSavingWritingLocal(false) }
+                }}>
+                {origin === 'local' ? t('Dùng bản trên máy', 'Use device draft') : t('Dùng bản trên máy chủ', 'Use server draft')}
+              </button>
+            </div>)}
+          </div>
           {writingSaveMessage && <p role="alert">{writingSaveMessage}</p>}
         </div>
       </div>}

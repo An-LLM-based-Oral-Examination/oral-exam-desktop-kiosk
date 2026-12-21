@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { createFakeIndexedDb } from './helpers/fake-indexeddb.mjs'
 
 const require = createRequire(import.meta.url)
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { RecordingReview } = require('../node_modules/.tmp/test-dist/components/RecordingReview.js')
+const { RecordingRecoveryPanel } = require('../node_modules/.tmp/test-dist/components/RecordingRecoveryPanel.js')
 const { recordingPolicy } = require('../node_modules/.tmp/test-dist/utils/recording-policy.js')
+const { buildTurnDraftKey, loadTicketTurnDrafts, saveTurnDraft } = require('../node_modules/.tmp/test-dist/services/offline-draft.js')
+const { flushPendingTurnDraftsQueue } = require('../node_modules/.tmp/test-dist/services/turn-sync.js')
 
 const server = {
   questionItemId: 'target', recordingCount: 2, selectedTakeNumber: 1,
@@ -84,4 +92,139 @@ test('roleplay can choose a local take before sending but never edit a sent turn
   assert.match(render(selected), /Gửi câu trả lời/)
   assert.doesNotMatch(render(selected), /take-finalize/)
   assert.equal(recordingPolicy(q, null, 1, true, draft).canChoose, false)
+})
+
+test('DK-01: ACTIVE resumeState allows proctor help and refund controls, while HOLD/SYNC_ONLY stay sessionControlled', () => {
+  const summary = {
+    state: 'RECORDING',
+    metadata: { captureId: 'cap-1', ticketId: 'ticket-1', startedAtUtc: '2026-12-20T06:00:00Z' },
+  }
+  const activeControlled = Boolean('ACTIVE' && 'ACTIVE' !== 'ACTIVE')
+  const holdControlled = Boolean('HOLD' && 'HOLD' !== 'ACTIVE')
+  const syncOnlyControlled = Boolean('SYNC_ONLY' && 'SYNC_ONLY' !== 'ACTIVE')
+  assert.equal(activeControlled, false)
+  assert.equal(holdControlled, true)
+  assert.equal(syncOnlyControlled, true)
+
+  const renderPanel = (sessionControlled) => renderToStaticMarkup(React.createElement(RecordingRecoveryPanel, {
+    summary,
+    en: true,
+    allowPlayback: true,
+    remaining: 0,
+    sessionControlled,
+    report: async () => ({ ticketId: 'ticket-1', status: 'IN_PROGRESS', pendingCount: 0, lastSyncAt: '', incidents: [] }),
+    onUse() {},
+    onRecord() {},
+  }))
+
+  assert.match(renderPanel(activeControlled), /Request proctor help/)
+  assert.doesNotMatch(renderPanel(activeControlled), /No recording attempts left\./)
+  assert.match(renderPanel(syncOnlyControlled), /No recording attempts left\./)
+  assert.doesNotMatch(renderPanel(syncOnlyControlled), /Request proctor help/)
+
+  const appSource = readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8')
+  assert.match(appSource, /sessionControlled=\{Boolean\(ticket\.resumeState && ticket\.resumeState !== 'ACTIVE'\)\}/)
+  assert.match(appSource, /refundControl=\{\(!ticket\.resumeState \|\| ticket\.resumeState === 'ACTIVE'\) && refund && !recoveryCandidate && !recording && !frozen \?/)
+})
+
+test('DK-02: flushPendingTurnDraftsQueue flushes review drafts when includeReviewDrafts=true, and App passes true only at handleCheckIn & refreshLobbyTicket', async () => {
+  const originalIndexedDb = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  try {
+    const ticket = {
+      id: 'ticket-dk02',
+      shiftId: 'shift-1',
+      studentId: 'sv-1',
+      examInputMode: 'VoiceOnly',
+      transcriptBufferSeconds: 0,
+      hasFollowUp: false,
+      maxFollowUpQuestions: 0,
+      questions: [{ questionId: 'q1', sectionId: 'sec-1', maxReRecordings: 1 }],
+    }
+    const draftKey = buildTurnDraftKey(ticket.id, 'q1', 0, null)
+    const now = '2026-12-20T06:00:00Z'
+    await saveTurnDraft({
+      metadata: {
+        draftKey,
+        ticketId: ticket.id,
+        shiftId: ticket.shiftId,
+        studentId: ticket.studentId,
+        questionId: 'q1',
+        questionItemId: null,
+        sectionId: 'sec-1',
+        structureSlotId: 'slot-1',
+        followUpIndex: 0,
+        parentSubmissionId: null,
+        followUpPrompt: null,
+        initialVoiceTranscript: null,
+        transcriptWhisper: '',
+        timestampsWhisper: null,
+        timeSpentSeconds: 9,
+        isManuallyEdited: false,
+        objectKey: null,
+        sha256: null,
+        sha256Base64: null,
+        uploadAuthorization: null,
+        expectedRecordingCount: 0,
+        reviewCount: 2,
+        selectedTakeNumber: 1,
+        stage: 'RECORDED',
+        createdAt: now,
+        updatedAt: now,
+      },
+      audio: new Blob(['review-take-1'], { type: 'audio/webm' }),
+    })
+
+    const uploaded = []
+    const submitted = []
+    const apiClient = {
+      async createQuestionAudioUploadAuthorization() {
+        return { objectKey: 'audio/q1.webm', uploadUrl: 'https://example.test/q1.webm', expiresAt: '2099-01-01T00:00:00Z' }
+      },
+      async uploadAudio(_authz, audio) {
+        uploaded.push(await audio.text())
+      },
+      async submitQuestionAnswer(_ticketId, _questionId, body) {
+        submitted.push(body)
+        return {
+          submissionId: 'sub-1',
+          ticketId: ticket.id,
+          questionId: 'q1',
+          followUpIndex: 0,
+          recordingCount: 2,
+          audioHashSha256: body.audioHashSha256,
+          canRequestFollowUp: false,
+        }
+      },
+      async requestNextFollowUp() {
+        return { hasMoreFollowUp: false, isProcessing: false, followUpIndex: 0, maxFollowUpQuestions: 0, parentSubmissionId: 'sub-1', questionId: 'q1', followUpPrompt: null }
+      },
+      async getTicketState() {
+        return { followUps: [] }
+      },
+    }
+
+    // Default includeReviewDrafts=false preserves offline review during active exam / recoveryTick
+    await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true })
+    assert.equal(uploaded.length, 0)
+    assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 1)
+
+    // includeReviewDrafts=true (used at check-in & lobby refresh) flushes the review draft
+    await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true, includeReviewDrafts: true })
+    assert.deepEqual(uploaded, ['review-take-1'])
+    assert.equal(submitted.length, 1)
+    assert.equal(submitted[0].confirmedTakeNumber, 1)
+    assert.equal(submitted[0].localRecordingCount, 2)
+    assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 0)
+
+    const appSource = readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8')
+    const checkInBlock = appSource.slice(appSource.indexOf('async function handleCheckIn'), appSource.indexOf('const refreshLobbyTicket'))
+    const lobbyBlock = appSource.slice(appSource.indexOf('const refreshLobbyTicket'), appSource.indexOf('function attachTrackDisconnectWatcher'))
+    const recoveryTickBlock = appSource.slice(appSource.indexOf('recoveryTick.current = async'), appSource.indexOf('async function completeActiveSlot'))
+    assert.match(checkInBlock, /flushPendingTurnDrafts\(updatedTicket,\s*true,\s*false,\s*true\)/)
+    assert.match(lobbyBlock, /flushPendingTurnDraftsRef\.current\(refreshedTicket,\s*true,\s*false,\s*true\)/)
+    assert.doesNotMatch(recoveryTickBlock, /flushPendingTurnDrafts\([^)]*true,\s*true,\s*true\)/)
+  } finally {
+    globalThis.indexedDB = originalIndexedDb
+  }
 })

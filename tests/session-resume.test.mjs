@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { latestInterruption, restoredGrant, awaitResume } from '../node_modules/.tmp/test-dist/services/session-resume.js'
+import { ApiClient } from '../node_modules/.tmp/test-dist/services/api.js'
+import { getExamDeadlineMs } from '../node_modules/.tmp/test-dist/utils/section-runtime.js'
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 const interrupted = { state: 'RECORDING', metadata: { captureId: 'a', ticketId: 'ticket' } }
 const incident = { id: 'i', kind: 'SESSION_INTERRUPTED', captureId: 'a' }
@@ -16,6 +23,20 @@ test('Only a resumed ticket can recover an interrupted attempt; never a finished
   assert.equal(restoredGrant(snapshot('RESUME_READY', 'APPROVED'), interrupted), undefined)
   assert.equal(restoredGrant(report, { ...interrupted, state: 'STOPPED' }), undefined)
   assert.equal(latestInterruption([interrupted, { metadata: { replacesCaptureId: 'a' }, state: 'STOPPED' }]), undefined)
+})
+test('R1 #16c: restoredGrant accepts RECORDING_GRANTED for RECORDING_INTERRUPTED and RECORDING_REFUND', () => {
+  const mkReport = (kind, status, canUseGrant = true, captureId = 'a') => ({
+    ticketId: 'ticket',
+    resumeState: 'ACTIVE',
+    resumeIncidentId: null,
+    incidents: [{ id: 'rec-grant-1', kind, status, captureId, canUseGrant }],
+  })
+  assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED'), interrupted), 'rec-grant-1')
+  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED', undefined), interrupted), 'rec-grant-1')
+  assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED', false), interrupted), undefined)
+  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED', true, 'other-cap'), interrupted), undefined)
+  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RESOLVED', true), interrupted), undefined)
+  assert.equal(restoredGrant(mkReport('SESSION_INTERRUPTED', 'RECORDING_GRANTED', true), interrupted), undefined)
 })
 test('HOLD requires forwarding, approval and successful activation; lost response retries the same decision', async () => {
   const states = [], ids = []
@@ -35,11 +56,177 @@ test('HOLD requires forwarding, approval and successful activation; lost respons
   assert.deepEqual(ids, ['i', 'i'])
   assert.deepEqual(states, ['reporting', 'waiting', 'forwarded', 'restoring', 'offline'])
 })
-test('denial, stale ticket and mismatched response never release exam content', async () => {
+test('denial, stale ticket and invalid response never release exam content; ACTIVE without prior HOLD returns report', async () => {
   const states = []
   const run = reportRecovery => awaitResume({ reportRecovery }, 'ticket', 0, incident, () => true, state => states.push(state), pause)
   assert.equal(await run(async () => snapshot('BLOCKED', 'DENIED')), undefined)
   assert.equal(states.at(-1), 'blocked')
-  await assert.rejects(run(async () => ({...snapshot('ACTIVE', 'RESUMED'), ticketId: 'other'})))
-  await assert.rejects(run(async () => snapshot('ACTIVE', 'RESUMED')))
+  await assert.rejects(run(async () => ({...snapshot('ACTIVE', 'RESUMED'), ticketId: 'other'})), /Invalid resume response/)
+  await assert.rejects(run(async () => ({...snapshot(null, 'RESUMED')})), /Invalid resume response/)
+  const activeReport = await run(async () => snapshot('ACTIVE', 'RESUMED'))
+  assert.equal(activeReport?.resumeState, 'ACTIVE')
+})
+
+test('DK-03: canRecoverNow respects getExamDeadlineMs(ticket) when examDeadlineUtc precedes shift endTime', () => {
+  const ticket = {
+    endTime: '2026-12-20T09:00:00Z',
+    examDeadlineUtc: '2026-12-20T08:30:00Z',
+  }
+  const deadlineMs = getExamDeadlineMs(ticket) ?? Date.parse(ticket.endTime)
+  assert.equal(deadlineMs, Date.parse('2026-12-20T08:30:00Z'))
+  const at0835 = Date.parse('2026-12-20T08:35:00Z')
+  assert.equal(at0835 < deadlineMs, false)
+  assert.equal(at0835 < Date.parse(ticket.endTime), true)
+
+  const appSource = readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8')
+  const canRecoverStart = appSource.indexOf('const canRecoverNow =')
+  const canRecoverBlock = appSource.slice(canRecoverStart, canRecoverStart + 500)
+  assert.match(canRecoverBlock, /const deadlineMs = getExamDeadlineMs\(ticket\) \?\? Date\.parse\(ticket\.endTime\)/)
+  assert.match(canRecoverBlock, /serverNow\(\) < deadlineMs/)
+  assert.doesNotMatch(canRecoverBlock, /serverNow\(\) < Date\.parse\(ticket\.endTime\)/)
+})
+
+test('DK-04 & R1 #16a: RecoveryReport.resumeState includes SYNC_ONLY and awaitResume returns SYNC_ONLY report without throwing', async () => {
+  const apiSource = readFileSync(path.join(rootDir, 'src/services/api.ts'), 'utf8')
+  assert.match(
+    apiSource,
+    /export interface RecoveryReport \{\s*resumeState\?: 'ACTIVE' \| 'HOLD' \| 'RESUME_READY' \| 'BLOCKED' \| 'SYNC_ONLY' \| null/,
+  )
+  const states = []
+  const report = await awaitResume(
+    { reportRecovery: async () => snapshot('SYNC_ONLY', 'RESUMED') },
+    'ticket',
+    0,
+    incident,
+    () => true,
+    (state) => states.push(state),
+    pause,
+  )
+  assert.equal(report?.resumeState, 'SYNC_ONLY')
+  assert.deepEqual(states, ['reporting'])
+})
+
+test('P2-C10: getExamDeadlineMs honors compensatedSeconds when examDeadlineUtc exceeds shift endTime', () => {
+  const uncompensated = {
+    endTime: '2026-12-20T09:00:00Z',
+    examDeadlineUtc: '2026-12-20T09:10:00Z',
+    compensatedSeconds: 0,
+  }
+  assert.equal(getExamDeadlineMs(uncompensated), Date.parse('2026-12-20T09:00:00Z'))
+
+  const compensated = {
+    endTime: '2026-12-20T09:00:00Z',
+    examDeadlineUtc: '2026-12-20T09:10:00Z',
+    compensatedSeconds: 600,
+  }
+  assert.equal(getExamDeadlineMs(compensated), Date.parse('2026-12-20T09:10:00Z'))
+})
+
+test('P2-A02: ApiClient.getCurrentTicket allows empty content under SYNC_ONLY & preserves compensatedSeconds; handleCheckIn branches on postCheckInTicket.resumeState', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        id: 'ticket-sync-only',
+        shiftId: 'shift-1',
+        shiftName: 'Ca 1',
+        roomLab: 'P201',
+        startTime: '2026-12-20T08:00:00Z',
+        endTime: '2026-12-20T09:00:00Z',
+        shiftStatus: 'IN_PROGRESS',
+        sessionTitle: 'PEN401 FE',
+        studentId: 'sv-1',
+        seatNumber: 1,
+        status: 'IN_PROGRESS',
+        serverNowUtc: '2026-12-20T08:50:00Z',
+        examStartedAt: '2026-12-20T08:05:00Z',
+        examDeadlineUtc: '2026-12-20T09:05:00Z',
+        resumeState: 'SYNC_ONLY',
+        compensatedSeconds: 300,
+        questions: [
+          {
+            questionId: 'q1',
+            orderIndex: 1,
+            title: 'Nội dung đang chờ bắt đầu',
+            content: '',
+            bloomLevel: 'Understand',
+            difficulty: 'medium',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+
+  try {
+    const client = new ApiClient({
+      baseUrl: 'http://127.0.0.1:5000/api/v1',
+      deviceId: 'oes-win-1234567890abcdef',
+      kioskVersion: 'desktop-kiosk-0.3.0',
+    })
+    client.setSession({ accessToken: 'access-1', refreshToken: 'refresh-1' })
+    const parsed = await client.getCurrentTicket()
+    assert.equal(parsed.resumeState, 'SYNC_ONLY')
+    assert.equal(parsed.compensatedSeconds, 300)
+    assert.equal(parsed.questions[0].content, '')
+    assert.equal(getExamDeadlineMs(parsed), Date.parse('2026-12-20T09:05:00Z'))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+
+  const appSource = readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8')
+  const checkInBlock = appSource.slice(
+    appSource.indexOf('async function handleCheckIn'),
+    appSource.indexOf('const refreshLobbyTicket'),
+  )
+  assert.doesNotMatch(checkInBlock, /checkedIn\.resumeState/)
+  assert.match(checkInBlock, /const postCheckInTicket = await apiClient\.getCurrentTicket\(\)/)
+  assert.match(checkInBlock, /postCheckInTicket\.resumeState === 'HOLD' \|\|\s*postCheckInTicket\.resumeState === 'RESUME_READY' \|\|\s*postCheckInTicket\.resumeState === 'BLOCKED'/)
+  const syncOnlyIdx = checkInBlock.indexOf("if (updatedTicket.resumeState === 'SYNC_ONLY')")
+  assert.ok(syncOnlyIdx > 0)
+  const syncOnlyBranch = checkInBlock.slice(syncOnlyIdx, syncOnlyIdx + 220)
+  assert.match(syncOnlyBranch, /await submitExam\(true, updatedTicket\)/)
+  assert.doesNotMatch(syncOnlyBranch, /autoEnter\.current|startExam|flushPendingTurnDrafts/)
+})
+
+test('submitExam accepts ticketOverride, resolves activeTicket without stale closure ticket, and clears waitingSince on pre-check errors', () => {
+  const appSource = readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8')
+
+  assert.match(
+    appSource,
+    /const submitExamRef = useRef<\(allowIncomplete\?: boolean, ticketOverride\?: StudentWorkstationTicket\) => Promise<void>>/,
+  )
+
+  const submitStart = appSource.indexOf('async function submitExam(')
+  assert.ok(submitStart > 0)
+  const submitEnd = appSource.indexOf('async function handleReturnToSignInFromLobby', submitStart)
+  assert.ok(submitEnd > submitStart)
+  const submitBlock = appSource.slice(submitStart, submitEnd)
+
+  assert.match(
+    submitBlock,
+    /async function submitExam\(allowIncomplete = false, ticketOverride\?: StudentWorkstationTicket\): Promise<void>/,
+  )
+  assert.match(
+    submitBlock,
+    /const activeTicket = ticketOverride \?\? ticketRef\.current \?\? ticket/,
+  )
+
+  // Every reference inside submitExam after the activeTicket declaration must use activeTicket, never stale closure `ticket`.
+  const afterActiveTicket = submitBlock.slice(
+    submitBlock.indexOf('const activeTicket = ticketOverride ?? ticketRef.current ?? ticket') +
+      'const activeTicket = ticketOverride ?? ticketRef.current ?? ticket'.length,
+  )
+  assert.doesNotMatch(afterActiveTicket, /(?:^|[^A-Za-z0-9_])ticket\./m)
+  assert.doesNotMatch(afterActiveTicket, /!ticket\b/)
+  assert.doesNotMatch(afterActiveTicket, /\(\s*ticket\s*[,)]/)
+  assert.match(afterActiveTicket, /apiClient\.submitExam\(activeTicket\.id, \[\], true\)/)
+  assert.match(afterActiveTicket, /transitionToSubmitted\(\s*activeTicket\.id/)
+
+  const catchStart = submitBlock.indexOf('} catch (submitError) {')
+  assert.ok(catchStart > 0)
+  const catchHeader = submitBlock.slice(catchStart, catchStart + 260)
+  assert.match(
+    catchHeader,
+    /if \(sessionRevokedRef\.current\) return\s+if \(screenRef\.current === 'pre-check'\) setWaitingSince\(null\)/,
+  )
 })

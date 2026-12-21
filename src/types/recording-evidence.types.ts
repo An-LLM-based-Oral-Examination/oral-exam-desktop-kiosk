@@ -5,6 +5,7 @@ export interface RecordingCaptureMetadata {
   priorCount?: number
   replacesCaptureId?: string
   grantedByIncidentId?: string
+  refundedCaptureId?: string
   ticketId: string
   studentId: string
   shiftId: string

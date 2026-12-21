@@ -92,6 +92,7 @@ export interface FlushPendingTurnDraftsParams {
   >
   ticket: StudentWorkstationTicket
   queuedOnly?: boolean
+  includeReviewDrafts?: boolean
   onAccepted?: (draft: TurnDraft, answer: SubmitQuestionAnswerResponse) => void
   onTakeAccepted?: (key: string, count: number, audio: Blob) => void
   requestFollowUp: boolean
@@ -406,6 +407,7 @@ export async function flushPendingTurnDraftsQueue({
   onTakeAccepted,
   onAccepted,
   queuedOnly,
+  includeReviewDrafts = false,
   nowMs = Date.now(),
   onDraftsCountChange,
   onByodConflict,
@@ -419,7 +421,7 @@ export async function flushPendingTurnDraftsQueue({
   for (const draft of drafts) {
     const { metadata, audio } = draft
     if (queuedOnly && !metadata.queued) continue
-    if (metadata.reviewCount && requestFollowUp && !metadata.queued) continue
+    if (metadata.reviewCount && requestFollowUp && !metadata.queued && !includeReviewDrafts) continue
     if (audio.size === 0) {
       throw new Error('Empty recording · Vui lòng báo Giám thị.')
     }
