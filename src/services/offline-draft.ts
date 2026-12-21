@@ -20,6 +20,7 @@ const keyId = 'kiosk-journal-key'
 let pendingEncryptionKeyPromise: Promise<CryptoKey> | null = null
 
 interface EncryptedTurnRecord {
+  evidenceOnly?: boolean
   id: string
   ticketId: string
   metadataIv: ArrayBuffer
@@ -192,7 +193,7 @@ export async function loadLocalTakeTimes(ticketId: string, draftKey: string, cou
     for (let i = 0; i < count; i++) {
       const id = takeBackupKey(draftKey, i + 1)
       const record = await idbGet<EncryptedTurnRecord>(database, turnDraftStoreName, id)
-      if (record?.ticketId !== ticketId) continue
+      if (record?.ticketId !== ticketId || record.evidenceOnly) continue
       try {
         const bytes = await decryptBytes(key, record.metadataIv, record.metadataCiphertext)
         const { metadata } = JSON.parse(new TextDecoder().decode(bytes)) as TurnDraftPayload
@@ -210,6 +211,56 @@ export async function loadLocalTakeTimes(ticketId: string, draftKey: string, cou
   }
 }
 
+export function isUnconfirmedTake(metadata: Pick<TurnDraftMetadata, 'reviewCount' | 'queued'>): boolean {
+  return Boolean(metadata.reviewCount && !metadata.queued)
+}
+
+/** Closing a scope is not confirmation. Keep encrypted evidence, never create a receipt for it. */
+export async function archiveUnconfirmedTakes(
+  ticketId: string,
+  scope: (metadata: TurnDraftMetadata) => boolean = () => true,
+): Promise<void> {
+  if (typeof indexedDB === 'undefined') return
+  const db = await openDatabase()
+  try {
+    const records = await idbGetAllByTicket<EncryptedTurnRecord>(db, turnDraftStoreName, ticketId)
+    if (!records.length) return
+    const key = await getEncryptionKey(db)
+    const targets = new Map<string, Uint8Array>()
+    for (const record of records) {
+      if (record.evidenceOnly || record.id.includes(':take:')) continue
+      const bytes = await decryptBytes(key, record.metadataIv, record.metadataCiphertext)
+      const { metadata } = JSON.parse(new TextDecoder().decode(bytes)) as TurnDraftPayload
+      if (metadata.ticketId !== ticketId || metadata.draftKey !== record.id) throw new Error('Invalid draft scope')
+      if (isUnconfirmedTake(metadata) && scope(metadata)) targets.set(record.id, new Uint8Array(record.metadataIv))
+    }
+    if (!targets.size) return
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(turnDraftStoreName, 'readwrite', { durability: 'strict' })
+      const store = tx.objectStore(turnDraftStoreName)
+      const live = store.index('byTicketId').getAll(ticketId)
+      tx.onabort = () => reject(tx.error ?? new Error('Draft changed during archive'))
+      tx.oncomplete = () => resolve()
+      live.onsuccess = () => {
+        // Encryption happens outside IndexedDB. A concurrent confirmation writes a fresh IV.
+        const rows: EncryptedTurnRecord[] = live.result
+        for (const [id, iv] of targets) {
+          const current = rows.find(row => row.id === id)
+          if (!current || current.evidenceOnly) { targets.delete(id); continue }
+          const actual = new Uint8Array(current.metadataIv)
+          if (actual.length !== iv.length || !actual.every((byte, i) => byte === iv[i])) {
+            tx.abort()
+            return
+          }
+        }
+        for (const row of rows) {
+          if (targets.has(row.id.split(':take:')[0])) store.put({ ...row, evidenceOnly: true })
+        }
+      }
+    })
+  } finally { db.close() }
+}
+
 export async function loadTicketTurnDrafts(ticketId: string, backups = false): Promise<TurnDraft[]> {
   if (!crypto?.subtle || typeof indexedDB === 'undefined') return []
   const database = await openDatabase()
@@ -220,7 +271,7 @@ export async function loadTicketTurnDrafts(ticketId: string, backups = false): P
     const drafts: TurnDraft[] = []
 
     for (const record of records) {
-      if (record.id.includes(':take:') !== backups) continue
+      if (record.evidenceOnly || record.id.includes(':take:') !== backups) continue
       try {
         const metadataBytes = await decryptBytes(key, record.metadataIv, record.metadataCiphertext)
         const audioBytes = await decryptBytes(key, record.audioIv, record.audioCiphertext)
@@ -404,7 +455,7 @@ export async function clearTicketDrafts(ticketId: string): Promise<void> {
   try {
     const records = await idbGetAllByTicket<EncryptedTurnRecord>(database, turnDraftStoreName, ticketId)
     for (const record of records) {
-      await idbDelete(database, turnDraftStoreName, record.id)
+      if (!record.evidenceOnly) await idbDelete(database, turnDraftStoreName, record.id)
     }
     if (database.objectStoreNames.contains(legacyDraftStoreName)) {
       await idbDelete(database, legacyDraftStoreName, ticketId)
@@ -616,11 +667,12 @@ export async function cleanReconciledBackups(ticketId: string, confirmedKeys: Re
       tx.onabort = () => reject(tx.error ?? new Error('Cleanup transaction aborted'))
       tx.oncomplete = () => resolve(safe)
       media.onsuccess = () => {
-        if (writing.result.length || legacy.result || turns.result.some(({ id }) => {
+        const active = turns.result.filter(row => !row.evidenceOnly)
+        if (writing.result.length || legacy.result || active.some(({ id }) => {
           const match = /^(.+):take:[1-9]\d*$/.exec(id)
           return !match || !confirmedKeys.has(match[1])
         })) return
-        for (const { id } of turns.result) tx.objectStore(turnDraftStoreName).delete(id)
+        for (const { id } of active) tx.objectStore(turnDraftStoreName).delete(id)
         for (const { id } of media.result) tx.objectStore(mediaCacheStoreName).delete(id)
         safe = true
       }

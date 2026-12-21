@@ -13,8 +13,8 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { RecordingReview } = require('../node_modules/.tmp/test-dist/components/RecordingReview.js')
 const { RecordingRecoveryPanel } = require('../node_modules/.tmp/test-dist/components/RecordingRecoveryPanel.js')
 const { recordingPolicy } = require('../node_modules/.tmp/test-dist/utils/recording-policy.js')
-const { buildTurnDraftKey, loadTicketTurnDrafts, saveTurnDraft } = require('../node_modules/.tmp/test-dist/services/offline-draft.js')
-const { flushPendingTurnDraftsQueue } = require('../node_modules/.tmp/test-dist/services/turn-sync.js')
+const { archiveUnconfirmedTakes, buildTurnDraftKey, cleanReconciledBackups, loadTicketTurnDrafts, saveTurnDraft } = require('../node_modules/.tmp/test-dist/services/offline-draft.js')
+const { executeTurnUploadAndSubmit, flushPendingTurnDraftsQueue } = require('../node_modules/.tmp/test-dist/services/turn-sync.js')
 
 const server = {
   questionItemId: 'target', recordingCount: 2, selectedTakeNumber: 1,
@@ -127,7 +127,7 @@ test('DK-01: ACTIVE resumeState allows proctor help and refund controls, while H
   assert.match(appSource, /refundControl=\{\(!ticket\.resumeState \|\| ticket\.resumeState === 'ACTIVE'\) && refund && !recoveryCandidate && !recording && !frozen \?/)
 })
 
-test('DK-02: flushPendingTurnDraftsQueue flushes review drafts when includeReviewDrafts=true, and App passes true only at handleCheckIn & refreshLobbyTicket', async () => {
+test('DK-02: only confirmation queues an audio choice, including after reconnect or timeout', async () => {
   const originalIndexedDb = globalThis.indexedDB
   globalThis.indexedDB = createFakeIndexedDb()
   try {
@@ -204,13 +204,19 @@ test('DK-02: flushPendingTurnDraftsQueue flushes review drafts when includeRevie
       },
     }
 
-    // Default includeReviewDrafts=false preserves offline review during active exam / recoveryTick
     await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true })
     assert.equal(uploaded.length, 0)
     assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 1)
 
-    // includeReviewDrafts=true (used at check-in & lobby refresh) flushes the review draft
-    await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true, includeReviewDrafts: true })
+    await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: false })
+    const [review] = await loadTicketTurnDrafts(ticket.id)
+    await assert.rejects(executeTurnUploadAndSubmit({ ticket, apiClient, resume: review.metadata }),
+      /confirmation required/)
+    assert.equal(uploaded.length, 0)
+    assert.equal(submitted.length, 0)
+    await saveTurnDraft({ ...review, metadata: { ...review.metadata, queued: true } })
+    await archiveUnconfirmedTakes(ticket.id)
+    await flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true })
     assert.deepEqual(uploaded, ['review-take-1'])
     assert.equal(submitted.length, 1)
     assert.equal(submitted[0].confirmedTakeNumber, 1)
@@ -218,13 +224,43 @@ test('DK-02: flushPendingTurnDraftsQueue flushes review drafts when includeRevie
     assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 0)
 
     const appSource = readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8')
-    const checkInBlock = appSource.slice(appSource.indexOf('async function handleCheckIn'), appSource.indexOf('const refreshLobbyTicket'))
-    const lobbyBlock = appSource.slice(appSource.indexOf('const refreshLobbyTicket'), appSource.indexOf('function attachTrackDisconnectWatcher'))
-    const recoveryTickBlock = appSource.slice(appSource.indexOf('recoveryTick.current = async'), appSource.indexOf('async function completeActiveSlot'))
-    assert.match(checkInBlock, /flushPendingTurnDrafts\(updatedTicket,\s*true,\s*false,\s*true\)/)
-    assert.match(lobbyBlock, /flushPendingTurnDraftsRef\.current\(refreshedTicket,\s*true,\s*false,\s*true\)/)
-    assert.doesNotMatch(recoveryTickBlock, /flushPendingTurnDrafts\([^)]*true,\s*true,\s*true\)/)
+    assert.doesNotMatch(appSource, /includeReviewDrafts/)
   } finally {
     globalThis.indexedDB = originalIndexedDb
+  }
+})
+
+test('closing a scope preserves encrypted unconfirmed takes outside the queue and receipt cleanup', async () => {
+  const previous = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  let db
+  try {
+    const ticketId = 'archive-ticket'
+    for (const sectionId of ['part1', 'part2']) {
+      const metadata = { ticketId, sectionId, questionId: sectionId, followUpIndex: 0,
+        draftKey: buildTurnDraftKey(ticketId, sectionId, 0), createdAt: new Date().toISOString(), stage: 'RECORDED' }
+      for (const reviewCount of [1, 2]) {
+        await saveTurnDraft({ metadata: { ...metadata, reviewCount }, audio: new Blob(['take-' + reviewCount]) })
+      }
+    }
+    await archiveUnconfirmedTakes(ticketId, metadata => metadata.sectionId === 'part1')
+    assert.deepEqual((await loadTicketTurnDrafts(ticketId)).map(d => d.metadata.sectionId), ['part2'])
+    assert.equal((await loadTicketTurnDrafts(ticketId, true)).length, 2)
+    await archiveUnconfirmedTakes(ticketId)
+    await archiveUnconfirmedTakes(ticketId)
+    assert.deepEqual(await loadTicketTurnDrafts(ticketId), [])
+    assert.deepEqual(await loadTicketTurnDrafts(ticketId, true), [])
+    assert.equal(await cleanReconciledBackups(ticketId, new Set()), true)
+    const read = request => new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    db = await read(indexedDB.open('oral-exam-desktop-kiosk'))
+    const rows = await read(db.transaction('encrypted-turn-drafts').objectStore('encrypted-turn-drafts').getAll())
+    assert.equal(rows.length, 6)
+    assert.ok(rows.every(row => row.evidenceOnly && row.audioCiphertext.byteLength > 0))
+  } finally {
+    db?.close()
+    globalThis.indexedDB = previous
   }
 })

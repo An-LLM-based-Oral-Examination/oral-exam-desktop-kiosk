@@ -17,6 +17,7 @@ import {
   loadLocalTakeTimes,
   loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
+  isUnconfirmedTake,
   saveTurnDraft,
 } from './offline-draft'
 import type {
@@ -92,7 +93,6 @@ export interface FlushPendingTurnDraftsParams {
   >
   ticket: StudentWorkstationTicket
   queuedOnly?: boolean
-  includeReviewDrafts?: boolean
   onAccepted?: (draft: TurnDraft, answer: SubmitQuestionAnswerResponse) => void
   onTakeAccepted?: (key: string, count: number, audio: Blob) => void
   requestFollowUp: boolean
@@ -218,6 +218,7 @@ export async function executeTurnUploadAndSubmit({
   nowMs = Date.now(),
   resume,
 }: ExecuteTurnUploadAndSubmitParams): Promise<SubmitQuestionAnswerResponse> {
+  if (resume && isUnconfirmedTake(resume)) throw new Error('Recording confirmation required')
   await waitForDevelopmentDelay(
     developmentMode,
     developmentTurnSyncDelayMs,
@@ -407,7 +408,6 @@ export async function flushPendingTurnDraftsQueue({
   onTakeAccepted,
   onAccepted,
   queuedOnly,
-  includeReviewDrafts = false,
   nowMs = Date.now(),
   onDraftsCountChange,
   onByodConflict,
@@ -415,13 +415,13 @@ export async function flushPendingTurnDraftsQueue({
   onSectionLocked,
 }: FlushPendingTurnDraftsParams): Promise<void> {
   const drafts: TurnDraft[] = await loadTicketTurnDrafts(ticket.id)
-  onDraftsCountChange?.(drafts.length)
+  onDraftsCountChange?.(drafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
   if (drafts.length === 0) return
 
   for (const draft of drafts) {
     const { metadata, audio } = draft
     if (queuedOnly && !metadata.queued) continue
-    if (metadata.reviewCount && requestFollowUp && !metadata.queued && !includeReviewDrafts) continue
+    if (isUnconfirmedTake(metadata)) continue
     if (audio.size === 0) {
       throw new Error('Empty recording · Vui lòng báo Giám thị.')
     }
@@ -474,14 +474,14 @@ export async function flushPendingTurnDraftsQueue({
           onAccepted?.(draft, { ...wasAccepted, ticketId: ticket.id, status: "RECORDED", canRequestFollowUp: false } as SubmitQuestionAnswerResponse)
           await deleteTurnDraft(metadata.draftKey)
           const remainingAfterReplay = await loadTicketTurnDrafts(ticket.id)
-          onDraftsCountChange?.(remainingAfterReplay.length)
+          onDraftsCountChange?.(remainingAfterReplay.filter(d => !isUnconfirmedTake(d.metadata)).length)
           continue
         }
       }
       if (isSectionLockedError(turnError)) {
         await onSectionLocked?.(metadata.sectionId ?? null, turnError)
         const remainingAfterLockedSection = await loadTicketTurnDrafts(ticket.id)
-        onDraftsCountChange?.(remainingAfterLockedSection.length)
+        onDraftsCountChange?.(remainingAfterLockedSection.filter(d => !isUnconfirmedTake(d.metadata)).length)
         continue
       }
       if (isSlotLockedError(turnError)) {
@@ -490,7 +490,7 @@ export async function flushPendingTurnDraftsQueue({
         // a later recovery flow can reconcile it without losing student evidence.
         await onSectionLocked?.(metadata.sectionId ?? null, turnError)
         const remainingAfterLockedSlot = await loadTicketTurnDrafts(ticket.id)
-        onDraftsCountChange?.(remainingAfterLockedSlot.length)
+        onDraftsCountChange?.(remainingAfterLockedSlot.filter(d => !isUnconfirmedTake(d.metadata)).length)
         continue
       }
       if (isTicketLockedError(turnError)) {
@@ -536,7 +536,7 @@ export async function flushPendingTurnDraftsQueue({
   }
 
   const remaining = await loadTicketTurnDrafts(ticket.id)
-  onDraftsCountChange?.(remaining.length)
+  onDraftsCountChange?.(remaining.filter(d => !isUnconfirmedTake(d.metadata)).length)
 }
 
 function extractServerBlurCount(response: ExamAntiCheatLogResponse): number | null {
