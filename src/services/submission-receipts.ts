@@ -78,12 +78,13 @@ export async function reconcileSubmission(ticketId: string, nowMs: number, unres
         answerIds.push(id)
       }
     }
+    // A blocked cleanup must not start the expiry clock for the proof needed on retry.
+    if (!await cleanReconciledBackups(ticketId, confirmed)) return false
+    await cleanHandedOffCaptures(ticketId, confirmed)
     const uncovered = answerIds.filter(id => !covered.has(id))
     if (!rows.some(row => 'answerIds' in row.receipt) || uncovered.length) {
       await append(db, encryptionKey, ticketId, { receivedAt: nowMs, answerIds: uncovered })
     }
-    if (!await cleanReconciledBackups(ticketId, confirmed)) return false
-    await cleanHandedOffCaptures(ticketId, confirmed)
     return true
   })
 }
