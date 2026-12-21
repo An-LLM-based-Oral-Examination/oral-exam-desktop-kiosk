@@ -216,3 +216,9 @@ Dùng IndexedDB tại sessionData của Electron. Profile portable thử nghiệ
 ### Hoàn lượt sau khi ghi thay thế (LOSS 01, 14, 17)
 
 Dùng lượt thường ngay hoặc dùng bản khôi phục. Trước khi chốt, sinh viên đã ghi thay thế có thể xin hoàn lượt theo mã bản ghi gián đoạn. Giám thị kiểm tra và cấp có lý do, dùng chung hạn mức. Khảo thí tra lịch sử. Kiểm tra số lượt trước và sau duyệt, chống cấp trùng, chốt câu và nộp offline.
+
+### Kiểm thử thủ công PEN401 V3 ngày 21/12/2026
+
+- Người kiểm thử xác nhận các case 1–6 và 8 thành công. Case 5 chuyển sang Writing bình thường. Case 8 nộp thành công, nhưng hộp chờ bị dịch chuyển khi thử lại.
+- Desktop giữ cố định khung chờ và tiêu đề, tránh lặp thông báo mất kết nối. Cần xác nhận lại trên EXE khi ngắt và nối mạng.
+- Case 7 đã có lượt nộp bằng giọng thật. Người kiểm thử đã thấy lượt 2 và 3 của hội thoại Part 4B. Khi nghiệm thu, đối chiếu bản đã chọn ở Part 1 với kết quả Azure từng từ và kiểm tra từ bỏ trống. Đối chiếu riêng transcript và câu phụ Part 4B. Kiểm tra dịch vụ độc lập bằng dữ liệu mô phỏng không thay thế nghiệm thu bài thi thật.
