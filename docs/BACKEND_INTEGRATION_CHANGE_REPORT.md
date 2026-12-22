@@ -275,3 +275,10 @@ Trong ca ENT kiểm thử, Backend đã lưu ba câu con Speaking, một câu Sp
 - Với Section có nhiều Slot, bộ đếm câu chưa trả lời chỉ xét Slot hiện tại. Nút hoàn thành chuyển Slot trước; chỉ khóa Section sau Slot cuối.
 - Runner V4.1 đã được cập nhật theo UI hiện hành và kiểm tra ba câu con, Speaking độc lập/follow-up, Writing, Slot cuối, Section và submit toàn bài.
 - Không phát sinh thay đổi bảng, cột, migration hoặc API Backend trong đợt sửa UI/state machine này.
+
+## H-09 / H-10 · Đồng bộ V3
+
+- Triển khai đồng bộ API và Kiosk. POST recovery nhận thêm sealKey (khóa công khai SPKI P-256 dạng base64). API lưu mốc đăng ký theo vé, thiết bị và số lần đổi thiết bị trong AuditLog. Không lưu khóa ký hoặc nội dung bài trong log.
+- Yêu cầu cấp URL audio, chốt đáp án và xóa trắng nháp nhận thêm seal gồm key, elapsedMs và signature. Preload ký bằng ECDSA/SHA-256, chữ ký P1363 base64. Dữ liệu UTF-8 gồm ticketId, questionId, questionItemId hoặc dấu trừ, SHA-256 hex nội dung và elapsedMs nối bằng dấu |. GUID và hash viết thường. Writing loại khoảng trắng cuối, audio dùng byte thực gửi.
+- Máy chủ đối chiếu mốc đăng ký cộng thời gian đã trôi với hạn sớm nhất của vé, ca, phần và lượt. Cho phép vận chuyển đáp án đã khóa tối đa 120 giây sau hạn. Đồng hồ bắt đầu trước khi đăng ký nên có thể từ chối sát hạn nếu kết nối chậm. Đây là bằng chứng phần mềm trên máy đã gắn vé, không chứng minh tính toàn vẹn của máy bị can thiệp. Mất bằng chứng thì dùng quy tắc cũ về nháp, lease hoặc ALLOW_LATE. Không tự cấp thêm thời gian thi.
+- Phản hồi sự cố đổi canUseGrant thành canReplaceInterruptedRecording. Desktop kiểm tra ACTIVE, RESUMED, vé, câu, mục và captureId. Giữ trần lượt ghi và chính sách nghe của khung đề. Trường grantedByIncidentId chỉ để đọc nhật ký cũ.
