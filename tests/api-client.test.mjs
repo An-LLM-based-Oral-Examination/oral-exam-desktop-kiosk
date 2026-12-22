@@ -582,6 +582,8 @@ test('classifyByodConflict detects all 3 Backend 409 BYOD conflict types', () =>
     409,
   )
   assert.equal(classifyByodConflict(mismatch), 'DEVICE_MISMATCH')
+  assert.equal(classifyByodConflict(new ApiProblemError({ errorCode: 'DEVICE_MISMATCH' }, 403)), 'DEVICE_MISMATCH')
+  assert.equal(classifyByodConflict(new ApiProblemError({ errorCode: 'ACCOUNT_LOCKED' }, 403)), null)
   assert.match(describeByodConflict('DEVICE_MISMATCH'), /mở khóa thiết bị BYOD/)
 
   const sessionConflict = new ApiProblemError(

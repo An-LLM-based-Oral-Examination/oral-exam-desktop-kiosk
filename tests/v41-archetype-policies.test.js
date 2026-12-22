@@ -1574,13 +1574,15 @@ test('AUDIO_PROMPT_ORAL masking activates by archetypeCode even when questionTyp
   }
 })
 
-test('Unified RAM-only notepad is keyed by (ticketId, slotId), clears on ticket change, and is never sent in submitExam or writingDraft', () => {
+test('Local notepad is scoped to ticket, section and task and is never sent in submitExam or writingDraft', () => {
   const { readFileSync } = require('node:fs')
   const screenSource = readFileSync(new URL('../src/screens/ExamScreen.tsx', import.meta.url), 'utf8')
   const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 
   assert.match(screenSource, /const noteKey = \[ticket\.id, question\.structureSlotId \?\? question\.questionId\]/)
   assert.match(screenSource, /setNotes\(\{\}\), \[ticket\.id, ticket\.activeSectionId\]/)
+  assert.match(screenSource, /study\.writeNote\(noteKey/)
+  assert.match(appSource, /ticketId=\{ticket.id\} sectionId=\{ticket.activeSectionId\}/)
   assert.match(screenSource, /listening && question\.allowNotepad/)
   assert.doesNotMatch(appSource, /notepad|scratchpad/i)
 
@@ -1875,6 +1877,36 @@ test('QuestionStimulusPanel pauses, resets currentTime, exits playing state, and
     }
 
     assert.deepEqual(revokedUrls, ['blob:mock-commit-fail-0', 'blob:mock-commit-fail-1'])
+
+    // A slow server must not delay pause or restart a paused clip when its ACK arrives.
+    mounted = false
+    let acknowledge
+    let commits = 0
+    const ack = new Promise(resolve => { acknowledge = resolve })
+    await act(async () => {
+      root.render(React.createElement(QuestionStimulusPanel, {
+        key: 'slow-ack', audioObjectKey: 'exam-media/slow.mp3', remainingPlays: 1,
+        items: [], submittedItemIds: new Set(), submittedItemAnswers: {},
+        playingMedia: false, interactionBusy: false,
+        onPlayMedia: async () => 'blob:mock-slow-ack',
+        onCommitMediaPlay: () => { commits++; return ack },
+      }))
+    })
+    const clickAudio = async label => act(async () => {
+      const button = dom.findAll(container, n => n.getAttribute?.('aria-label') === label)[0]
+      assert.ok(button, label)
+      dom.click(button)
+    })
+    await clickAudio('Phát âm thanh (còn 1 lượt)')
+    const clip = createdAudios.at(-1)
+    await clickAudio('Tạm dừng âm thanh')
+    assert.equal(clip.paused, true)
+    await act(async () => { acknowledge(); await ack })
+    assert.equal(clip.paused, true)
+    await clickAudio('Tiếp tục âm thanh')
+    assert.equal(clip.paused, false)
+    assert.equal(clip.currentTime, 4.2)
+    assert.equal(commits, 1)
 
     await act(async () => {
       mounted = false

@@ -20,6 +20,7 @@ import {
   loadWritingDraft,
   loadPendingAntiCheatLogs,
   loadTicketTurnDrafts,
+  pendingRecoveryData,
   savePendingAntiCheatLog,
   saveMediaCacheEntry,
   saveTurnDraft,
@@ -34,6 +35,7 @@ import { sha256HexAndBase64 } from '../node_modules/.tmp/test-dist/utils/crypto.
 import { resolveQuestionImageUrl } from '../node_modules/.tmp/test-dist/utils/question-image.js'
 import { PreCheckScreen } from '../node_modules/.tmp/test-dist/screens/PreCheckScreen.js'
 import { LobbyScreen } from '../node_modules/.tmp/test-dist/screens/LobbyScreen.js'
+import { canCheckInAt, needsLateApproval } from '../node_modules/.tmp/test-dist/utils/exam-window.js'
 import { ExamScreen } from '../node_modules/.tmp/test-dist/screens/ExamScreen.js'
 import { WritingAnswerPanel } from '../node_modules/.tmp/test-dist/components/WritingAnswerPanel.js'
 import { ExamLanguageContext } from '../node_modules/.tmp/test-dist/i18n/exam.js'
@@ -748,6 +750,33 @@ test('M4: submitExam uses single completeQuestion flow, resets autoSubmitTrigger
   assert.match(appSource, /completedMainIdsRef\.current\.length < activeTicket\.questions\.length/)
 })
 
+test('P0: check-in at minus 15 minutes, no early Start, inclusive 120s delivery', () => {
+  const ticket = makeTicket({ examStartedAt: null, isExamPublished: true })
+  const start = Date.parse(ticket.startTime)
+  assert.equal(canCheckInAt(ticket, start - 900001), false)
+  assert.equal(canCheckInAt(ticket, start - 900000), true)
+  const lobby = (nowMs, overrides = {}) => renderToStaticMarkup(React.createElement(LobbyScreen,
+    { ticket: { ...ticket, ...overrides }, nowMs, onStart() {}, onResumeSubmit() {} }))
+  assert.match(lobby(start - 600000), /Bắt đầu sau 10:00/)
+  assert.match(lobby(start - 1), /disabled=""[^>]*>Chờ đến giờ thi/)
+  assert.match(lobby(start), /Bắt đầu làm bài →/)
+  assert.doesNotMatch(lobby(start, { isExamPublished: false }), /Bắt đầu làm bài →/)
+  assert.doesNotMatch(lobby(start, { status: 'SCHEDULED' }), /Bắt đầu làm bài →/)
+  assert.deepEqual([119000,120000,120001,121000].map(ms => needsLateApproval(start, start + ms)), [false,false,true,true])
+})
+
+test('P0: only SESSION_RESUME_REQUIRED notifies the matching ticket on heartbeat and Start', async t => {
+  const notices = []
+  const client = new ApiClient({ baseUrl: 'http://localhost/api/v1', onResumeRequired: id => notices.push(id) })
+  let code = 'SECTION_LOCKED'
+  t.mock.method(globalThis, 'fetch', async () => jsonResponse({ detail: code }, 409))
+  await assert.rejects(client.sendHeartbeat('a'), ApiProblemError)
+  code = 'SESSION_RESUME_REQUIRED'
+  await assert.rejects(client.sendHeartbeat('b'), ApiProblemError)
+  await assert.rejects(client.startExam('c'), ApiProblemError)
+  assert.deepEqual(notices, ['b','c'])
+})
+
 test('M4: scheduled check-in transitions cleanly to LobbyScreen with polling and disabled start until published', () => {
   const appSource = read('src/App.tsx')
   assert.doesNotMatch(appSource, /Ca thi chưa được mở \(trạng thái chưa ở "Đang diễn ra"\)/)
@@ -765,6 +794,7 @@ test('M4: scheduled check-in transitions cleanly to LobbyScreen with polling and
     }),
   )
   assert.match(scheduledHtml, /Ca thi chưa bắt đầu/)
+  assert.doesNotMatch(scheduledHtml, /Sẵn sàng vào thi/)
   assert.match(scheduledHtml, /role="status">\s*<strong>Ca thi chưa bắt đầu\.<\/strong>/)
   assert.doesNotMatch(scheduledHtml, /<code>scheduled<\/code>/)
   assert.match(scheduledHtml, /Làm mới trạng thái đề/)
@@ -1461,7 +1491,29 @@ test('M4 Iter2: resolveQuestionImageUrl rejects javascript: and vbscript: scheme
   )
 })
 
-test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight completeQuestion mid-STT with 1 upload, 1 answer, and no busy flicker', async () => {
+test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight completeQuestion mid-STT with 1 upload, 1 answer, and no busy flicker', () => exerciseLiveHeartbeat(false))
+test('R03: HOLD and recovery count only outstanding drafts, sealed submissions and part handoffs', () => {
+  const draft = { ticketId: 't', questionId: 'q', questionItemId: 'item', contentHash: 'h', draftVersion: 3 }
+  const key = buildWritingDraftKey('t', 'q', 'item')
+  const hashes = new Map([[key, 'h']]), versions = new Map([[key, 3]])
+  const count = (change = {}) => pendingRecoveryData([], [{ ...draft, ...change }], 0, hashes, versions).pending
+  assert.equal(count(), 0)
+  assert.equal(count({ sealedAt: '2026-12-22T08:30:00Z' }), 1)
+  assert.equal(count({ draftVersion: 4 }), 1)
+  assert.equal(count({ contentHash: 'different' }), 1)
+  assert.equal(count({ questionItemId: 'other' }), 1)
+  assert.equal(count({ ticketId: 'other' }), 1)
+  const combined = pendingRecoveryData([{ metadata: { reviewCount: 2 } }, { metadata: { queued: true } }],
+    [draft, { ...draft, contentHash: 'new' }], 1, hashes, versions)
+  assert.equal(combined.pending, 3)
+  assert.deepEqual(combined.writing.map(w => w.contentHash), ['new'])
+  versions.clear()
+  assert.equal(count(), 1)
+})
+
+test('P0: password input retries retain session and live HOLD stops capture without a duplicate incident', () => exerciseLiveHeartbeat(true))
+
+async function exerciseLiveHeartbeat(hold) {
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
   const App = require('../node_modules/.tmp/test-dist/App.js').default
@@ -1873,15 +1925,28 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
   const nowIso = new Date().toISOString()
   const endIso = new Date(Date.now() + 600_000).toISOString()
 
+  const passwordTokens = []
+  let holdStarted = false
+  let holdReads = 0
+  const recoveries = []
   globalThis.fetch = async (url, init = {}) => {
     const urlStr = String(url)
+    if (hold && urlStr.endsWith('/auth/kiosk/change-password')) {
+      passwordTokens.push(init.headers.Authorization)
+      if (passwordTokens.length < 3) return jsonResponse({ detail: 'Invalid input' }, passwordTokens.length === 1 ? 400 : 422)
+      return jsonResponse({ accessToken: 'acc-2', refreshToken: 'ref-2', mustChangePassword: false })
+    }
+    if (holdStarted && urlStr.endsWith('/tickets/t-race/recovery')) {
+      recoveries.push(JSON.parse(init.body))
+      return jsonResponse({ ticketId: 't-race', resumeState: 'BLOCKED', incidents: [] })
+    }
     if (urlStr.endsWith('/auth/kiosk/password-login')) {
       return jsonResponse({
         accessToken: 'acc-1',
         refreshToken: 'ref-1',
         tokenType: 'Bearer',
         expiresIn: 900,
-        mustChangePassword: false,
+        mustChangePassword: hold,
         user: { id: 'u1', email: 'sv@fpt.edu.vn', fullName: 'SV Test', role: 'student' },
       })
     }
@@ -1934,7 +1999,9 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
       })
     }
     if (urlStr.endsWith('/official-exams/tickets/t-race')) {
+      if (holdStarted) holdReads++
       return jsonResponse({
+        resumeState: holdStarted ? 'HOLD' : 'ACTIVE',
         ticketId: 't-race',
         shiftId: 's1',
         status: 'IN_PROGRESS',
@@ -1952,6 +2019,12 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
       })
     }
     if (urlStr.endsWith('/official-exams/tickets/t-race/heartbeat')) {
+      if (hold) return new Promise(resolve => {
+        heartbeatResolver = () => {
+          holdStarted = true
+          resolve(jsonResponse({ errorCode: 'SESSION_RESUME_REQUIRED' }, 409))
+        }
+      })
       if (!sendTimeUpHeartbeat) {
         return new Promise((resolve) => {
           heartbeatResolver = () =>
@@ -2055,6 +2128,13 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
       await submitForm(form)
     })
 
+    if (hold) {
+      await act(async () => setInputValue(findById(container, 'new-password'), 'Sample-Pass123!'))
+      for (let i = 0; i < 3; i++) {
+        await act(async () => submitForm(findAll(container, n => n.tagName === 'FORM')[0]))
+      }
+      assert.deepEqual(passwordTokens, Array(3).fill('Bearer acc-1'))
+    }
     // 2) Pre-check: run the 3s mic test and check in
     await act(async () => {
       clickEl(findButton(container, 'Kiểm tra'))
@@ -2079,6 +2159,18 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
     await act(async () => {
       clickEl(findButton(container, 'Ghi âm'))
     })
+    if (hold) {
+      await act(async () => {
+        heartbeatResolver()
+        for (let i = 0; i < 50 && !recoveries.length; i++) await new Promise(r => setTimeout(r, 10))
+      })
+      assert.equal(holdReads, 1)
+      assert.equal(recoveries.length, 1)
+      assert.equal(recoveries[0].incident, undefined)
+      assert.match(container.textContent, /Khảo thí không cho phép tiếp tục/)
+      assert.equal(authCalls, 0)
+      return
+    }
     await new Promise((resolve) => setTimeout(resolve, 1_550))
     await act(async () => {
       clickEl(findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Dừng ghi âm')[0])
@@ -2144,7 +2236,7 @@ test('M4 Iter2: heartbeat onTerminate / submitExam(true) awaits in-flight comple
     delete globalThis.HTMLInputElement
     delete globalThis.HTMLTextAreaElement
   }
-})
+}
 
 test('M4: electron/security.ts blocks new shortcuts, emits TAB_SWITCH only on non-repeat keyDown, and watches multi-monitor', () => {
   const Module = require('node:module')
@@ -2745,6 +2837,7 @@ async function exerciseMicDisconnect(maxReRecordings) {
   const rafTimers = new Map()
   const activeTracks = []
   let getUserMediaCount = 0
+  const deviceEvents = new EventTarget()
   let failR2Upload = true
   let ticketIsKioskLockedOnCurrent = false
   let submitReturnsLocked409 = false
@@ -2812,6 +2905,8 @@ async function exerciseMicDisconnect(maxReRecordings) {
     value: {
       onLine: true,
       mediaDevices: {
+        addEventListener: deviceEvents.addEventListener.bind(deviceEvents),
+        removeEventListener: deviceEvents.removeEventListener.bind(deviceEvents),
         getUserMedia: async () => {
           getUserMediaCount += 1
           const track = {
@@ -3098,17 +3193,35 @@ async function exerciseMicDisconnect(maxReRecordings) {
       clickEl(findButton(container, 'Hoàn tất kiểm tra và vào phòng chờ'))
       await new Promise((r) => setTimeout(r, 20))
     })
+    // Changing a camera or output device in the lobby does not invalidate the mic test.
+    await act(async () => { deviceEvents.dispatchEvent(new Event('devicechange')) })
+    const lobbyTrack = activeTracks.at(-1)
+    assert.equal(lobbyTrack.readyState, 'live')
+    assert.ok(!findButton(container, 'Bắt đầu làm bài').disabled)
+    await act(async () => {
+      lobbyTrack.readyState = 'ended'
+      lobbyTrack.onended?.()
+    })
+    assert.ok(findButton(container, 'Bắt đầu làm bài').disabled)
+    await act(async () => { clickEl(findButton(container, 'Kiểm tra lại mic')) })
+    for (let frame = 0; frame < 100 && findButton(container, 'Bắt đầu làm bài').disabled; frame++) {
+      await act(async () => { await new Promise(r => setTimeout(r, 5)) })
+    }
+    assert.ok(!findButton(container, 'Bắt đầu làm bài').disabled)
     await act(async () => {
       clickEl(findButton(container, 'Bắt đầu làm bài'))
       await new Promise((r) => setTimeout(r, 20))
     })
 
-    // Start recording -> simulate physical mic unplug (track.readyState = 'ended' + track.onended())
+    // Start recording -> unrelated devices must not interrupt the tested microphone.
     await act(async () => {
       clickEl(findButton(container, 'Ghi âm'))
       await new Promise((r) => setTimeout(r, 10))
     })
     const countBeforeDisconnect = getUserMediaCount
+    await act(async () => { deviceEvents.dispatchEvent(new Event('devicechange')) })
+    assert.equal(activeTracks.at(-1).readyState, 'live')
+    assert.ok(!findButton(container, 'Kiểm tra lại mic'))
     await act(async () => {
       const track = activeTracks[activeTracks.length - 1]
       track.readyState = 'ended'
@@ -3126,6 +3239,14 @@ async function exerciseMicDisconnect(maxReRecordings) {
     assert.equal(submittedAnswers.length, 0)
     assert.equal(recoveryRequests.length, 0)
     assert.ok(!findButton(container, 'Yêu cầu giám thị hỗ trợ'))
+    await act(async () => { clickEl(findButton(container, 'Kiểm tra lại mic')) })
+    for (let frame = 0; frame < 100 && /Hãy nói rõ trong 2 giây/.test(container.textContent); frame++) {
+      await act(async () => { await new Promise(r => setTimeout(r, 5)) })
+    }
+    assert.equal(getUserMediaCount, countBeforeDisconnect + 1)
+    assert.doesNotMatch(container.textContent, /Hãy nói rõ trong 2 giây|Kiểm tra lại mic/)
+    assert.equal(submittedAnswers.length, 0)
+    assert.equal(recoveryRequests.length, 0)
     if (!maxReRecordings) {
       assert.match(container.textContent, /Hết lượt ghi âm/)
       assert.ok(!findButton(container, 'Dùng lượt tiếp theo'))
