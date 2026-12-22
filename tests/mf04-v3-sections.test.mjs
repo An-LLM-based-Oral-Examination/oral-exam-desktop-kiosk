@@ -452,8 +452,8 @@ test('PEN presentation isolates notes, hides audio prompts, and enables mic imme
 })
 
 test('follow-up waits for STT only when needed and respects the active scope', () => {
-  assert.equal(getFollowUpWaitBudgetMs({}, 0, true), 15000)
-  assert.equal(getFollowUpWaitBudgetMs({}, 0, false), 29000)
+  assert.equal(getFollowUpWaitBudgetMs({}, 0, true), 18000)
+  assert.equal(getFollowUpWaitBudgetMs({}, 0, false), 30000)
   const deadlineUtc = new Date(18000).toISOString()
   const ticket = { activeSlotId: 'b', slotStates: [
     { slotId: 'a', status: 'IN_PROGRESS', deadlineUtc: new Date(1000).toISOString() },

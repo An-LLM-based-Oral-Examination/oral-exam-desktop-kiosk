@@ -2,9 +2,13 @@ import { createPortal } from 'react-dom'
 import { useExamText } from '../../i18n/exam'
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { AnnotationMenu } from './AnnotationMenu'
+import { loadStudy, saveStudy } from './study-cache'
 import { colors, edit, intersects, restoreRanges, selectionSpan, type Annotation } from './ranges'
 
 interface AnnotationState {
+  loading: boolean
+  notes: Record<string, string>
+  writeNote: (key: string, value: string) => void
   enabled: boolean
   toggle: () => void
   documents: Map<string, Annotation[]>
@@ -15,14 +19,43 @@ const SectionNotes = createContext<AnnotationState | null>(null)
 const empty: Annotation[] = []
 
 // The parent keys this provider to the ticket and active section, never the question or item.
-export function SectionAnnotationProvider({ children }: { children: ReactNode }) {
+export function useSectionNotes() { return useContext(SectionNotes) }
+
+export function SectionAnnotationProvider({ children, ticketId, sectionId = null }: {
+  children: ReactNode; ticketId?: string; sectionId?: string | null
+}) {
+  const t = useExamText()
   const [enabled, setEnabled] = useState(true)
-  const [documents, setDocuments] = useState(new Map<string, Annotation[]>())
+  const [loading, setLoading] = useState(Boolean(ticketId))
+  const [failed, setFailed] = useState(false)
+  const current = useRef({ documents: new Map<string, Annotation[]>(), notes: {} as Record<string, string> })
+  const [snapshot, setSnapshot] = useState(current.current)
+  useLayoutEffect(() => {
+    if (!ticketId) return
+    let cancelled = false
+    void loadStudy(ticketId, sectionId).then(data => {
+      if (cancelled || !data) return
+      current.current = { documents: new Map(data.documents), notes: data.notes }
+      setSnapshot(current.current)
+    }).catch(() => { if (!cancelled) setFailed(true) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [ticketId, sectionId])
+  const publish = useCallback((next: typeof current.current) => {
+    current.current = next
+    setSnapshot(next)
+    if (ticketId) void saveStudy(ticketId, sectionId, { documents: [...next.documents], notes: next.notes })
+      .then(() => setFailed(false), () => setFailed(true))
+  }, [ticketId, sectionId])
   const update = useCallback((key: string, value: Annotation[]) => {
-    setDocuments(previous => new Map(previous).set(key, value))
-  }, [])
-  return <SectionNotes.Provider value={{ enabled, toggle: () => setEnabled(value => !value), documents, update }}>
+    publish({ ...current.current, documents: new Map(current.current.documents).set(key, value) })
+  }, [publish])
+  const writeNote = useCallback((key: string, value: string) => {
+    publish({ ...current.current, notes: { ...current.current.notes, [key]: value } })
+  }, [publish])
+  return <SectionNotes.Provider value={{ ...snapshot, loading, writeNote, enabled: enabled && !loading, toggle: () => setEnabled(value => !value), update }}>
     {children}
+    {failed && <span role="status" className="study-cache-warning">{t('Ghi chú có thể không khôi phục được.', 'Notes may not be restored.')}</span>}
   </SectionNotes.Provider>
 }
 

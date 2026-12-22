@@ -78,11 +78,12 @@ export class ApiProblemError extends Error {
 }
 
 export function classifyByodConflict(error: unknown): ByodConflictCode | null {
-  if (!(error instanceof ApiProblemError) || error.status !== 409) return null
-  const combined = `${error.problem.type ?? ''} ${error.problem.detail ?? ''} ${error.problem.errorCode ?? ''} ${error.message}`.toUpperCase()
+  if (!(error instanceof ApiProblemError) || (error.status !== 409 && error.status !== 403)) return null
+  const combined = `${error.problem.type ?? ''} ${error.problem.title ?? ''} ${error.problem.detail ?? ''} ${error.problem.errorCode ?? ''} ${error.message}`.toUpperCase()
   if (combined.includes('DEVICE_MISMATCH') || combined.includes('DEVICE-MISMATCH')) {
     return 'DEVICE_MISMATCH'
   }
+  if (error.status !== 409) return null
   if (combined.includes('ACTIVE_SESSION_CONFLICT') || combined.includes('ACTIVE-SESSION-CONFLICT')) {
     return 'ACTIVE_SESSION_CONFLICT'
   }
@@ -177,6 +178,7 @@ export function describeByodConflict(code: ByodConflictCode): string {
 
 interface ApiClientOptions {
   onConnectivity?: (connected: boolean) => void
+  onResumeRequired?: (ticketId: string) => void
   baseUrl: string
   deviceId?: string
   kioskVersion?: string
@@ -298,6 +300,7 @@ export class ApiClient {
   private readonly audioAttempts = new Map<string, { id: string; inFlight: boolean }>()
 
   private readonly onConnectivity?: (connected: boolean) => void
+  private readonly onResumeRequired?: (ticketId: string) => void
   private requestSequence = 0
   private reportedSequence = 0
 
@@ -320,6 +323,7 @@ export class ApiClient {
 
   constructor(options: ApiClientOptions) {
     this.onConnectivity = options.onConnectivity
+    this.onResumeRequired = options.onResumeRequired
     this.baseUrl = normalizeBaseUrl(options.baseUrl)
     const rawDeviceId = options.deviceId?.trim() || null
     const rawKioskVersion = options.kioskVersion?.trim() || null
@@ -993,6 +997,17 @@ export class ApiClient {
     }
   }
 
+  private responseError(path: string, epoch: number, response: Response, payload: unknown) {
+    const problem = parseProblem(payload, response.status, response.statusText)
+    const ticket = /^\/official-exams\/tickets\/([^/?]+)/.exec(path)
+    if (ticket && epoch === this.sessionEpoch && response.status === 409 &&
+        [problem.errorCode, problem.title, problem.detail, problem.type].some(value =>
+          typeof value === 'string' && /\bSESSION_RESUME_REQUIRED\b/.test(value))) {
+      this.onResumeRequired?.(decodeURIComponent(ticket[1]))
+    }
+    return new ApiProblemError(problem, response.status)
+  }
+
   private async request<T>(path: string, options: RequestOptions = {}, retried = false): Promise<T> {
     const requestHeaders: Record<string, string> = { Accept: 'application/json', ...options.headers }
     const sentSessionEpoch = this.sessionEpoch
@@ -1041,7 +1056,7 @@ export class ApiClient {
 
     const payload = await readResponsePayload(response)
     if (!response.ok) {
-      throw new ApiProblemError(parseProblem(payload, response.status, response.statusText), response.status)
+      throw this.responseError(path, sentSessionEpoch, response, payload)
     }
 
     return payload as T
@@ -1090,7 +1105,7 @@ export class ApiClient {
 
     if (!response.ok) {
       const payload = await readResponsePayload(response)
-      throw new ApiProblemError(parseProblem(payload, response.status, response.statusText), response.status)
+      throw this.responseError(path, sentSessionEpoch, response, payload)
     }
 
     const rawContentType = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
@@ -1669,6 +1684,7 @@ function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse
 
   return {
     ticketId: requiredString(record, 'ticketId', 'Trạng thái vé thiếu ticketId.'),
+    resumeState: nullableString(record, 'resumeState'),
     shiftId: requiredString(record, 'shiftId', 'Trạng thái vé thiếu shiftId.'),
     status: requiredString(record, 'status', 'Trạng thái vé thiếu status.'),
     examCode: nullableString(record, 'examCode'),

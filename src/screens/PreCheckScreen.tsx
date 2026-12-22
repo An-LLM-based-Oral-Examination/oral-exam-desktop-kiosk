@@ -29,6 +29,7 @@ interface PreCheckScreenProps {
   onSelectAudioDevice?: (deviceId: string) => void
   onCheckIn: () => Promise<void>
   photoSealed?: boolean
+  attendanceOpen?: boolean
   hasCheckInPhoto?: boolean
   checkInPhotoPolicy?: CheckInPhotoPolicy
   directCheckInVerificationStatus?: DirectCheckInVerificationStatus
@@ -58,6 +59,7 @@ export function PreCheckScreen({
   onSelectAudioDevice,
   onCheckIn,
   photoSealed = false,
+  attendanceOpen = true,
   hasCheckInPhoto,
   checkInPhotoPolicy = 'DISABLED',
   directCheckInVerificationStatus = 'NONE',
@@ -250,7 +252,10 @@ export function PreCheckScreen({
         <h2 className="screen-title" id="precheck-heading">{t('Kiểm tra microphone', 'Microphone check')}</h2>
       </div>
 
-      {cameraCheckEnabled ? <div className="camera-check-panel" aria-labelledby="camera-check-title">
+      {!attendanceOpen ? <p className="rules-note" role="status">{t(
+        'Điểm danh mở trước giờ thi 15 phút. Bạn có thể kiểm tra mic trong lúc chờ.',
+        'Check-in opens 15 minutes before the exam. You can test your microphone while you wait.',
+      )}</p> : cameraCheckEnabled ? <div className="camera-check-panel" aria-labelledby="camera-check-title">
         <div className="camera-check-heading">
           <div>
             <h3 id="camera-check-title">{t('Ảnh điểm danh', 'Check-in photo')}</h3>
@@ -480,6 +485,7 @@ export function PreCheckScreen({
             testingMic ||
             scanningEnvironment ||
             blockedByEnvironment ||
+            !attendanceOpen ||
             (!photoAccepted && !directVerificationConfirmed)
           }
           onClick={onCheckIn}

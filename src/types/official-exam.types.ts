@@ -325,6 +325,7 @@ export interface WorkstationFollowUpItem {
 }
 
 export interface OfficialExamTicketStateResponse {
+  resumeState?: string | null
   ticketId: string
   shiftId: string
   status: string

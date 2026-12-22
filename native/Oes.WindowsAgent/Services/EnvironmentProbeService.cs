@@ -165,7 +165,7 @@ public sealed class EnvironmentProbeService
 
                 if (RemoteControlProcessNames.Contains(name))
                 {
-                    if (ProcessPresencePolicy.IsBackgroundRemoteTool(name, visibleWindowProcesses.Contains(process.Id)))
+                    if (ProcessPresencePolicy.IsBackgroundRemoteTool(visibleWindowProcesses.Contains(process.Id)))
                         backgroundRemoteProcesses.Add(name);
                     else
                         remoteProcesses.Add(name);
@@ -222,7 +222,9 @@ public sealed class EnvironmentProbeService
 
             foreach (var deviceKeyName in captureDevices.GetSubKeyNames())
             {
-                using var properties = captureDevices.OpenSubKey($@"{deviceKeyName}\Properties", writable: false);
+                using var endpoint = captureDevices.OpenSubKey(deviceKeyName, writable: false);
+                if (endpoint is null || !ProcessPresencePolicy.IsActiveCapture(endpoint.GetValue("DeviceState"))) continue;
+                using var properties = endpoint.OpenSubKey("Properties", writable: false);
                 if (properties is null) continue;
                 foreach (var valueName in properties.GetValueNames())
                 {

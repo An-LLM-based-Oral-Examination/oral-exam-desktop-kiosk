@@ -109,7 +109,8 @@ export function getFollowUpWaitBudgetMs(
     validTimestamp(getActiveSectionState(ticket)?.deadlineUtc),
     ticket.activeSlotId ? validTimestamp(slot?.deadlineUtc ?? ticket.activeSlotDeadlineUtc) : null,
   ]
-  const budget = hasTranscript ? 15_000 : 27_000 + 2_000 // Allow for audio request transport.
+  // The server owns both retries within its STT/generation budgets. Leave 3s for polling and transport.
+  const budget = (hasTranscript ? 15_000 : 27_000) + 3_000
   return deadlines.reduce<number>((remaining, deadline) =>
     deadline === null ? remaining : Math.min(remaining, Math.max(0, deadline - nowMs)), budget)
 }
