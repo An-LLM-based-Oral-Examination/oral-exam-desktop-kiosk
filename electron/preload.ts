@@ -75,7 +75,44 @@ type ApiHealthResponse = {
 const configuredApiBaseUrl =
   process.env.ORAL_EXAM_API_BASE_URL ?? process.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:5000/api/v1'
 
+// One non-exportable signing key per ticket and renderer lifetime.
+// Never accept wall-clock or elapsed time from the page.
+const base64 = (bytes: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
+async function newClock() {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
+  const key = base64(await crypto.subtle.exportKey('spki', pair.publicKey))
+  return { key, signer: pair.privateKey, start: performance.now() }
+}
+let clock: { ticket: string; value: ReturnType<typeof newClock> } | undefined
+const inputs = new Map<string, { text: string; at: number }>()
 contextBridge.exposeInMainWorld('kioskApi', {
+  async beginSealClock(ticket: string) {
+    if (clock?.ticket !== ticket) {
+      inputs.clear()
+      clock = { ticket, value: newClock() }
+    }
+    return (await clock.value).key
+  },
+  markWriting(id: string, text: string) {
+    inputs.set(id, { text: text.trimEnd(), at: performance.now() })
+  },
+  async sealAnswer(ticket: string, question: string, item: string | null, hash: string, text?: string) {
+    if (clock?.ticket !== ticket) return
+    const now = performance.now()
+    const { key, signer, start } = await clock.value
+    const id = [ticket, question, item ?? '-'].join('|').toLowerCase()
+    const input = inputs.get(id)
+    const captured = input && input.text === text?.trimEnd() ? input.at : now
+    const elapsedMs = Math.ceil(captured - start)
+    const encoder = new TextEncoder()
+    if (text !== undefined) {
+      const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(text.trimEnd()))
+      if (Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('') !== hash) return
+    } else if (input) return
+    const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer,
+      encoder.encode([id, hash, elapsedMs].join('|')))
+    return { key, elapsedMs, signature: base64(signature) }
+  },
   getRuntimeInfo: async () => {
     const info = (await ipcRenderer.invoke('runtime-info')) as MainRuntimeInfo | null
     if (!info) return null

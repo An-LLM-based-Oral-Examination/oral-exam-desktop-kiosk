@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { latestInterruption, restoredGrant, awaitResume } from '../node_modules/.tmp/test-dist/services/session-resume.js'
+import { latestInterruption, replacementForInterruption, awaitResume } from '../node_modules/.tmp/test-dist/services/session-resume.js'
 import { ApiClient } from '../node_modules/.tmp/test-dist/services/api.js'
 import { getExamDeadlineMs } from '../node_modules/.tmp/test-dist/utils/section-runtime.js'
 
@@ -13,31 +13,37 @@ const interrupted = { state: 'RECORDING', metadata: { captureId: 'a', ticketId: 
 const incident = { id: 'i', kind: 'SESSION_INTERRUPTED', captureId: 'a' }
 const snapshot = (resumeState, status) => ({
   ticketId: 'ticket', resumeState, resumeIncidentId: 'i',
-  incidents: [{ ...incident, status, canUseGrant: status === 'RESUMED' }],
+  incidents: [{ ...incident, status, canReplaceInterruptedRecording: status === 'RESUMED' }],
 })
 const pause = async () => {}
 test('Only a resumed ticket can recover an interrupted attempt; never a finished or replaced take', () => {
   const report = snapshot('ACTIVE', 'RESUMED')
-  assert.equal(restoredGrant(report, interrupted), 'i')
-  assert.equal(restoredGrant({ ...report, ticketId: 'other' }, interrupted), undefined)
-  assert.equal(restoredGrant(snapshot('RESUME_READY', 'APPROVED'), interrupted), undefined)
-  assert.equal(restoredGrant(report, { ...interrupted, state: 'STOPPED' }), undefined)
+  assert.equal(replacementForInterruption(report, interrupted), 'i')
+  for (const moved of [{ questionId: 'other' }, { questionItemId: 'other' }]) {
+    assert.equal(replacementForInterruption(report, { ...interrupted, metadata: { ...interrupted.metadata, ...moved } }), undefined)
+  }
+  assert.equal(replacementForInterruption(report, { ...interrupted, disposition: 'HANDED_OFF' }), undefined)
+  assert.equal(replacementForInterruption({ ...report, resumeState: 'BLOCKED' }, interrupted), undefined)
+  assert.equal(replacementForInterruption(report, { ...interrupted, metadata: { ...interrupted.metadata, captureId: 'second-crash' } }), undefined)
+  assert.equal(replacementForInterruption({ ...report, ticketId: 'other' }, interrupted), undefined)
+  assert.equal(replacementForInterruption(snapshot('RESUME_READY', 'APPROVED'), interrupted), undefined)
+  assert.equal(replacementForInterruption(report, { ...interrupted, state: 'STOPPED' }), undefined)
   assert.equal(latestInterruption([interrupted, { metadata: { replacesCaptureId: 'a' }, state: 'STOPPED' }]), undefined)
 })
 test('Only explicit V3 session grants can replace a lost recording', () => {
-  const mkReport = (kind, status, canUseGrant = true, captureId = 'a') => ({
+  const mkReport = (kind, status, canReplaceInterruptedRecording = true, captureId = 'a') => ({
     ticketId: 'ticket',
     resumeState: 'ACTIVE',
     resumeIncidentId: null,
-    incidents: [{ id: 'rec-grant-1', kind, status, captureId, canUseGrant }],
+    incidents: [{ id: 'rec-grant-1', kind, status, captureId, canReplaceInterruptedRecording }],
   })
-  assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED'), interrupted), undefined)
-  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED'), interrupted), undefined)
-  assert.equal(restoredGrant(mkReport('SESSION_INTERRUPTED', 'RESUMED', false), interrupted), undefined)
-  assert.equal(restoredGrant(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED', false), interrupted), undefined)
-  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED', true, 'other-cap'), interrupted), undefined)
-  assert.equal(restoredGrant(mkReport('RECORDING_REFUND', 'RESOLVED', true), interrupted), undefined)
-  assert.equal(restoredGrant(mkReport('SESSION_INTERRUPTED', 'RECORDING_GRANTED', true), interrupted), undefined)
+  assert.equal(replacementForInterruption(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED'), interrupted), undefined)
+  assert.equal(replacementForInterruption(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED'), interrupted), undefined)
+  assert.equal(replacementForInterruption(mkReport('SESSION_INTERRUPTED', 'RESUMED', false), interrupted), undefined)
+  assert.equal(replacementForInterruption(mkReport('RECORDING_INTERRUPTED', 'RECORDING_GRANTED', false), interrupted), undefined)
+  assert.equal(replacementForInterruption(mkReport('RECORDING_REFUND', 'RECORDING_GRANTED', true, 'other-cap'), interrupted), undefined)
+  assert.equal(replacementForInterruption(mkReport('RECORDING_REFUND', 'RESOLVED', true), interrupted), undefined)
+  assert.equal(replacementForInterruption(mkReport('SESSION_INTERRUPTED', 'RECORDING_GRANTED', true), interrupted), undefined)
 })
 test('HOLD requires forwarding, approval and successful activation; lost response retries the same decision', async () => {
   const states = [], ids = []

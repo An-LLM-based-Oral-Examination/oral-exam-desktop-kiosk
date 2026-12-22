@@ -322,8 +322,10 @@ test('M4: executeTurnUploadAndSubmit recovers from 412 by re-authorizing, sends 
       const calls = []
       let putAttempts = 0
       let authCount = 0
+      const seal = { key: 'anchor', elapsedMs: 4000, signature: 'fixture' }
       const mockApi = {
-        async createQuestionAudioUploadAuthorization(ticketId, questionId, followUpIndex, sha256Base64) {
+        async createQuestionAudioUploadAuthorization(ticketId, questionId, followUpIndex, sha256Base64, item, count, proof) {
+          assert.deepEqual(proof, seal)
           authCount += 1
           calls.push({ step: 'auth', authCount, ticketId, questionId, followUpIndex, sha256Base64 })
           return {
@@ -364,6 +366,7 @@ test('M4: executeTurnUploadAndSubmit recovers from 412 by re-authorizing, sends 
         parentSubmissionId: null,
         followUpPrompt: null,
         audio,
+        resume: { seal },
         rawVoiceTranscript: 'dip answer',
         finalTranscript: 'dip answer',
         isManuallyEdited: false,
@@ -379,6 +382,7 @@ test('M4: executeTurnUploadAndSubmit recovers from 412 by re-authorizing, sends 
       assert.equal(calls[2].sha256Base64, expectedBase64)
       assert.equal(calls[3].url, 'https://r2.example/put-2')
       assert.equal(calls[4].req.audioHashSha256, expectedHex)
+      assert.deepEqual(calls[4].req.seal, seal)
       assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 0)
     }
 

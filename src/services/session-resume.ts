@@ -11,11 +11,12 @@ export function latestInterruption(entries: RecordingEvidenceSummary[]) {
     .sort((a, b) => Date.parse(b.metadata.startedAtUtc) - Date.parse(a.metadata.startedAtUtc))[0]
 }
 
-export function restoredGrant(report: RecoveryReport | undefined, entry: RecordingEvidenceSummary | undefined) {
-  if (!entry || entry.state !== 'RECORDING' || report?.ticketId !== entry.metadata.ticketId) return
+export function replacementForInterruption(report: RecoveryReport | undefined, entry: RecordingEvidenceSummary | undefined) {
+  if (report?.resumeState !== 'ACTIVE' || !entry || entry.disposition || entry.state !== 'RECORDING' || report?.ticketId !== entry.metadata.ticketId) return
   return report.incidents.find(i =>
-    i.captureId === entry.metadata.captureId &&
-    i.kind === 'SESSION_INTERRUPTED' && i.status === 'RESUMED' && i.canUseGrant === true,
+    i.captureId === entry.metadata.captureId && i.questionId === entry.metadata.questionId &&
+    (i.questionItemId ?? null) === (entry.metadata.questionItemId ?? null) &&
+    i.kind === 'SESSION_INTERRUPTED' && i.status === 'RESUMED' && i.canReplaceInterruptedRecording === true,
   )?.id
 }
 

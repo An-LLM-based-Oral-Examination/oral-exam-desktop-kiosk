@@ -452,6 +452,7 @@ export interface ConsumeSlotAudioPlayResponse {
 }
 
 export interface SaveWritingDraftRequest {
+  seal?: import('./offline-draft.types').OfflineSeal
   questionItemId: string | null
   writtenAnswerText: string
   draftVersion: number
@@ -504,6 +505,7 @@ export interface ExamAnswer {
 }
 
 export interface SubmitQuestionAnswerRequest {
+  seal?: import('./offline-draft.types').OfflineSeal
   localRecordingCount?: number
   confirmedTakeNumber?: number
   localTakeTimesUtc?: (string | null)[]

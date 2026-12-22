@@ -1,5 +1,34 @@
 # EXAM DATA LOSS PREVENTION PLAN
 
+## V3 · H-09 và H-10 (1-B, 2-A, 3-A)
+
+- Chỉ nghe lại khi khung đề cho phép. Khôi phục đúng lượt dở của phiên đã duyệt, giữ nguyên trần.
+- Gửi và đối chiếu biên nhận từng phần theo thứ tự rồi mới xác nhận đóng phần. Chỉ tự nhận trong 120 giây nếu có bằng chứng hợp lệ trước hạn. Quá hạn chờ ALLOW_LATE đúng nội dung. Không mở quyền chỉnh sửa.
+- 01–04 Writing nối lại sau 3, 30, 119, 121 giây. 05 audio chưa có URL. 06 mất phản hồi tải lên. 07 hai phần hết giờ liên tiếp. 08 khởi động lại trước khi đồng bộ. 09 mất phản hồi nộp. 10 đối chiếu ba màn hình.
+- 11–14 gián đoạn lượt 1/1, 1/2, 2/2, 3/3. 15 gián đoạn lại khi ghi thay. 16 đã chốt rồi thoát. 17–18 tắt và bật nghe lại. 19 từ chối hoặc thu hồi. 20 đối chiếu lượt và audio máy chủ.
+
+### Kết quả kiểm thử H-09 và H-10 ngày 21/12/2026
+
+Ca PEN401 local sử dụng Electron chạy bản build, mic và camera mô phỏng, PostgreSQL, kho lưu trữ local và hai phiên web Giám thị, Khảo thí. Các ca chạy theo từng bản sửa, có chạy lại những ca thất bại. Phạm vi nghiệm thu là vận chuyển và khôi phục đáp án.
+
+| Ca | Tình huống và kết quả quan sát |
+|---|---|
+| 01–03 | Nối lại sau 3, 30, 119 giây. Mỗi vé có đúng một bài viết nguyên văn, không phát sinh yêu cầu gửi trễ. |
+| 04 | Sau 121 giây chưa nhận bài. SYNC_TIMEOUT mở. Khảo thí nhập lý do và duyệt, máy chủ nhận một bài, sự cố chuyển RESOLVED. |
+| 05 | Chưa có URL khi mất mạng. Khi nối lại, cấp URL rồi nhận audio trước khi xác nhận hết Part. |
+| 06 | Dùng bản sao preload kiểm thử để ngắt phản hồi sau khi tải lên thành công. Sau 30 giây xin URL mới, nhận một đáp án đã xác minh. |
+| 07 | Hai Part liên tiếp hết giờ, mỗi Part có một audio. Cả hai tệp được xác minh, Part 3 đang làm, không còn mục chờ. |
+| 08 | Tắt tiến trình sau khi hết Part 3, mở lại có mạng. Giám thị chuyển, Khảo thí duyệt, bài viết được nhận nguyên văn. Khi chạy lại với hai tiến trình API riêng, Giám thị hiện Đang thi sau khoảng 10 giây và Khảo thí sau khoảng 12 giây kể từ khi duyệt. Chưa xác nhận độ trễ SignalR khi dùng chung một tiến trình API. |
+| 09 | Chặn phản hồi 200 sau khi gửi Writing. Gửi lại vẫn chỉ có một đáp án. |
+| 10 | Sau khi đồng bộ Writing, Desktop ở Part 4, hàng đợi 0. Giám thị và Khảo thí cùng hiển thị một sinh viên đang thi, chưa nộp toàn bài. |
+| 11–14 | Ghi thay lượt dở sau duyệt ở các mốc 1/1, 1/2, 2/2, 3/3. Số lượt máy chủ ghi nhận lần lượt là 1, 1, 2, 3. |
+| 15–16 | Gián đoạn hai lần khi ghi thay hoặc thoát sau khi đã chốt. Mỗi vé chỉ có một đáp án. |
+| 17–18 | Tắt nghe lại thì không có trình phát, bật thì phát được bản khôi phục. |
+| 19 | Khảo thí từ chối, Desktop giữ khóa và báo giữ dữ liệu. Chưa chạy riêng nhánh thu hồi sau duyệt. |
+| 20 | Đối chiếu số lượt đã chọn và SHA-256 gửi lên với PostgreSQL. Thử thêm ghi hai lượt rồi chọn lại lượt đầu, máy chủ lưu 2 lượt, chọn lượt 1. |
+
+Không dùng kết quả này để kết luận chấm giọng thật. Worker chấm một số tệp mô phỏng báo thiếu cấu hình Whisper. Cần nghiệm thu EXE trên máy thi thật và triển khai đồng bộ hợp đồng API trước khi phát hành.
+
 ## V3 · Chốt bản ghi tại Desktop (1A, 2A, 3A)
 
 ### Việc để sau đợt chuyển Part offline

@@ -159,7 +159,7 @@ try {
     const recovered = await decodeRecoveredAudio(single.candidate)
     const source = { ...audio.metadata, ticketId: 'grant-ticket', captureId: 'grant-source' }
     await journal.createRecordingCapture(source)
-    const replacement = { ...source, captureId: 'grant-use', replacesCaptureId: 'grant-source', grantedByIncidentId: 'grant-source' }
+    const replacement = { ...source, captureId: 'grant-use', replacesCaptureId: 'grant-source', replacementIncidentId: 'grant-source' }
     await journal.createRecordingCapture(replacement)
     let duplicateGrantRejected = false
     try { await journal.createRecordingCapture({ ...replacement, captureId: 'grant-use-twice' }) }

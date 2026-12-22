@@ -50,15 +50,15 @@ function openDatabase(): Promise<IDBDatabase> {
 }
 
 // Request success is not a durable write: an IDB transaction may still abort afterwards.
-function committedWrite(database: IDBDatabase, value: unknown, addOnly = false, manifest?: EncryptedCaptureRecord, grantId?: string): Promise<void> {
+function committedWrite(database: IDBDatabase, value: unknown, addOnly = false, manifest?: EncryptedCaptureRecord, replacementId?: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, 'readwrite', { durability: 'strict' })
     transaction.oncomplete = () => resolve()
     transaction.onabort = () => reject(transaction.error ?? new Error('Chưa lưu được đoạn ghi âm trên máy.'))
     transaction.onerror = () => reject(transaction.error ?? new Error('Không ghi được đoạn ghi âm trên máy.'))
     const store = transaction.objectStore(STORE_NAME)
-    // A second crash or a concurrent renderer cannot spend the same approved grant twice.
-    if (grantId) store.add({ id: 'use:' + grantId })
+    // A second crash or a concurrent renderer cannot spend the same replacement permission twice.
+    if (replacementId) store.add({ id: 'use:' + replacementId })
     if (addOnly) store.add(value)
     else store.put(value)
     if (manifest) store.put(manifest)
@@ -138,7 +138,8 @@ export async function pruneExpiredRecordingEvidence(trustedNowMs: number, server
         transaction.onabort = () => reject(transaction.error ?? new Error('Chưa dọn được bằng chứng hết hạn.'))
         transaction.onerror = () => reject(transaction.error)
         for (const record of records) transaction.objectStore(STORE_NAME).delete(record.id)
-        if (manifest.metadata.grantedByIncidentId) transaction.objectStore(STORE_NAME).delete('use:' + manifest.metadata.grantedByIncidentId)
+        const replacementId = manifest.metadata.replacementIncidentId ?? manifest.metadata.grantedByIncidentId
+        if (replacementId) transaction.objectStore(STORE_NAME).delete('use:' + replacementId)
       })
       removed++
     }
@@ -203,7 +204,7 @@ export async function createRecordingCapture(metadata: RecordingCaptureMetadata)
   try {
     const key = await getKey(database)
     const record = await encryptRecord(scope, -1, encodeManifest({ metadata: scope, state: 'RECORDING', chunkCount: 0 }), key)
-    await committedWrite(database, record, true, undefined, scope.grantedByIncidentId)
+    await committedWrite(database, record, true, undefined, scope.replacementIncidentId ?? scope.grantedByIncidentId)
   } finally {
     database.close()
   }
@@ -345,7 +346,8 @@ export async function cleanHandedOffCaptures(ticketId: string, confirmedKeys: Re
         const store = tx.objectStore(STORE_NAME)
         store.delete(header.id)
         for (let index = 0; index < manifest.chunkCount; index++) store.delete(m.captureId + ':' + index)
-        if (m.grantedByIncidentId) store.delete('use:' + m.grantedByIncidentId)
+        const replacementId = m.replacementIncidentId ?? m.grantedByIncidentId
+        if (replacementId) store.delete('use:' + replacementId)
       })
     }
   } finally { database.close() }

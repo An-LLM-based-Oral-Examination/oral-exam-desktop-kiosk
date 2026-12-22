@@ -4,6 +4,8 @@ export interface RecordingCaptureMetadata {
   /** Logical take before this capture. Legacy journals have no ordinal. */
   priorCount?: number
   replacesCaptureId?: string
+  replacementIncidentId?: string
+  /** Read compatibility for V3 journals written before the field rename. */
   grantedByIncidentId?: string
   ticketId: string
   studentId: string
