@@ -12,6 +12,7 @@ export function sectionEntries(
   slotIds: string[] = [],
   pending?: (id: string, item?: string) => boolean,
   syncing?: (id: string, item?: string) => boolean,
+  needsAttention?: (id: string) => boolean,
 ) {
   const order = new Map(slotIds.map((id, i) => [id, i + 1]))
   const sorted = [...questions].sort((a, b) => a.orderIndex - b.orderIndex).flatMap(question => {
@@ -21,6 +22,7 @@ export function sectionEntries(
     order.set(key, slot)
     const ids = items?.length ? [...items].sort((a, b) => a.orderIndex - b.orderIndex).map(item => item.id) : [undefined]
     return ids.map(itemId => ({
+      ...(needsAttention?.(questionId) ? { attention: true } : {}),
       ...(syncing?.(questionId, itemId) ? { syncing: true } : {}),
       ...(pending?.(questionId, itemId) ? { pending: true } : {}),
       slot, questionId, itemId, saved: itemId ? submitted.has(itemId) : completed.includes(questionId),
@@ -75,7 +77,8 @@ export function SectionNavigation({ entries, active, disabled, onSelect, showIte
     {tasks.length > 1 && <div className="task-tabs">
       {tasks.map(([id, group]) => {
         const count = group.filter(entry => entry.saved).length
-        const complete = count === group.length
+        const attention = group.some(entry => entry.attention)
+        const complete = count === group.length && !attention
         return <button key={id} type="button" className="task-tab" data-complete={complete}
           aria-label={t(`Bài ${id}, ${count}/${group.length} câu đã lưu`, `Task ${id}, ${count}/${group.length} saved`)}
           aria-current={slot === id ? 'page' : undefined} disabled={disabled}
@@ -87,6 +90,7 @@ export function SectionNavigation({ entries, active, disabled, onSelect, showIte
             onSelect({ questionId: target.questionId, itemId: target.itemId })
           }}>
           {t('Bài', 'Task')} {id}
+          {attention && <span title={t('Cần kiểm tra hội thoại', 'Conversation needs review')}> ⚠</span>}
           {complete && <ExamIcon name="check" size={15} />}
         </button>
       })}
@@ -98,7 +102,7 @@ export function SectionNavigation({ entries, active, disabled, onSelect, showIte
         onClick={() => current !== entry && onSelect({ questionId: entry.questionId, itemId: entry.itemId })}>
         {t('Câu', 'Question')} {entry.number}
         {entry.pending && <span className="pending-dot" title={t('Chờ xác nhận', 'Pending confirmation')}>●</span>}
-        {entry.saved && <ExamIcon name="check" size={15} />}
+        {entry.attention ? ' ⚠' : entry.saved && <ExamIcon name="check" size={15} />}
       </button>)}
     </div>}
   </nav>

@@ -4,8 +4,10 @@ import { formatExamTimeRange, formatRoomLab, normalizeShiftStatus } from '../uti
 
 interface LobbyScreenProps {
   ticket: StudentWorkstationTicket
+  nowMs?: number
   offlineDraftAvailable: boolean
   hasCompleteDraft: boolean
+  microphoneReady?: boolean
   refreshingTicket?: boolean
   awaitingPaper?: boolean
   busy?: boolean
@@ -27,8 +29,10 @@ function formatStudentWorkStatus(t: ReturnType<typeof useExamText>, ticket: Stud
 
 export function LobbyScreen({
   ticket,
+  nowMs = Date.parse(ticket.serverTimeUtc),
   offlineDraftAvailable,
   hasCompleteDraft,
+  microphoneReady = true,
   refreshingTicket = false,
   awaitingPaper = false,
   busy = false,
@@ -43,7 +47,11 @@ export function LobbyScreen({
   const normalizedShiftStatus = normalizeShiftStatus(ticket.shiftStatus)
   const isShiftTerminated = normalizedShiftStatus === 'completed' || normalizedShiftStatus === 'cancelled'
   const isWaitingForProctorAttendance = ticket.status === 'SCHEDULED'
+  const secondsToStart = ticket.examStartedAt ? 0 : Math.max(0, Math.ceil((Date.parse(ticket.startTime) - nowMs) / 1000))
+  const countdown = secondsToStart > 0 && Number.isFinite(secondsToStart)
+    ? `${Math.floor(secondsToStart / 60)}:${String(secondsToStart % 60).padStart(2, '0')}` : null
   const isWaitingForExamPublish =
+    secondsToStart !== 0 ||
     isShiftTerminated ||
     ticket.questions.length === 0 ||
     normalizedShiftStatus !== 'in_progress' ||
@@ -51,6 +59,19 @@ export function LobbyScreen({
   const room = formatRoomLab(ticket.roomLab)
   const roomLabel = t(room, room.replace(/^Phòng thi$/i, 'Exam room').replace(/^Phòng\b/i, 'Room'))
   const canReturnToSignIn = !ticket.examStartedAt && !offlineDraftAvailable && !hasCompleteDraft
+  const needsMic = !microphoneReady && !hasCompleteDraft
+  const statusLabel = () => {
+    if (isShiftTerminated) return normalizedShiftStatus === 'cancelled'
+      ? t('Ca thi đã hủy', 'Session cancelled') : t('Ca thi đã kết thúc', 'Session ended')
+    if (isWaitingForProctorAttendance) return t('Đang chờ Giám thị điểm danh', 'Waiting for proctor check-in')
+    if (countdown) return t(`Bắt đầu sau ${countdown}`, `Starts in ${countdown}`)
+    if (isWaitingForExamPublish) return t('Đang chờ mở ca & phát đề', 'Waiting for the exam to open')
+    if (needsMic) return t('Cần kiểm tra lại mic', 'Microphone test required')
+    if (mediaCacheState === 'error') return t('Chưa tải được âm thanh', 'Audio unavailable')
+    if (mediaCacheState === 'caching') return t('Đang chuẩn bị bài thi', 'Preparing your exam')
+    if (awaitingPaper) return t('Đang chờ tải đề', 'Waiting for exam content')
+    return formatStudentWorkStatus(t, ticket, offlineDraftAvailable)
+  }
 
   return (
     <section aria-labelledby="lobby-heading">
@@ -71,11 +92,7 @@ export function LobbyScreen({
         <div className="meta-grid meta-grid-compact">
           <div className="meta-tile">
             <span>{t('Trạng thái bài làm', 'Exam status')}</span>
-            <strong>
-              {isWaitingForProctorAttendance
-                ? t('Đang chờ Giám thị điểm danh', 'Waiting for proctor check-in')
-                : formatStudentWorkStatus(t, ticket, offlineDraftAvailable)}
-            </strong>
+            <strong>{statusLabel()}</strong>
           </div>
         </div>
 
@@ -87,6 +104,8 @@ export function LobbyScreen({
           <div className="rules-note" role="alert">
             <strong>{t('Không thể tải âm thanh. Hãy thử lại hoặc báo Giám thị.', 'Could not load audio. Try again or contact your proctor.')}</strong>
           </div>
+        ) : needsMic ? (
+          <div className="rules-note" role="status">{t('Vui lòng kiểm tra lại mic trước khi bắt đầu.', 'Test your microphone again before starting.')}</div>
         ) : isWaitingForProctorAttendance ? (
           <div className="rules-note" role="status">
             <strong>{t('Đã hoàn tất kiểm tra thiết bị.', 'Device checks complete.')}</strong>
@@ -134,13 +153,15 @@ export function LobbyScreen({
           <button
             className="btn btn-primary"
             type="button"
-            disabled={busy || isWaitingForProctorAttendance || isWaitingForExamPublish || mediaCacheState === 'caching' || mediaCacheState === 'error'}
+            disabled={busy || needsMic || isWaitingForProctorAttendance || isWaitingForExamPublish || mediaCacheState === 'caching' || mediaCacheState === 'error'}
             onClick={hasCompleteDraft ? onResumeSubmit : onStart}
           >
             {isShiftTerminated
               ? (normalizedShiftStatus === 'cancelled' ? t('Ca thi đã hủy', 'Session cancelled') : t('Ca thi đã kết thúc', 'Session ended'))
               : isWaitingForProctorAttendance
                 ? t('Đang chờ Giám thị điểm danh…', 'Waiting for proctor check-in…')
+                : countdown
+                ? t('Chờ đến giờ thi', 'Waiting for start time')
                 : isWaitingForExamPublish
                 ? t('Đang chờ mở ca & phát đề…', 'Waiting for the exam to open…')
                 : mediaCacheState === 'caching'

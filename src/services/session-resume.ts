@@ -23,7 +23,7 @@ export function replacementForInterruption(report: RecoveryReport | undefined, e
 // Reuse the same report ID after a lost response. Poll serially so an older HOLD cannot overtake approval.
 export async function awaitResume(
   client: Pick<ApiClient, 'reportRecovery' | 'resumeTicket'>, ticketId: string, pending: number,
-  incident: RecoveryIncident, current: () => boolean, show: (state: ResumeView) => void,
+  incident: RecoveryIncident | undefined, current: () => boolean, show: (state: ResumeView) => void,
   delay = () => new Promise<void>(resolve => setTimeout(resolve, 3000)),
 ): Promise<RecoveryReport | undefined> {
   let sent = false
