@@ -151,6 +151,11 @@ function isTurnDraftStage(value: unknown): value is TurnDraftStage {
 }
 
 export async function saveTurnDraft(draft: TurnDraft, archiveReview = true): Promise<void> {
+  const m = draft.metadata
+  if (!m.seal && m.sha256 && !isUnconfirmedTake(m) && typeof window !== 'undefined') {
+    const seal = await window.kioskApi?.sealAnswer?.(m.ticketId, m.questionId, m.questionItemId ?? null, m.sha256).catch(() => undefined)
+    if (seal) draft = { ...draft, metadata: { ...m, seal } }
+  }
   const { draftKey, reviewCount } = draft.metadata
   if (archiveReview && reviewCount && !draft.metadata.selectedTakeNumber) {
     await saveTurnDraft({ ...draft, metadata: { ...draft.metadata, draftKey: takeBackupKey(draftKey, reviewCount) } }, false)
@@ -308,6 +313,11 @@ export async function deleteTurnDraft(draftKey: string): Promise<void> {
 }
 
 export async function saveWritingDraft(draft: LocalWritingDraft): Promise<void> {
+  if (!draft.seal && typeof window !== 'undefined') {
+    const seal = await window.kioskApi?.sealAnswer?.(draft.ticketId, draft.questionId, draft.questionItemId,
+      draft.contentHash, draft.writtenAnswerText).catch(() => undefined)
+    if (seal) draft = { ...draft, seal }
+  }
   if (!crypto?.subtle || typeof indexedDB === 'undefined') throw new Error('Môi trường không hỗ trợ nhật ký mã hóa cục bộ.')
   const database = await openDatabase()
   try {

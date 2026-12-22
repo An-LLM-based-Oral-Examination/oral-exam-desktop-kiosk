@@ -7,7 +7,10 @@ export type TurnDraftStage =
   | 'AUDIO_UPLOADED'
   | 'ANSWER_SUBMITTED'
 
+export interface OfflineSeal { key: string; elapsedMs: number; signature: string }
+
 export interface TurnDraftMetadata {
+  seal?: OfflineSeal
   draftKey: string
   ticketId: string
   shiftId: string
@@ -51,6 +54,7 @@ export interface TurnDraft {
 }
 
 export interface LocalWritingDraft {
+  seal?: OfflineSeal
   sealedAt?: string
   ticketId: string
   questionId: string

@@ -280,7 +280,7 @@ export interface RecoveryReport {
   status: string
   pendingCount: number
   lastSyncAt: string
-  incidents: (RecoveryIncident & { status: string; canUseGrant?: boolean; reason?: string | null })[]
+  incidents: (RecoveryIncident & { status: string; canReplaceInterruptedRecording?: boolean; reason?: string | null })[]
 }
 
 export class ApiClient {
@@ -586,10 +586,10 @@ export class ApiClient {
     return unwrap<RecoveryReport>(result)
   }
 
-  async reportRecovery(ticketId: string, pendingCount: number, incident?: RecoveryIncident): Promise<RecoveryReport> {
+  async reportRecovery(ticketId: string, pendingCount: number, incident?: RecoveryIncident, sealKey?: string): Promise<RecoveryReport> {
     const result = await this.request<unknown>(
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/recovery`,
-      { method: 'POST', signal: AbortSignal.timeout(10000), body: { pendingCount, incident } },
+      { method: 'POST', signal: AbortSignal.timeout(10000), body: { pendingCount, incident, sealKey } },
     )
     return unwrap<RecoveryReport>(result)
   }
@@ -789,6 +789,7 @@ export class ApiClient {
     expectedSha256Base64?: string | null,
     questionItemId?: string | null,
     expectedRecordingCount?: number,
+    seal?: import('../types/offline-draft.types').OfflineSeal,
   ): Promise<AudioUploadAuthorization> {
     const payload = await this.request<unknown>(
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/questions/${encodeURIComponent(questionId)}/audio-upload-authorizations`,
@@ -797,6 +798,7 @@ export class ApiClient {
         body: {
           followUpIndex,
           questionItemId: questionItemId ?? null,
+          ...(seal ? { seal } : {}),
           ...(expectedRecordingCount !== undefined ? { expectedRecordingCount } : {}),
           ...(expectedSha256Base64 ? { expectedSha256Base64 } : {}),
         },

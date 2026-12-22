@@ -61,7 +61,7 @@ import {
 import { createCachedMediaObjectUrl, ensurePrivateMediaCached, loadCachedMediaBlob } from './services/media-cache'
 import { startEvidenceAudioRecorder, recordingAnswerScopeKey, RECORDING_EVIDENCE_FAILURE_MESSAGE } from './services/evidence-audio-recorder'
 import type { EvidenceAudioRecorder } from './services/evidence-audio-recorder'
-import { awaitResume, latestInterruption, restoredGrant, type ResumeView } from './services/session-resume'
+import { awaitResume, latestInterruption, replacementForInterruption, type ResumeView } from './services/session-resume'
 import { RecordingRecoveryPanel } from './components/RecordingRecoveryPanel'
 import { checkRecordingRecovery, type RecoveredAudio } from './services/recording-recovery'
 import { markCaptureDisposition, recordingEvidenceRepository } from './services/recording-journal'
@@ -737,7 +737,7 @@ function App() {
     ticketRef.current = null
     setPendingStart(null)
     setTakes({})
-    setGrantReport(undefined)
+    setRecordingRecoveryReport(undefined)
     setResumeView(undefined)
     autoEnter.current = undefined
     setTicket(null)
@@ -1550,7 +1550,8 @@ function App() {
         })
       }
       if (!navigator.onLine) return
-      const report = await apiClient.reportRecovery(source.id, pending)
+      const sealKey = await window.kioskApi?.beginSealClock?.(source.id).catch(() => undefined)
+      const report = await apiClient.reportRecovery(source.id, pending, undefined, sealKey)
       if (report?.ticketId !== source.id || !Array.isArray(report.incidents) || ticketRef.current?.id !== source.id) return
       syncReport.current = report
       const now = serverNow()
@@ -1588,7 +1589,7 @@ function App() {
         }
         incidents.current.delete(key)
       }
-      if (ticketRef.current?.id === source.id) setGrantReport(syncReport.current)
+      if (ticketRef.current?.id === source.id) setRecordingRecoveryReport(syncReport.current)
     })
   }
 
@@ -1601,14 +1602,13 @@ function App() {
       for (const sectionId of [...deferredSections.current]) {
         if (!current()) throw new Error('STALE_SECTION_JOURNAL')
         const offlineCompletedAtUtc = manualTimes.current.get(sectionId)
-        if (offlineCompletedAtUtc) {
-          await flushActiveWritingDraftBeforeTransition(updated, false, 'section', sectionId)
-          await flushPendingTurnDrafts(updated, false, false, sectionId)
-          const remaining = await loadTicketTurnDrafts(source.id)
-          if (remaining.some(({metadata: m}) => !isUnconfirmedTake(m) &&
-            (m.sectionId ?? source.questions.find(q => q.questionId === m.questionId)?.sectionId) === sectionId))
-            throw new Error('Vẫn còn bản ghi đang chờ đồng bộ.')
-        }
+        // Timeouts and manual transitions share the same receipt barrier.
+        await flushActiveWritingDraftBeforeTransition(updated, false, 'section', sectionId)
+        await flushPendingTurnDrafts(updated, false, false, sectionId)
+        const remaining = await loadTicketTurnDrafts(source.id)
+        if (remaining.some(({metadata: m}) => !isUnconfirmedTake(m) &&
+          (m.sectionId ?? source.questions.find(q => q.questionId === m.questionId)?.sectionId) === sectionId))
+          throw new Error('Vẫn còn bản ghi đang chờ đồng bộ.')
         if (!current()) throw new Error('STALE_SECTION_JOURNAL')
         const response = await apiClient.completeSection(source.id, sectionId, {
           reason: offlineCompletedAtUtc ? 'MANUAL_NEXT' : 'SECTION_TIMEOUT',
@@ -2475,7 +2475,7 @@ function App() {
         }, isCurrent, setResumeView)
         if (!response || !isCurrent()) return
         syncReport.current = response
-        setGrantReport(response)
+        setRecordingRecoveryReport(response)
         const refreshedTicket = await apiClient.getCurrentTicket()
         if (!isCurrent() || refreshedTicket.id !== ticket.id) return
         if (refreshedTicket.resumeState !== 'ACTIVE' && refreshedTicket.resumeState !== 'SYNC_ONLY' && refreshedTicket.resumeState !== 'SEALED_SYNC') {
@@ -2741,11 +2741,11 @@ function App() {
       .catch(() => { if (current) setError(RECORDING_EVIDENCE_FAILURE_MESSAGE) })
     return () => { current = false }
   }, [ticket?.id, scopeForRecovery, reviewEnabled, recoveryCount, recoveryLimit, recoveryEpoch])
-  const [grantReport, setGrantReport] = useState<RecoveryReport>()
+  const [recordingRecoveryReport, setRecordingRecoveryReport] = useState<RecoveryReport>()
   const review = reviewEnabled && captureReview?.scope === scopeForRecovery && captureReview.count === recoveryCount
     ? captureReview : undefined
   const candidate = review?.candidate
-  const restoredAttempt = restoredGrant(grantReport, candidate)
+  const interruptedRecordingReplacement = replacementForInterruption(recordingRecoveryReport, candidate)
   const recoveryCandidate = reviewEnabled && candidate && recordingAnswerScopeKey(candidate.metadata) === scopeForRecovery &&
     candidate.metadata.priorCount === recoveryCount ? candidate : undefined
   const canRecoverNow = () => {
@@ -2757,7 +2757,7 @@ function App() {
       serverNow() < deadlineMs && (!ticket.activeSectionId || getSectionRemainingSeconds(ticket, serverNow()) > 0)
   }
 
-  async function beginQuestionRecording(replacesCaptureId?: string, grantedByIncidentId?: string): Promise<void> {
+  async function beginQuestionRecording(replacesCaptureId?: string, replacementIncidentId?: string): Promise<void> {
     if (waitingSince || recordingStartInFlightRef.current || recordingRef.current) return
     if (!supportsRequiredRecordingFormat()) {
       setError('Thiết bị không hỗ trợ định dạng ghi âm WebM bắt buộc. Không thể bắt đầu ghi âm.')
@@ -2785,7 +2785,9 @@ function App() {
       }
       const review = await checkRecordingRecovery(currentTicket.id, deviceId, answerScopeKey, recoveryCount, recoveryLimit)
       if (!isCurrent() || !canRecoverNow()) return
-      if (review.candidate?.metadata.captureId !== replacesCaptureId || (!review.remaining && !grantedByIncidentId)) {
+      const replacement = replacementForInterruption(syncReport.current, review.candidate)
+      if (recoveryCount >= recoveryLimit || review.candidate?.metadata.captureId !== replacesCaptureId ||
+          replacement !== replacementIncidentId || (!review.remaining && !replacement)) {
         setCaptureReview(review)
         if (!review.candidate) setError('Đã dùng hết lượt ghi âm.')
         return
@@ -2801,7 +2803,7 @@ function App() {
         stream,
         repository: recordingEvidenceRepository,
         metadata: {
-          priorCount: recoveryCount, replacesCaptureId, grantedByIncidentId,
+          priorCount: recoveryCount, replacesCaptureId, replacementIncidentId,
           captureId, ticketId: currentTicket.id, studentId: currentTicket.studentId,
           shiftId: currentTicket.shiftId, deviceId, questionId: question.questionId,
           questionItemId: activeQuestionItemId, sectionId: question.sectionId ?? null,
@@ -3038,6 +3040,7 @@ function App() {
         deferredRevision.current = restored.revision
         manualTimes.current = restored.manualTimes
         if (restored.pending.size) {
+          await reportPending(current)
           const updated = await replayParts(current)
           if (ticketRef.current?.id !== current.id || screenRef.current !== 'lobby') return
           ticketRef.current = updated
@@ -4246,6 +4249,7 @@ function App() {
       const question = currentTicket?.questions[questionIndex]
       if (!currentTicket || !isWritingQuestion(question)) return
       const draftKey = buildWritingDraftKey(currentTicket.id, question.questionId, activeQuestionItemId)
+      window.kioskApi?.markWriting?.([currentTicket.id, question.questionId, activeQuestionItemId ?? '-'].join('|').toLowerCase(), nextText)
       latestWritingTextByKeyRef.current.set(draftKey, nextText)
     },
     [activeQuestionItemId, questionIndex],
@@ -4499,9 +4503,14 @@ function App() {
       }
       let effectiveDraftVersion = lastSyncedWritingVersionByKeyRef.current.get(draftKey) ?? draftVersion
       const late = syncReport.current?.incidents.some(i => i.status === 'LATE_ALLOWED' && i.captureId === digest.hex && i.questionId === question.questionId && (i.questionItemId ?? null) === targetItemId)
-      if (late) effectiveDraftVersion = draftVersion
+      const sealedDraft = await loadWritingDraft(currentTicket.id, question.questionId, targetItemId)
+      const seal = sealedDraft?.contentHash === digest.hex ? sealedDraft.seal : undefined
+      const partEnd = currentTicket.sectionStates?.find(s => s.sectionId === question.sectionId)?.deadlineUtc
+      const sealed = !!seal && !!sealedDraft?.sealedAt && serverNow() >= Math.min(
+        partEnd ? Date.parse(partEnd) : Infinity, getExamDeadlineMs(currentTicket) ?? Infinity)
+      if (late || sealed) effectiveDraftVersion = draftVersion
       const savedOnServer = activeDraft?.writtenAnswerText === text && activeDraft.draftVersion <= draftVersion
-      if (currentTicket.resumeState !== 'SEALED_SYNC' && !late && !savedOnServer && lastSyncedWritingHashByKeyRef.current.get(draftKey) !== digest.hex) {
+      if (currentTicket.resumeState !== 'SEALED_SYNC' && !late && !sealed && !savedOnServer && lastSyncedWritingHashByKeyRef.current.get(draftKey) !== digest.hex) {
         const saved = await sendDraft(draftVersion)
         effectiveDraftVersion = saved.draftVersion
         lastSyncedWritingHashByKeyRef.current.set(draftKey, digest.hex)
@@ -4511,7 +4520,7 @@ function App() {
         followUpIndex: 0, parentSubmissionId: null, questionItemId: targetItemId,
         audioObjectKey: null, audioHashSha256: null, initialVoiceTranscript: null,
         transcriptWhisper: '', timestampsWhisper: null, timeSpentSeconds: elapsed,
-        isManuallyEdited: false, writtenAnswerText: text, draftVersion: effectiveDraftVersion,
+        isManuallyEdited: false, writtenAnswerText: text, draftVersion: effectiveDraftVersion, seal,
       })
       if (ticketRef.current?.id !== currentTicket.id) return false
       await recordAnswerReceipt(currentTicket.id, draftKey, digest.hex, submitRes.submissionId)
@@ -4738,7 +4747,7 @@ function App() {
             const digest = await sha256HexAndBase64(new Blob(['']))
             const version = Math.max(local?.draftVersion ?? 0, targetDraft?.draftVersion ?? 0,
               lastSyncedWritingVersionByKeyRef.current.get(draftKey) ?? 0) + 1
-            const empty = { questionItemId: itemId, writtenAnswerText: '', draftVersion: version,
+            const empty = { seal: local?.contentHash === digest.hex ? local.seal : undefined, questionItemId: itemId, writtenAnswerText: '', draftVersion: version,
               timeSpentSeconds: local?.timeSpentSeconds ?? 1, contentHash: digest.hex }
             await saveWritingDraft({ ...empty, sealedAt: local?.sealedAt, ticketId: latestTicket.id, questionId: q.questionId,
               updatedAt: new Date(serverNow()).toISOString() })
@@ -5056,6 +5065,7 @@ function App() {
         const hash = await sha256HexAndBase64(new Blob([text]))
         const now = new Date(serverNow()).toISOString()
         await saveWritingDraft({ ticketId: source.id, questionId: question.questionId, questionItemId: itemId,
+          seal: draft?.contentHash === hash.hex ? draft.seal : undefined,
           writtenAnswerText: text, draftVersion: version + 1, contentHash: hash.hex,
           timeSpentSeconds: draft?.timeSpentSeconds ?? 1, updatedAt: now, sealedAt: now })
       }
@@ -5782,14 +5792,14 @@ function App() {
                     singleWord={Boolean(currentQuestion && recoveryCandidate.metadata.questionItemId &&
                       recoveryCandidate.metadata.followUpIndex === 0 && presentationKind(currentQuestion) === 'READ_ALOUD_CLOZE')}
                     en={language === 'en'}
-                    approvedId={restoredAttempt}
-                    allowPlayback={currentQuestion?.allowRecordingPlayback !== false || Boolean(restoredAttempt)}
+                    replacementIncidentId={interruptedRecordingReplacement}
+                    allowPlayback={currentQuestion?.allowRecordingPlayback !== false}
                     remaining={captureReview?.remaining ?? 0}
                     onUse={audio => {
                       if (canRecoverNow() && !recordingStartInFlightRef.current) void completeQuestion(false, false, undefined, audio)
                     }}
-                    onRecord={grant => {
-                      if (canRecoverNow()) void beginQuestionRecording(recoveryCandidate.metadata.captureId, grant)
+                    onRecord={replacementId => {
+                      if (canRecoverNow()) void beginQuestionRecording(recoveryCandidate.metadata.captureId, replacementId)
                     }}
                   />}
                   recordedTake={activeTake}

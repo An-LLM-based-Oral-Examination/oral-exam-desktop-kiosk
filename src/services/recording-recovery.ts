@@ -12,8 +12,8 @@ export interface RecoveredAudio {
 export function resolveCaptureRecovery(summaries: RecordingEvidenceSummary[], scope: string, count: number, max: number) {
   const matching = summaries.filter(s => recordingAnswerScopeKey(s.metadata) === scope)
   const replaced = new Set(matching.map(s => s.metadata.replacesCaptureId))
-  // Each interruption consumes one opportunity unless the replacement explicitly used a grant.
-  const spent = matching.filter(s => s.metadata.replacesCaptureId && !s.metadata.grantedByIncidentId).length
+  // Each interruption consumes one opportunity unless the replacement was approved for this interruption.
+  const spent = matching.filter(s => s.metadata.replacesCaptureId && !s.metadata.replacementIncidentId && !s.metadata.grantedByIncidentId).length
   const candidate = matching
     .filter(s => !s.disposition && !replaced.has(s.metadata.captureId) && s.metadata.priorCount === count)
     .sort((a,b) => Date.parse(b.metadata.startedAtUtc) - Date.parse(a.metadata.startedAtUtc))[0]

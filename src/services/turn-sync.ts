@@ -65,6 +65,7 @@ export interface ExecuteTurnUploadAndSubmitParams {
   resume?: Partial<
     Pick<
       TurnDraftMetadata,
+      | 'seal'
       | 'queued'
       | 'reviewCount'
       | 'selectedTakeNumber'
@@ -139,6 +140,7 @@ async function uploadAudioWith412Recovery(
   audio: Blob,
   usedCachedAuthorization: boolean,
   expectedRecordingCount: number | undefined,
+  seal: TurnDraftMetadata['seal'],
   onAuthorizationRefreshed: (fresh: AudioUploadAuthorization) => Promise<void>,
 ): Promise<AudioUploadAuthorization> {
   const putAudio = (authz: AudioUploadAuthorization) => apiClient.uploadAudio(authz, audio)
@@ -151,7 +153,7 @@ async function uploadAudioWith412Recovery(
         followUpIndex,
         sha256Base64,
         questionItemId,
-        expectedRecordingCount,
+        expectedRecordingCount, seal,
       ),
     )
     await onAuthorizationRefreshed(freshAuthorization)
@@ -264,6 +266,9 @@ export async function executeTurnUploadAndSubmit({
     uploadAuthorization = null
   }
 
+  const seal = (!resumeDigestMismatch && resume?.seal) || (typeof window !== 'undefined'
+    ? await window.kioskApi?.sealAnswer?.(ticket.id, questionId, questionItemId ?? null, sha256).catch(() => undefined)
+    : undefined)
   const localCount = resume?.reviewCount
   const legacySelection = !localCount && hasLegacySelection(question, questionItemId, followUpIndex)
     && (resume?.expectedRecordingCount ?? 0) > 0
@@ -271,7 +276,7 @@ export async function executeTurnUploadAndSubmit({
     const nowIso = new Date(Date.now()).toISOString()
     await saveTurnDraft({
       metadata: {
-        draftKey: key,
+        draftKey: key, seal,
         ticketId: ticket.id,
         shiftId: ticket.shiftId,
         studentId: ticket.studentId,
@@ -321,7 +326,7 @@ export async function executeTurnUploadAndSubmit({
             followUpIndex,
             sha256Base64,
             questionItemId,
-            resume?.expectedRecordingCount,
+            resume?.expectedRecordingCount, seal,
           ),
         )
         recordingLeaseToken = uploadAuthorization.recordingLeaseToken ?? recordingLeaseToken
@@ -340,7 +345,7 @@ export async function executeTurnUploadAndSubmit({
         uploadAuthorization,
         audio,
         usedCachedAuthorization,
-        resume?.expectedRecordingCount,
+        resume?.expectedRecordingCount, seal,
         async (freshAuthorization) => {
           uploadAuthorization = freshAuthorization
           recordingLeaseToken = freshAuthorization.recordingLeaseToken ?? recordingLeaseToken
@@ -359,6 +364,7 @@ export async function executeTurnUploadAndSubmit({
     const localTakeTimesUtc = localCount ? await loadLocalTakeTimes(ticket.id, draftKey, localCount).catch(() => undefined) : undefined
     const response = await retryOnce(() =>
       apiClient.submitQuestionAnswer(ticket.id, questionId, {
+        ...(seal ? { seal } : {}),
         ...(localCount ? { localRecordingCount: localCount, confirmedTakeNumber: resume?.selectedTakeNumber ?? localCount, localTakeTimesUtc } : {}),
         followUpIndex,
         parentSubmissionId,
@@ -447,6 +453,7 @@ export async function flushPendingTurnDraftsQueue({
         timeSpentSeconds: metadata.timeSpentSeconds,
         nowMs,
         resume: {
+          seal: metadata.seal,
           queued: metadata.queued,
           reviewCount: metadata.reviewCount,
           selectedTakeNumber: metadata.selectedTakeNumber,
