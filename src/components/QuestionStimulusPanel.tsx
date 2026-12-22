@@ -89,9 +89,15 @@ export function QuestionStimulusPanel({ playbackId, onCommitMediaPlay, remaining
     return `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`
   }
   const toggleAudio = async () => {
-    if (pendingRef.current) return
     const existing = audioRef.current
-    if (state === 'playing' && existing) { canResume.current = true; existing.pause(); setState('paused'); changeRef.current?.(false); return }
+    if (state === 'playing' && existing) {
+      existing.pause()
+      setState('paused')
+      // Do not hand an unconfirmed play to another task or start a recording over it.
+      if (!pendingRef.current) changeRef.current?.(false)
+      return
+    }
+    if (pendingRef.current) return
     if (state === 'paused' && existing) {
       changeRef.current?.(true)
       try { await existing.play(); if (aliveRef.current) { setState('playing'); changeRef.current?.(true) } }
@@ -123,6 +129,7 @@ export function QuestionStimulusPanel({ playbackId, onCommitMediaPlay, remaining
         return
       }
       if (!aliveRef.current || audioRef.current !== audio) return
+      if (!audio.ended && !audio.error) setState('playing')
       try {
         await onCommitMediaPlay?.(audioObjectKey)
       } catch (error) {
@@ -136,7 +143,10 @@ export function QuestionStimulusPanel({ playbackId, onCommitMediaPlay, remaining
         setAudioError(t(error instanceof Error ? error.message : 'Không thể xác nhận lượt nghe.', 'Could not confirm playback. Check your connection or contact the proctor.'))
         return
       }
-      if (aliveRef.current && !audio.ended && !audio.error) setState('playing')
+      if (aliveRef.current && audioRef.current === audio && !audio.ended && !audio.error) {
+        canResume.current = true
+        setState(audio.paused ? 'paused' : 'playing')
+      }
     } catch {
       if (aliveRef.current) { setState('ended'); setAudioError(t('Không phát được âm thanh. Vui lòng báo Giám thị.', 'Audio playback failed. Please notify the proctor.')) }
     } finally {

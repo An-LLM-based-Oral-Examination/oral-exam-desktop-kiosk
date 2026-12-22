@@ -216,6 +216,19 @@ export async function loadLocalTakeTimes(ticketId: string, draftKey: string, cou
   }
 }
 
+// A draft receipt is not a final submission receipt. Keep sealed answers pending.
+export function pendingRecoveryData(
+  drafts: TurnDraft[], essays: LocalWritingDraft[], pendingSections: number,
+  syncedHashes: ReadonlyMap<string, string>, syncedVersions: ReadonlyMap<string, number>,
+) {
+  const audio = drafts.filter(d => !isUnconfirmedTake(d.metadata))
+  const writing = essays.filter(d => {
+    const key = buildWritingDraftKey(d.ticketId, d.questionId, d.questionItemId)
+    return !!d.sealedAt || syncedHashes.get(key) !== d.contentHash || syncedVersions.get(key) !== d.draftVersion
+  })
+  return { audio, writing, pending: pendingSections + audio.length + writing.length }
+}
+
 export function isUnconfirmedTake(metadata: Pick<TurnDraftMetadata, 'reviewCount' | 'queued'>): boolean {
   return Boolean(metadata.reviewCount && !metadata.queued)
 }
@@ -406,6 +419,27 @@ export async function deleteWritingDraft(
   } finally {
     database.close()
   }
+}
+
+// Auxiliary encrypted data shares the ticket media retention policy, never the answer queue.
+// The prefix cannot collide with media keys, which start with the ticket UUID.
+export async function accessStudyCache(ticketId: string, sectionId: string | null, value?: string) {
+  const id = JSON.stringify(['study-v1', ticketId, sectionId])
+  const db = await openDatabase()
+  try {
+    const key = await getEncryptionKey(db)
+    const additionalData = new TextEncoder().encode(id)
+    if (value === undefined) {
+      const row = await idbGet<{ iv: Uint8Array<ArrayBuffer>; ciphertext: ArrayBuffer }>(db, mediaCacheStoreName, id)
+      if (!row) return null
+      const bytes = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv, additionalData }, key, row.ciphertext)
+      return new TextDecoder().decode(bytes)
+    }
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, new TextEncoder().encode(value))
+    await idbPut(db, mediaCacheStoreName, { id, ticketId, iv, ciphertext, updatedAt: Date.now() })
+    return null
+  } finally { db.close() }
 }
 
 export async function saveMediaCacheEntry(entry: LocalMediaCacheEntry): Promise<void> {

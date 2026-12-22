@@ -99,3 +99,15 @@
 }
 .annotation-tools .annotation-icon { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; }
 .annotation-icon svg { width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+.study-cache-warning {
+  position: fixed;
+  top: 4rem;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  padding: .35rem .7rem;
+  background: #fffbeb;
+  color: #92400e;
+  border-radius: .5rem;
+  z-index: 20;
+}
