@@ -13,6 +13,8 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { RecordingReview } = require('../node_modules/.tmp/test-dist/components/RecordingReview.js')
 const { RecordingRecoveryPanel } = require('../node_modules/.tmp/test-dist/components/RecordingRecoveryPanel.js')
 const { recordingPolicy } = require('../node_modules/.tmp/test-dist/utils/recording-policy.js')
+const { resolveCaptureRecovery } = require('../node_modules/.tmp/test-dist/services/recording-recovery.js')
+const { recordingAnswerScopeKey } = require('../node_modules/.tmp/test-dist/services/evidence-audio-recorder.js')
 const { archiveUnconfirmedTakes, buildTurnDraftKey, cleanReconciledBackups, loadTicketTurnDrafts, saveTurnDraft } = require('../node_modules/.tmp/test-dist/services/offline-draft.js')
 const { executeTurnUploadAndSubmit, flushPendingTurnDraftsQueue } = require('../node_modules/.tmp/test-dist/services/turn-sync.js')
 
@@ -34,6 +36,34 @@ test('stopping at deadline counts the new local capture without consuming anothe
   assert.equal(recordingPolicy(q, 'other', 0, false, { count: 2, reviewing: true }).nextLocalCount, undefined)
   assert.equal(recordingPolicy(q, 'target', 0, true).nextLocalCount, undefined)
   assert.equal(recordingPolicy({ ...q, maxReRecordings: 0 }, 'other', 0, false).nextLocalCount, undefined)
+})
+
+test('repeated interruptions preserve the original take number and recording ceiling', () => {
+  for (const max of [1, 2, 3]) {
+    for (let priorCount = 0; priorCount < max; priorCount++) {
+      const metadata = { ticketId: 't', questionId: 'q', questionItemId: 'item', captureId: 'lost', priorCount }
+      const scope = recordingAnswerScopeKey(metadata)
+      const entries = [{ state: 'RECORDING', metadata }]
+      let previous = metadata.captureId
+      for (const id of ['first', 'second']) {
+        entries.push({ state: 'RECORDING', metadata: {
+          ...metadata, captureId: id, replacesCaptureId: previous, replacementIncidentId: 'incident-' + id,
+        } })
+        const review = resolveCaptureRecovery(entries, scope, priorCount, max)
+        assert.equal(review.candidate.metadata.captureId, id)
+        assert.equal(review.remaining, max - priorCount - 1)
+        previous = id
+      }
+      entries.at(-1).state = 'STOPPED'
+      const after = resolveCaptureRecovery(entries, scope, priorCount + 1, max)
+      assert.equal(after.candidate, undefined)
+      assert.equal(after.remaining, max - priorCount - 1)
+      const q = { sectionId: 's', maxReRecordings: max - 1, allowRecordingPlayback: false }
+      const policy = recordingPolicy(q, 'item', 0, false, { count: priorCount })
+      assert.equal(policy.nextLocalCount, max === 1 ? undefined : priorCount + 1)
+      assert.equal(recordingPolicy(q, 'item', 0, false, { count: max }).remaining, 0)
+    }
+  }
 })
 
 test('only existing unsealed server takes permit legacy selection', () => {
@@ -99,11 +129,11 @@ test('DK-01: recovered audio accepts the session grant even if regular attempts 
     state: 'RECORDING',
     metadata: { captureId: 'cap-1', ticketId: 'ticket-1', startedAtUtc: '2026-12-20T06:00:00Z' },
   }
-  const renderPanel = (remaining, approvedId) => renderToStaticMarkup(React.createElement(RecordingRecoveryPanel, {
+  const renderPanel = (remaining, replacementIncidentId) => renderToStaticMarkup(React.createElement(RecordingRecoveryPanel, {
     summary,
     en: true,
     allowPlayback: true,
-    remaining, approvedId,
+    remaining, replacementIncidentId,
     onUse() {},
     onRecord() {},
   }))
@@ -112,7 +142,7 @@ test('DK-01: recovered audio accepts the session grant even if regular attempts 
   assert.doesNotMatch(renderPanel(0), /Request proctor help/)
   assert.match(renderPanel(1), /Use next attempt/)
   for (const left of [0, 1]) {
-    assert.match(renderPanel(left, 'session'), /Use approved attempt/)
+    assert.match(renderPanel(left, 'session'), /Re-record interrupted answer/)
     assert.doesNotMatch(renderPanel(left, 'session'), /Use next attempt/)
   }
 })
