@@ -267,6 +267,7 @@ interface WindowWithKioskR2Bridge {
 
 export interface RecoveryIncident {
   id: string
+  evidenceCode?: 'APP_CRASH' | 'EMERGENCY_EXIT' | 'DEVICE_POWER' | 'NETWORK_LOSS' | 'UNKNOWN'
   kind: 'SESSION_INTERRUPTED' | 'SYNC_TIMEOUT' | 'STORAGE_ERROR' | 'VERSION_CONFLICT'
   questionId?: string | null
   questionItemId?: string | null
@@ -693,11 +694,9 @@ export class ApiClient {
     } catch (error) {
       // Reuse the ID only while the outcome is unknown and playback has not started.
       attempt.inFlight = false
-      const isAborted = error instanceof Error && error.name === 'AbortError'
       if (
-        (isAborted ||
-          (error instanceof ApiProblemError && error.status < 500 &&
-            error.status !== 408 && error.status !== 429)) &&
+        error instanceof ApiProblemError && error.status > 0 && error.status < 500 &&
+          error.status !== 408 && error.status !== 429 &&
         this.audioAttempts.get(path) === attempt
       ) {
         this.audioAttempts.delete(path)

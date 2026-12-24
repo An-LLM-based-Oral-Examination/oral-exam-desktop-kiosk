@@ -1433,7 +1433,7 @@ test('Red-Team #5: stale teardown/abort during consumeSlotAudioPlay does not pla
   assert.ok(revokedUrls.includes('blob:fresh-B'))
 })
 
-test('Red-Team #7: synthesizeSpeech rejects 200 OK text/html without caching, and loadPreCachedBlob errors fall back to synthesizeSpeech', async () => {
+test('Red-Team #7: reject HTML and never substitute TTS for a damaged official clip', async () => {
   // 1. Proxy 200 OK text/html error page must be rejected and never cached
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () =>
@@ -1462,11 +1462,11 @@ test('Red-Team #7: synthesizeSpeech rejects 200 OK text/html without caching, an
     globalThis.fetch = originalFetch
   }
 
-  // 2. IndexedDB loadPreCachedBlob failure falls back cleanly to synthesizeSpeech
+  // 2. A failed restore of an assigned clip must not change the voice.
   const fallbackCache = new Map()
   const fallbackAudio = new Blob(['fallback-tts-bytes'], { type: 'audio/mpeg' })
   let ttsCallCount = 0
-  const recovered = await resolveItemPromptAudio({
+  await assert.rejects(resolveItemPromptAudio({
     ticketId: 't-fallback',
     item: {
       id: 'item-corrupt-idb',
@@ -1481,11 +1481,9 @@ test('Red-Team #7: synthesizeSpeech rejects 200 OK text/html without caching, an
       ttsCallCount += 1
       return fallbackAudio
     },
-  })
-  assert.equal(recovered.source, 'tts')
-  assert.equal(recovered.blob, fallbackAudio)
-  assert.equal(ttsCallCount, 1)
-  assert.equal(fallbackCache.size, 1)
+  }), /âm thanh chính thức/)
+  assert.equal(ttsCallCount, 0)
+  assert.equal(fallbackCache.size, 0)
 
   // 3. AbortError from loadPreCachedBlob propagates without calling synthesizeSpeech
   await assert.rejects(
@@ -1611,7 +1609,7 @@ test('Local notepad is scoped to ticket, section and task and is never sent in s
   assert.doesNotMatch(listeningHtml, /class="exam-scratchpad"/)
 })
 
-test('QuestionStimulusPanel calls audio.play() before onCommitMediaPlay so NotAllowedError burns 0 plays', async () => {
+test('QuestionStimulusPanel retries an authorized play after NotAllowedError without charging twice', async () => {
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
 
@@ -1715,12 +1713,13 @@ test('QuestionStimulusPanel calls audio.play() before onCommitMediaPlay so NotAl
       await Promise.resolve()
     })
 
-    assert.equal(commitCalls, 0, 'NotAllowedError must burn 0 server plays')
-    assert.match(container.textContent, /lượt nghe chưa bị trừ/)
-    assert.deepEqual(revokedUrls, ['blob:mock-not-allowed'])
+    assert.equal(commitCalls, 1)
+    assert.match(container.textContent, /cùng lượt nghe/)
+    await act(async () => { dom.click(playBtn) })
+    assert.equal(commitCalls, 1)
+    assert.deepEqual(revokedUrls, [])
     assert.equal(createdAudios.length, 1)
     assert.equal(createdAudios[0].currentTime, 0)
-    assert.ok(createdAudios[0].pauseCalls >= 1)
     assert.equal(playingHistory.at(-1), false)
 
     await act(async () => {
@@ -1899,9 +1898,10 @@ test('QuestionStimulusPanel pauses, resets currentTime, exits playing state, and
     })
     await clickAudio('Phát âm thanh (còn 1 lượt)')
     const clip = createdAudios.at(-1)
-    await clickAudio('Tạm dừng âm thanh')
     assert.equal(clip.paused, true)
     await act(async () => { acknowledge(); await ack })
+    assert.equal(clip.paused, false)
+    await clickAudio('Tạm dừng âm thanh')
     assert.equal(clip.paused, true)
     await clickAudio('Tiếp tục âm thanh')
     assert.equal(clip.paused, false)

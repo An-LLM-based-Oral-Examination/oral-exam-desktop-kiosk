@@ -242,3 +242,14 @@ test('MF-04 v4.1 keeps writing audio nullable and classifies new 409 business co
   assert.equal(isUnansweredSectionError(conflict('UNANSWERED_QUESTIONS_IN_SECTION')), true)
   assert.equal(isUnansweredSlotError(conflict('UNANSWERED_QUESTIONS_IN_SLOT')), true)
 })
+test('aborted play confirmation preserves the attempt until a definitive answer', async (t) => {
+  const ids = []
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    ids.push(JSON.parse(init.body).clientAttemptId)
+    throw new DOMException('Interrupted', 'AbortError')
+  })
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  for (let i = 0; i < 2; i++) await assert.rejects(client.consumeSlotAudioPlay('t1', 's1'))
+  assert.equal(ids.length, 2)
+  assert.equal(ids[0], ids[1])
+})

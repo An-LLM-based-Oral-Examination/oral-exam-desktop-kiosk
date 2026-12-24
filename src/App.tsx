@@ -122,6 +122,11 @@ const isTerminalTicketStatus = (status: string): boolean =>
   submittedStatuses.has(status) || isDisciplinaryOrAuditedStatus(status)
 const LIVE_MIC_WINDOW_MS = 4_000
 const FOLLOW_UP_POLL_INTERVAL_MS = 1_000
+function isTransientFollowUpFailure(error: unknown) {
+  return error instanceof ApiProblemError
+    ? [0, 408, 429, 500, 502, 503, 504].includes(error.status)
+    : error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError')
+}
 
 function hasLiveAudioTrack(stream: MediaStream | null | undefined): stream is MediaStream {
   return Boolean(
@@ -267,6 +272,14 @@ function App() {
 
   const [screen, setScreen] = useState<ScreenId>('sign-in')
   const [ticket, setTicket] = useState<StudentWorkstationTicket | null>(null)
+  useEffect(() => {
+    if (!ticket?.id) return
+    if (screen === 'submitted') {
+      void window.kioskApi?.interruptionEvidence?.(ticket.id, 'clear').catch(() => undefined)
+    } else if (screen === 'exam' && ticket.resumeState === 'ACTIVE') {
+      void window.kioskApi?.interruptionEvidence?.(ticket.id, 'arm').catch(() => undefined)
+    }
+  }, [screen, ticket?.id, ticket?.resumeState])
   const [completedMainIds, setCompletedMainIds] = useState<string[]>([])
   const [submittedQuestionItemIds, setSubmittedQuestionItemIds] = useState<string[]>([])
   const [submittedItemAnswers, setSubmittedItemAnswers] = useState<Record<string, string>>({})
@@ -326,8 +339,8 @@ function App() {
   const [emergencyExitPending, setEmergencyExitPending] = useState(false)
 
   useEffect(() => {
-    if (screen !== 'lobby' || !ticket || !(ticket.mediaPreCache?.length)) {
-      setMediaCacheState('ready')
+    if (screen !== 'lobby' || !ticket || ticket.isExamPublished === false || !ticket.questions.length) {
+      setMediaCacheState('idle')
       return
     }
     let cancelled = false
@@ -335,6 +348,13 @@ function App() {
     const run = async () => {
       let media = ticket.mediaPreCache ?? []
       try {
+        if (!media.length) {
+          const needsMedia = ticket.questions.some(q => q.audioObjectKey || q.items?.some(i => i.promptTtsAudioKey))
+          if (needsMedia) {
+            media = (await apiClient.refreshMediaUrls(ticket.id)).mediaPreCache
+            if (!media.length) throw new Error('Chưa có dữ liệu âm thanh của đề thi.')
+          }
+        }
         await ensurePrivateMediaCached(ticket.id, media)
       } catch (cacheError) {
         const status = Number((cacheError as { status?: unknown })?.status ?? 0)
@@ -352,7 +372,7 @@ function App() {
       setError(`Không thể tải trước dữ liệu âm thanh của đề thi: ${errorMessage(cacheError)}`)
     })
     return () => { cancelled = true }
-  }, [apiClient, screen, ticket?.id, ticket?.mediaPreCache, mediaCacheRetryToken])
+  }, [apiClient, screen, ticket?.id, ticket?.isExamPublished, ticket?.questions.length, ticket?.mediaPreCache, mediaCacheRetryToken])
 
   const sectionSession = useMemo(() => ({
     paused: new Map<string, HTMLAudioElement>(),
@@ -1737,7 +1757,7 @@ function App() {
           AbortSignal.any([conversation.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]))
       } catch (error) {
         if (!current()) return
-        if (!roleplay || (error instanceof ApiProblemError && error.status > 0)) throw error
+        if (!roleplay || !isTransientFollowUpFailure(error)) throw error
         await new Promise(resolve => window.setTimeout(resolve, FOLLOW_UP_POLL_INTERVAL_MS))
         continue
       }
@@ -2650,6 +2670,7 @@ function App() {
         interrupted = latestInterruption(summaries)
         const response = await awaitResume(apiClient, ticket.id, pending, {
           id: crypto.randomUUID(), kind: 'SESSION_INTERRUPTED',
+          evidenceCode: await window.kioskApi?.interruptionEvidence?.(ticket.id, 'read').catch(() => 'UNKNOWN' as const),
           captureId: interrupted?.metadata.captureId, questionId: interrupted?.metadata.questionId,
           questionItemId: interrupted?.metadata.questionItemId,
           detectedAt: interrupted?.lastChunkAtUtc ?? new Date(serverNow()).toISOString(),
@@ -3874,11 +3895,19 @@ function App() {
             followUpWaitBudgetMs,
           )
           try {
-            let followUpResponse = await apiClient.requestNextFollowUp(
-              ticket.id,
-              answerResult.submissionId,
-              followUpAbortController.signal,
-            )
+            const requestTurn = async () => {
+              for (let retry = 0; ; retry++) {
+                try {
+                  return await apiClient.requestNextFollowUp(ticket.id, answerResult.submissionId, followUpAbortController.signal)
+                } catch (error) {
+                  if (presentationKind(question) !== 'AI_ROLEPLAY' || !isTransientFollowUpFailure(error) ||
+                    retry >= 2 || Date.now() + FOLLOW_UP_POLL_INTERVAL_MS >= followUpWaitDeadlineMs) throw error
+                  await new Promise(resolve => window.setTimeout(resolve, FOLLOW_UP_POLL_INTERVAL_MS))
+                  if (!answerScopeIsCurrent() || followUpAbortController.signal.aborted || submitInFlightRef.current) throw error
+                }
+              }
+            }
+            let followUpResponse = await requestTurn()
             while (followUpResponse.isProcessing && Date.now() < followUpWaitDeadlineMs) {
               if (submitInFlightRef.current || !getFollowUpWaitBudgetMs(ticket, serverNow(), true)) break
               const remainingWaitMs = followUpWaitDeadlineMs - Date.now()
@@ -3887,11 +3916,7 @@ function App() {
                 resolve,
                 Math.min(FOLLOW_UP_POLL_INTERVAL_MS, remainingWaitMs),
               ))
-              followUpResponse = await apiClient.requestNextFollowUp(
-                ticket.id,
-                answerResult.submissionId,
-                followUpAbortController.signal,
-              )
+              followUpResponse = await requestTurn()
             }
             if (followUpResponse.isProcessing) {
               followUpAbortController.abort()
@@ -4346,7 +4371,7 @@ function App() {
         undefined,
         abortController.signal,
       )
-      if (isStaleNow()) return
+      if (isStaleNow()) throw new DOMException('Playback scope changed', 'AbortError')
       setTicket((current) =>
         current && current.id === startTicketId
           ? {
@@ -4417,7 +4442,14 @@ function App() {
         ticketId: startTicketId,
         item,
         memoryCache: itemAudioBlobCacheRef.current,
-        loadPreCachedBlob: loadCachedMediaBlob,
+        loadPreCachedBlob: async (id, key) => {
+          const cached = await loadCachedMediaBlob(id, key).catch(() => null)
+          if (cached?.size) return cached
+          const media = (await apiClient.refreshMediaUrls(id)).mediaPreCache.find(m => m.objectKey === key)
+          if (!media || abortController.signal.aborted) return null
+          await ensurePrivateMediaCached(id, [media])
+          return loadCachedMediaBlob(id, key)
+        },
         synthesizeSpeech: (text, signal) => apiClient.synthesizeSpeech(text, signal, ttsVoiceName),
         signal: abortController.signal,
       })
@@ -4428,6 +4460,9 @@ function App() {
       ) {
         return
       }
+      if (ownerQuestion?.questionId !== ticketRef.current?.questions[questionIndex]?.questionId) return
+      await commitExamMediaPlay(item.promptTtsAudioKey ?? item.id)
+      if (abortController.signal.aborted || itemPlaybackGenRef.current !== startGen || ticketRef.current?.id !== startTicketId) return
       objectUrl = URL.createObjectURL(resolved.blob)
       await playTrackedObjectUrl(objectUrl)
     } finally {
@@ -4731,7 +4766,7 @@ function App() {
         partEnd ? Date.parse(partEnd) : Infinity, getExamDeadlineMs(currentTicket) ?? Infinity)
       if (late || sealed) effectiveDraftVersion = draftVersion
       const savedOnServer = activeDraft?.writtenAnswerText === text && activeDraft.draftVersion <= draftVersion
-      if (currentTicket.resumeState !== 'SEALED_SYNC' && !late && !sealed && !savedOnServer && lastSyncedWritingHashByKeyRef.current.get(draftKey) !== digest.hex) {
+      if (currentTicket.resumeState !== 'SEALED_SYNC' && currentTicket.resumeState !== 'SYNC_ONLY' && !late && !sealed && !savedOnServer && lastSyncedWritingHashByKeyRef.current.get(draftKey) !== digest.hex) {
         const saved = await sendDraft(draftVersion)
         effectiveDraftVersion = saved.draftVersion
         lastSyncedWritingHashByKeyRef.current.set(draftKey, digest.hex)
@@ -5549,7 +5584,7 @@ function App() {
       }
 
       await reportQueue.current.drain()
-      if (activeTicket.resumeState === 'SEALED_SYNC' || syncReport.current?.ticketId === activeTicket.id) {
+      if (activeTicket.resumeState === 'SEALED_SYNC' || activeTicket.resumeState === 'SYNC_ONLY' || syncReport.current?.ticketId === activeTicket.id) {
         await reportPending(activeTicket)
       }
       const response = await retryOnce(() => apiClient.submitExam(activeTicket.id, [], true))
@@ -5611,7 +5646,7 @@ function App() {
       if (allowIncomplete) {
         autoSubmitTriggeredRef.current = false
       }
-      if (activeTicket.resumeState === 'SEALED_SYNC' && submitError instanceof ApiProblemError &&
+      if ((activeTicket.resumeState === 'SEALED_SYNC' || activeTicket.resumeState === 'SYNC_ONLY') && submitError instanceof ApiProblemError &&
           submitError.status === 409 && (isSectionLockedError(submitError) || isSlotLockedError(submitError) ||
             /SHIFT_ENDED|EXAM_ENDED|SHIFT_CLOSED|OUTSIDE_SHIFT_WINDOW/.test(submitError.message))) {
         setError('')
@@ -5781,6 +5816,7 @@ function App() {
     try {
       const response = await apiClient.consumeEmergencyExitChallenge(ticket.id, emergencyExitChallenge)
       if (!response.exitAuthorized) throw new Error('Backend không cấp quyền thoát Kiosk.')
+      await window.kioskApi?.interruptionEvidence?.(ticket.id, 'emergency').catch(() => undefined)
       stopMicrophone()
       await window.kioskApi?.authorizeExitAfterSubmit()
       await window.kioskApi?.requestExit()
@@ -5858,12 +5894,12 @@ function App() {
             : !isOnline || connectionError ? t('Mất kết nối. Bài sẽ tự gửi lại.', 'Offline. We’ll retry automatically when you reconnect.')
             : t('Đang đối soát bài làm. Vui lòng giữ màn hình này.', 'Checking your answers. Please keep this screen open.')}</p>
           {studentError && !connectionError && <p role="alert">{studentError}</p>}
-          {ticket?.resumeState === 'SEALED_SYNC' && isOnline && (
+          {(ticket?.resumeState === 'SEALED_SYNC' || ticket?.resumeState === 'SYNC_ONLY') && isOnline && (
             <p>{needsLateApproval(getExamDeadlineMs(ticket) ?? Infinity, clockNow)
               ? t('Bài đã khóa. Vui lòng báo Giám thị để Khảo thí kiểm tra việc gửi trễ.', 'Answers locked. Notify your proctor so the exam office can review late delivery.')
               : t('Bài đã khóa. Hệ thống sẽ tự gửi lại các đáp án còn chờ.', 'Answers locked. Pending answers will be retried automatically.')}</p>
           )}
-          {ticket?.resumeState !== 'SEALED_SYNC' && waitingSince && clockNow - waitingSince >= 120000 &&
+          {ticket?.resumeState !== 'SEALED_SYNC' && ticket?.resumeState !== 'SYNC_ONLY' && waitingSince && clockNow - waitingSince >= 120000 &&
             <p>{t('Vui lòng báo Giám thị và chờ nộp thành công.', 'Notify your proctor and wait for submission confirmation.')}</p>}
         </section>
       </div>}

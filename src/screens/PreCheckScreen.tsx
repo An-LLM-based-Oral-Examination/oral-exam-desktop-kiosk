@@ -71,7 +71,6 @@ export function PreCheckScreen({
   const localize = useExamMessage()
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
-  const objectUrlRef = useRef<string | null>(null)
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraBusy, setCameraBusy] = useState(false)
   const [cameraError, setCameraError] = useState('')
@@ -93,8 +92,6 @@ export function PreCheckScreen({
   }, [])
 
   const clearLocalPreview = useCallback(() => {
-    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
-    objectUrlRef.current = null
     setPreviewUrl('')
     setCapturedPhoto(null)
   }, [])
@@ -105,7 +102,6 @@ export function PreCheckScreen({
 
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((track) => track.stop())
-    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
   }, [])
 
   function keepSavedPhoto(): void {
@@ -153,9 +149,15 @@ export function PreCheckScreen({
     setPhotoUploadError('')
     try {
       const photo = await captureCheckInPhoto(videoRef.current)
-      const localUrl = URL.createObjectURL(photo)
-      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
-      objectUrlRef.current = localUrl
+      // DialogTransition remounts the preview during exit. Keep the small preview
+      // valid until the last image unmounts, independently of the upload Blob.
+      const localUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result))
+        reader.onerror = () => reject(reader.error)
+        reader.onabort = () => reject(new Error('Photo preview cancelled'))
+        reader.readAsDataURL(photo)
+      })
       setCapturedPhoto(photo)
       setPreviewUrl(localUrl)
       setPhotoAccepted(false)
@@ -178,8 +180,6 @@ export function PreCheckScreen({
       setPhotoAccepted(true)
       setPreviewUrl('')
       setShowPhotoConfirm(false)
-      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
-      objectUrlRef.current = null
       setCapturedPhoto(null)
     } catch (error) {
       setShowPhotoConfirm(false)

@@ -100,7 +100,7 @@ export function QuestionStimulusPanel({ playbackId, onCommitMediaPlay, remaining
     if (pendingRef.current) return
     if (state === 'paused' && existing) {
       changeRef.current?.(true)
-      try { await existing.play(); if (aliveRef.current) { setState('playing'); changeRef.current?.(true) } }
+      try { await existing.play(); if (aliveRef.current) { setAudioError(''); setState('playing'); changeRef.current?.(true) } }
       catch { if (aliveRef.current) changeRef.current?.(false); if (aliveRef.current) setAudioError(t('Không thể tiếp tục phát âm thanh. Vui lòng báo Giám thị.', 'Unable to resume playback. Please notify the proctor.')) }
       return
     }
@@ -117,20 +117,7 @@ export function QuestionStimulusPanel({ playbackId, onCommitMediaPlay, remaining
       bindAudio(audio)
       setElapsed(0); setDuration(0)
       try {
-        await audio.play()
-      } catch {
-        if (aliveRef.current) {
-          audio.currentTime = 0
-          releaseAudio(audio)
-          audioRef.current = null
-          setState('idle')
-          setAudioError(t('Không thể phát âm thanh, lượt nghe chưa bị trừ.', 'Playback failed. No play was used.'))
-        }
-        return
-      }
-      if (!aliveRef.current || audioRef.current !== audio) return
-      if (!audio.ended && !audio.error) setState('playing')
-      try {
+        if (maxPlays != null && maxPlays > 0 && !onCommitMediaPlay) throw new Error('Không thể xác nhận lượt nghe.')
         await onCommitMediaPlay?.(audioObjectKey)
       } catch (error) {
         if (!aliveRef.current || audioRef.current !== audio) return
@@ -143,9 +130,18 @@ export function QuestionStimulusPanel({ playbackId, onCommitMediaPlay, remaining
         setAudioError(t(error instanceof Error ? error.message : 'Không thể xác nhận lượt nghe.', 'Could not confirm playback. Check your connection or contact the proctor.'))
         return
       }
-      if (aliveRef.current && audioRef.current === audio && !audio.ended && !audio.error) {
-        canResume.current = true
-        setState(audio.paused ? 'paused' : 'playing')
+      if (!aliveRef.current || audioRef.current !== audio || audio.error) return
+      canResume.current = true
+      try {
+        await audio.play()
+        if (aliveRef.current && audioRef.current === audio && !audio.ended && !audio.error) setState('playing')
+      } catch {
+        if (aliveRef.current && audioRef.current === audio) {
+          // Retry this authorized clip, even when its confirmation used the last play.
+          audio.currentTime = 0
+          setState('paused')
+          setAudioError(t('Bấm tiếp tục để thử lại cùng lượt nghe.', 'Press resume to retry this play.'))
+        }
       }
     } catch {
       if (aliveRef.current) { setState('ended'); setAudioError(t('Không phát được âm thanh. Vui lòng báo Giám thị.', 'Audio playback failed. Please notify the proctor.')) }
