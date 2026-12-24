@@ -146,6 +146,8 @@ contextBridge.exposeInMainWorld('kioskApi', {
       ipcRenderer.removeListener('kiosk:security-event', wrapped)
     }
   },
+  interruptionEvidence: (ticket: string, action: 'read' | 'arm' | 'emergency' | 'clear') =>
+    ipcRenderer.invoke('interruption-evidence', ticket, action),
   requestExit: (): Promise<boolean> => ipcRenderer.invoke('request-exit'),
   authorizeExitAfterSubmit: (): Promise<boolean> => ipcRenderer.invoke('authorize-exit-after-submit'),
   enterAuthenticatedMode: (policy?: { enableKeyboardLockdown?: boolean; enableFocusMonitoring?: boolean }): Promise<boolean> =>

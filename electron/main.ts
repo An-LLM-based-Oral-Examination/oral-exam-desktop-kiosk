@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, Menu, net, session } from 'electron/main'
+import { app, BrowserWindow, ipcMain, Menu, net, powerMonitor, session } from 'electron/main'
+import { InterruptionEvidence } from './interruption-evidence'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import {
@@ -33,6 +34,7 @@ const MAX_R2_UPLOAD_BYTES = 26 * 1024 * 1024
 const MAX_R2_DOWNLOAD_BYTES = 26 * 1024 * 1024
 const ALLOWED_UPLOAD_HEADER_NAMES = new Set(['content-type', 'if-none-match'])
 let mainWindow: BrowserWindow | null = null
+let evidence: InterruptionEvidence
 let authenticatedWindowMode = false
 let exitAuthorized = false
 let keyboardLockdownEnabled = true
@@ -136,6 +138,10 @@ function toUploadUint8Array(raw: unknown): Uint8Array | null {
 }
 
 function configureIpc(): void {
+  ipcMain.handle('interruption-evidence', (event, ticket: unknown, action: unknown) => {
+    if (!isTrustedSender(event.sender, event.senderFrame)) return 'UNKNOWN'
+    return evidence.request(getOrCreatePersistentDeviceId(), ticket, action)
+  })
   ipcMain.handle('runtime-info', async (event) => {
     if (!isTrustedSender(event.sender, event.senderFrame)) return null
 
@@ -474,8 +480,10 @@ function configureIpc(): void {
         redirect: 'error',
         signal: AbortSignal.timeout(3_000),
       })
+      evidence.resolved('NETWORK_LOSS')
       return { online: response.ok, status: response.status }
     } catch {
+      evidence.observe('NETWORK_LOSS')
       return { online: false, status: 0 }
     }
   })
@@ -527,6 +535,9 @@ async function createMainWindow(): Promise<void> {
   stopDisplayWatcher?.()
   stopDisplayWatcher = watchDisplayChanges(sendSecurityEventToRenderer)
 
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'crashed' || details.reason === 'oom') evidence.observe('APP_CRASH')
+  })
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show()
   })
@@ -671,6 +682,9 @@ if (!hasSingleInstanceLock) {
     Menu.setApplicationMenu(null)
     const agentWatchStarted = startWindowsAgentWatch(electronDirectory, 15_000)
     if (!agentWatchStarted) localLogger.warn('windows-agent-watch-unavailable')
+    evidence = new InterruptionEvidence(app.getPath('userData'))
+    powerMonitor?.on('suspend', () => evidence.observe('DEVICE_POWER'))
+    powerMonitor?.on('resume', () => evidence.resolved('DEVICE_POWER'))
     configureIpc()
     configureApiCorsAndSecurityHeaders()
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
