@@ -143,8 +143,9 @@ export async function resolveItemPromptAudio(
       if (preCacheError instanceof Error && preCacheError.name === 'AbortError') {
         throw preCacheError
       }
-      // IndexedDB read/decrypt failure falls back cleanly to runtime TTS synthesis.
+      // A broken official clip must not silently change the assessment voice.
     }
+    throw new Error('Không tải được âm thanh chính thức. Vui lòng thử lại hoặc báo Giám thị.')
   }
 
   if (options.signal?.aborted) {
