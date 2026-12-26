@@ -12,6 +12,9 @@ test('follow-up outcome keeps system error separate from not-required and legacy
  assert.match(followUpCompletionNotice('TIME_EXPIRED'),/Không còn đủ thời gian/)
  assert.match(followUpCompletionNotice('GENERATED'),/sự cố hệ thống/)
  assert.doesNotMatch(followUpCompletionNotice(null),/đã hoàn thành Bài|sự cố/)
+ for (const outcome of ['SYSTEM_ERROR','TIME_EXPIRED','NOT_REQUIRED',null]) {
+   assert.doesNotMatch(followUpCompletionNotice(outcome), /đã được lưu/)
+ }
  assert.equal(parseFollowUpOutcome('UNKNOWN'),null)
  assert.equal(parseFollowUpOutcome({message:'API key'}),null)
 })

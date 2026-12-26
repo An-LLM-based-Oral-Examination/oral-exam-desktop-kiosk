@@ -140,6 +140,79 @@ test('MF-04 v4.1 client calls slot, play, writing, and media endpoints with exac
   }
 })
 
+test('DEF-003 retries an unacknowledged play with the same UUID and rotates it after success or rejection', async (t) => {
+  const ids = []
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    ids.push(JSON.parse(init.body).clientAttemptId)
+    if (ids.length === 1) throw new TypeError('Response lost after commit')
+    if (ids.length === 3) return jsonResponse({ detail: 'Play limit exceeded' }, 409)
+    return jsonResponse({
+      ticketId: 't1', slotId: 's1', audioPlayCount: 2, maxAudioPlays: 2,
+      remainingAudioPlays: 0, lastAudioPlayedAt: '2026-12-14T06:01:00Z',
+    })
+  })
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  const play = () => client.consumeSlotAudioPlay('t1', 's1')
+  await assert.rejects(play(), TypeError)
+  assert.equal((await play()).remainingAudioPlays, 0)
+  await assert.rejects(play(), (error) => error.status === 409)
+  await play()
+  assert.equal(ids.length, 4)
+  for (const id of ids) assert.match(id, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i)
+  assert.equal(ids[1], ids[0])
+  assert.equal(new Set(ids).size, 3)
+})
+
+test('DEF-003 keeps the same attempt through a lost response and a rate-limited retry', async (t) => {
+  const ids = []
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    ids.push(JSON.parse(init.body).clientAttemptId)
+    if (ids.length === 1) throw new TypeError('Response lost after commit')
+    if (ids.length === 2) return jsonResponse({ detail: 'Too many requests' }, 429)
+    return jsonResponse({
+      ticketId: 't1', slotId: 's1', audioPlayCount: 1, maxAudioPlays: 2,
+      remainingAudioPlays: 1, lastAudioPlayedAt: '2026-12-14T06:01:00Z',
+    })
+  })
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  const play = () => client.consumeSlotAudioPlay('t1', 's1')
+  await assert.rejects(play(), TypeError)
+  await assert.rejects(play(), (error) => error.status === 429)
+  assert.equal((await play()).remainingAudioPlays, 1)
+  assert.ok(ids[0])
+  assert.deepEqual(ids, [ids[0], ids[0], ids[0]])
+})
+
+test('DEF-003 never shares an unresolved attempt across slots, tickets or login sessions', async (t) => {
+  const ids = []
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    ids.push(JSON.parse(init.body).clientAttemptId)
+    throw new TypeError('Response lost')
+  })
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  await assert.rejects(client.consumeSlotAudioPlay('t1', 's1'), TypeError)
+  await assert.rejects(client.consumeSlotAudioPlay('t1', 's2'), TypeError)
+  await assert.rejects(client.consumeSlotAudioPlay('t2', 's2'), TypeError)
+  client.clearSession()
+  await assert.rejects(client.consumeSlotAudioPlay('t2', 's2'), TypeError)
+  assert.equal(new Set(ids).size, 4)
+})
+
+test('DEF-003 rejects concurrent plays and an acknowledgement from a cleared session', async (t) => {
+  let deliver
+  const request = t.mock.method(globalThis, 'fetch', () => new Promise((resolve) => { deliver = resolve }))
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  const first = client.consumeSlotAudioPlay('t1', 's1')
+  await assert.rejects(client.consumeSlotAudioPlay('t1', 's1'), /Đang xác nhận/)
+  assert.equal(request.mock.callCount(), 1)
+  client.clearSession()
+  deliver(jsonResponse({
+    ticketId: 't1', slotId: 's1', audioPlayCount: 1, maxAudioPlays: 2,
+    remainingAudioPlays: 1, lastAudioPlayedAt: '2026-12-14T06:01:00Z',
+  }))
+  await assert.rejects(first, /Phiên thi đã thay đổi/)
+})
+
 test('MF-04 v4.1 keeps writing audio nullable and classifies new 409 business conflicts', async () => {
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () => jsonResponse({
@@ -168,4 +241,15 @@ test('MF-04 v4.1 keeps writing audio nullable and classifies new 409 business co
   assert.equal(isStaleDraftVersionError(conflict('STALE_DRAFT_VERSION')), true)
   assert.equal(isUnansweredSectionError(conflict('UNANSWERED_QUESTIONS_IN_SECTION')), true)
   assert.equal(isUnansweredSlotError(conflict('UNANSWERED_QUESTIONS_IN_SLOT')), true)
+})
+test('aborted play confirmation preserves the attempt until a definitive answer', async (t) => {
+  const ids = []
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    ids.push(JSON.parse(init.body).clientAttemptId)
+    throw new DOMException('Interrupted', 'AbortError')
+  })
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  for (let i = 0; i < 2; i++) await assert.rejects(client.consumeSlotAudioPlay('t1', 's1'))
+  assert.equal(ids.length, 2)
+  assert.equal(ids[0], ids[1])
 })

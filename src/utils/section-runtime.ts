@@ -1,6 +1,8 @@
 import type {
+  KioskQuestionItem,
   KioskSectionState,
   KioskSlotState,
+  KioskWritingDraftState,
   StudentWorkstationTicket,
   WorkstationExamQuestion,
   WorkstationFollowUpItem,
@@ -30,6 +32,7 @@ export function hasSectionRuntime(ticket: StudentWorkstationTicket): boolean {
 export function getExamDeadlineMs(ticket: StudentWorkstationTicket): number | null {
   const sessionDeadline = validTimestamp(ticket.endTime)
   const examDeadline = validTimestamp(ticket.examDeadlineUtc)
+  if ((ticket.compensatedSeconds ?? 0) > 0 && examDeadline !== null) return examDeadline
   if (sessionDeadline === null) return examDeadline
   if (examDeadline === null) return sessionDeadline
   return Math.min(sessionDeadline, examDeadline)
@@ -43,6 +46,23 @@ export function getActiveSectionState(
     ? ticket.sectionStates?.find((state) => state.sectionId === ticket.activeSectionId)
     : null
   return explicit ?? ticket.sectionStates?.find((state) => state.status === 'IN_PROGRESS') ?? null
+}
+
+export function isStrictSlotTimersSection(
+  ticket: StudentWorkstationTicket,
+  sectionId?: string | null,
+): boolean {
+  if (!hasSectionRuntime(ticket)) {
+    return Boolean(ticket.activeSlotId)
+  }
+  const activeSectionState = getActiveSectionState(ticket)
+  const targetSectionId = sectionId ?? activeSectionState?.sectionId ?? ticket.activeSectionId
+  const section = targetSectionId
+    ? ticket.sections?.find((item) => item.sectionId === targetSectionId)
+    : undefined
+  return typeof section?.hasStrictSlotTimers === 'boolean'
+    ? section.hasStrictSlotTimers
+    : Boolean(ticket.activeSlotId)
 }
 
 export function remainingSecondsUntil(deadlineUtc: string | null | undefined, nowMs: number): number {
@@ -72,12 +92,27 @@ export function canRequestFollowUpForActiveScope(
   nowMs: number,
 ): boolean {
   if (!canRequestFollowUpForActiveSection(ticket, nowMs)) return false
-  if (!ticket.activeSlotId) return true
-  const activeSlot = ticket.slotStates?.find(
-    (slot) => slot.slotId === ticket.activeSlotId || slot.status === 'IN_PROGRESS',
-  )
-  if (!activeSlot?.deadlineUtc) return true
-  return remainingSecondsUntil(activeSlot.deadlineUtc, nowMs) >= 15
+  return getFollowUpWaitBudgetMs(ticket, nowMs, true) >= 15_000
+}
+
+// Backend allows 15s for generation plus 12s for STT when the answer has no transcript.
+export function getFollowUpWaitBudgetMs(
+  ticket: StudentWorkstationTicket,
+  nowMs: number,
+  hasTranscript: boolean,
+): number {
+  const slot = ticket.activeSlotId
+    ? ticket.slotStates?.find(s => s.slotId === ticket.activeSlotId)
+    : undefined
+  const deadlines = [
+    getExamDeadlineMs(ticket),
+    validTimestamp(getActiveSectionState(ticket)?.deadlineUtc),
+    ticket.activeSlotId ? validTimestamp(slot?.deadlineUtc ?? ticket.activeSlotDeadlineUtc) : null,
+  ]
+  // The server owns both retries within its STT/generation budgets. Leave 3s for polling and transport.
+  const budget = (hasTranscript ? 15_000 : 27_000) + 3_000
+  return deadlines.reduce<number>((remaining, deadline) =>
+    deadline === null ? remaining : Math.min(remaining, Math.max(0, deadline - nowMs)), budget)
 }
 
 export function requiresSectionAdvanceConfirmation(unansweredQuestionCount: number): boolean {
@@ -125,6 +160,12 @@ export function mergeSectionRuntime(
   }
 }
 
+export function isWritingDraftFinalized(
+  draft: KioskWritingDraftState | null | undefined,
+): boolean {
+  return Boolean(draft && (draft.isSubmitted || draft.isFinalized))
+}
+
 export function resolveCompletedMainQuestionIds(
   questions: readonly WorkstationExamQuestion[],
   followUps: readonly WorkstationFollowUpItem[],
@@ -142,8 +183,12 @@ export function resolveCompletedMainQuestionIds(
     const items = question.items ?? []
     const isDone =
       items.length > 0
-        ? items.every((item) => submittedItems.has(item.id))
-        : mainFollowUpZeroIds.has(question.questionId)
+        ? items.every(
+            (item) =>
+              submittedItems.has(item.id) || isWritingDraftFinalized(item.savedWritingDraft),
+          )
+        : mainFollowUpZeroIds.has(question.questionId) ||
+          isWritingDraftFinalized(question.savedWritingDraft)
     if (isDone && !seen.has(question.questionId)) {
       seen.add(question.questionId)
       completed.push(question.questionId)
@@ -169,14 +214,15 @@ export function resolveFirstUnsubmittedQuestionItemId(
   if (items.length === 0) return null
   const ordered = [...items].sort((left, right) => left.orderIndex - right.orderIndex)
   const submittedItems = new Set(submittedQuestionItemIds)
+  const isItemSubmitted = (item: KioskQuestionItem) =>
+    submittedItems.has(item.id) || isWritingDraftFinalized(item.savedWritingDraft)
   if (
     currentItemId &&
-    ordered.some((item) => item.id === currentItemId) &&
-    !submittedItems.has(currentItemId)
+    ordered.some((item) => item.id === currentItemId && !isItemSubmitted(item))
   ) {
     return currentItemId
   }
-  const firstUnsubmitted = ordered.find((item) => !submittedItems.has(item.id))
+  const firstUnsubmitted = ordered.find((item) => !isItemSubmitted(item))
   return firstUnsubmitted?.id ?? ordered[0].id
 }
 
@@ -194,9 +240,13 @@ export function firstQuestionIndexForActiveScope(
   completedQuestionIds: readonly string[] = [],
 ): number {
   const completed = new Set(completedQuestionIds)
+  const strictSlotScope = isStrictSlotTimersSection(ticket)
+  const activeSectionId = ticket.activeSectionId ?? getActiveSectionState(ticket)?.sectionId ?? null
   const belongsToActiveScope = (question: WorkstationExamQuestion): boolean => {
-    if (ticket.activeSlotId) return question.structureSlotId === ticket.activeSlotId
-    if (ticket.activeSectionId) return question.sectionId === ticket.activeSectionId
+    if (strictSlotScope && ticket.activeSlotId) {
+      return question.structureSlotId === ticket.activeSlotId
+    }
+    if (activeSectionId) return question.sectionId === activeSectionId
     return true
   }
 

@@ -1,0 +1,113 @@
+.annotation-text { display: contents; user-select: text; }
+@media (min-width: 961px) {
+  :is([data-kind=LISTENING_SPEAKING], [data-archetype=STIMULUS_MULTI_ORAL]:not([data-kind=READING_MULTI_ORAL]):not([data-kind=CUE_CARD_MULTI])) .annotation-text > .practice-question-prompt {
+    flex: 1 1 auto;
+    min-height: 110px;
+    overflow-y: auto;
+    padding-right: 12px;
+  }
+}
+
+.annotation-text, .annotation-menu {
+  --ink-yellow: #ffec8d;
+  --ink-mint: #abf2cd;
+  --ink-blue: #b9e5ff;
+  --ink-pink: #ffcadf;
+}
+::highlight(exam-yellow) { background-color: var(--ink-yellow); color: #10274d; }
+::highlight(exam-mint) { background-color: var(--ink-mint); color: #10274d; }
+::highlight(exam-blue) { background-color: var(--ink-blue); color: #10274d; }
+::highlight(exam-pink) { background-color: var(--ink-pink); color: #10274d; }
+::highlight(exam-note) { text-decoration: underline dotted #154b96 2px; }
+
+.annotation-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  padding: 4px;
+  background: transparent;
+  color: #1c4d8d;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.annotation-toggle span {
+  width: 34px;
+  padding: 3px;
+  border-radius: 20px;
+  background: #65798e;
+}
+.annotation-toggle span::after {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+}
+.annotation-toggle[aria-checked=true] span { background: #2463c9; }
+.annotation-toggle[aria-checked=true] span::after { transform: translateX(14px); }
+.annotation-menu {
+  position: fixed;
+  z-index: 1000;
+  max-width: calc(100vw - 16px);
+  background: #fff;
+  border: 1px solid #c4d8f4;
+  border-radius: 12px;
+  box-shadow: 0 6px 24px #09255230;
+  padding: 8px;
+  font-size: 14px;
+  color: #153769;
+}
+.annotation-tools { display: flex; gap: 6px; align-items: center; }
+.annotation-tools button {
+  border: 0;
+  border-radius: 7px;
+  background: #edf4ff;
+  color: #17488d;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 6px 10px;
+}
+.annotation-tools .annotation-delete { background: #fff0f1; color: #ac1533; }
+.annotation-tools .annotation-color { width: 28px; height: 28px; border: 1px solid #0c2f551a; }
+.annotation-tools .is-yellow { background: var(--ink-yellow); }
+.annotation-tools .is-mint { background: var(--ink-mint); }
+.annotation-tools .is-blue { background: var(--ink-blue); }
+.annotation-tools .is-pink { background: var(--ink-pink); }
+.annotation-tools button:is(:hover, [aria-pressed=true]) { outline: 2px solid #326bc3; outline-offset: 1px; }
+.annotation-menu textarea {
+  display: block;
+  margin-top: 10px;
+  width: min(310px, 80vw);
+  height: 110px;
+  padding: 10px;
+  border: 1px solid #a8c3e7;
+  border-radius: 8px;
+  font: inherit;
+  color: inherit;
+  resize: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .annotation-toggle span::after { transition: transform 140ms ease; }
+  .annotation-menu { animation: annotation-in 140ms ease; }
+}
+@keyframes annotation-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.annotation-tools .annotation-icon { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; }
+.annotation-icon svg { width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+.study-cache-warning {
+  position: fixed;
+  top: 4rem;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  padding: .35rem .7rem;
+  background: #fffbeb;
+  color: #92400e;
+  border-radius: .5rem;
+  z-index: 20;
+}

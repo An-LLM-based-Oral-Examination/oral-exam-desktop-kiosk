@@ -1,6 +1,6 @@
 {
   "name": "oral-exam-desktop-kiosk",
-  "version": "0.1.1",
+  "version": "0.3.0",
   "private": true,
   "description": "Electron Desktop Kiosk & Windows Sidecar Agent for the Oral Exam System (MF-04).",
   "author": "FA26SE166 Oral Examination System",
@@ -16,9 +16,11 @@
     "dev:app": "concurrently -k -s first \"vite --host 127.0.0.1 --port 5174\" \"npm run build:electron && wait-on tcp:5174 && electron .\"",
     "build:electron": "vite build --config vite.electron.config.ts",
     "build:renderer": "vite build",
+    "build:renderer:packaged": "node -e \"process.env.KIOSK_PACKAGED_CSP='1'; import('node:child_process').then(({spawnSync})=>{const r=spawnSync(process.execPath,['./node_modules/vite/bin/vite.js','build'],{stdio:'inherit',env:process.env});process.exit(r.status??1)})\"",
     "build:native": "powershell -ExecutionPolicy Bypass -File ./scripts/build-windows-agent.ps1",
     "build:native:self-contained": "powershell -ExecutionPolicy Bypass -File ./scripts/build-windows-agent.ps1 -SelfContained",
     "build": "npm run build:electron && npm run build:renderer",
+    "build:packaged": "npm run build:electron && npm run build:renderer:packaged",
     "test": "node ./scripts/run-tests.mjs",
     "test:recording-journal": "node ./scripts/verify-recording-journal-browser.mjs",
     "test:e2e:followup": "npm run build:electron && node ./scripts/e2e-followup.mjs",
@@ -30,7 +32,7 @@
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "verify": "node ./scripts/verify-kiosk.mjs",
     "preview": "npm run build && electron . --serve-built",
-    "package:win": "npm run build && npm run build:native:self-contained && electron-builder --win nsis && powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/generate-release-checksums.ps1"
+    "package:win": "npm run build:packaged && npm run build:native:self-contained && electron-builder --win nsis && powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/generate-release-checksums.ps1"
   },
   "dependencies": {
     "react": "^19.2.8",

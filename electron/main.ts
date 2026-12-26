@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, Menu, net, session } from 'electron/main'
+import { app, BrowserWindow, ipcMain, Menu, net, powerMonitor, session } from 'electron/main'
+import { InterruptionEvidence } from './interruption-evidence'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import {
@@ -33,6 +34,7 @@ const MAX_R2_UPLOAD_BYTES = 26 * 1024 * 1024
 const MAX_R2_DOWNLOAD_BYTES = 26 * 1024 * 1024
 const ALLOWED_UPLOAD_HEADER_NAMES = new Set(['content-type', 'if-none-match'])
 let mainWindow: BrowserWindow | null = null
+let evidence: InterruptionEvidence
 let authenticatedWindowMode = false
 let exitAuthorized = false
 let keyboardLockdownEnabled = true
@@ -52,8 +54,19 @@ const PACKAGED_CSP = [
   "form-action 'self'",
 ].join('; ')
 
-function isTrustedSender(sender: Electron.WebContents): boolean {
-  return Boolean(mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents)
+function isTrustedSender(
+  sender: Electron.WebContents,
+  senderFrame?: Electron.WebFrameMain | null,
+): boolean {
+  if (!mainWindow || mainWindow.isDestroyed() || sender !== mainWindow.webContents) {
+    return false
+  }
+  if (senderFrame === null) return false
+  const frameUrl = senderFrame !== undefined
+    ? senderFrame.url
+    : (sender.mainFrame?.url ?? sender.getURL?.() ?? '')
+  if (!frameUrl) return false
+  return isTrustedRendererUrl(frameUrl, electronDirectory)
 }
 
 function sendSecurityEventToRenderer(event: KioskSecurityEvent): void {
@@ -125,8 +138,12 @@ function toUploadUint8Array(raw: unknown): Uint8Array | null {
 }
 
 function configureIpc(): void {
+  ipcMain.handle('interruption-evidence', (event, ticket: unknown, action: unknown) => {
+    if (!isTrustedSender(event.sender, event.senderFrame)) return 'UNKNOWN'
+    return evidence.request(getOrCreatePersistentDeviceId(), ticket, action)
+  })
   ipcMain.handle('runtime-info', async (event) => {
-    if (!isTrustedSender(event.sender)) return null
+    if (!isTrustedSender(event.sender, event.senderFrame)) return null
 
     const appVersion = app.getVersion()
     const windowsAgent = await getLatestWindowsAgentSnapshot(electronDirectory)
@@ -147,7 +164,7 @@ function configureIpc(): void {
   })
 
   ipcMain.handle('security-snapshot', async (event, options?: { fresh?: boolean }) => {
-    if (!isTrustedSender(event.sender)) return null
+    if (!isTrustedSender(event.sender, event.senderFrame)) return null
 
     const windowsAgent = options?.fresh
       ? await probeWindowsAgentFresh(electronDirectory, 5_000)
@@ -165,7 +182,7 @@ function configureIpc(): void {
 
   ipcMain.handle('request-exit', (event) => {
     if (
-      !isTrustedSender(event.sender) ||
+      !isTrustedSender(event.sender, event.senderFrame) ||
       (authenticatedWindowMode && isProductionLockdownEnabled() && !exitAuthorized)
     ) return false
     app.quit()
@@ -173,14 +190,15 @@ function configureIpc(): void {
   })
 
   ipcMain.handle('authorize-exit-after-submit', (event) => {
-    if (!isTrustedSender(event.sender)) return false
+    if (!isTrustedSender(event.sender, event.senderFrame)) return false
     exitAuthorized = true
     return true
   })
 
   ipcMain.handle('enter-authenticated-mode', (event, policy?: { enableKeyboardLockdown?: boolean; enableFocusMonitoring?: boolean }) => {
-    if (!isTrustedSender(event.sender) || !mainWindow || mainWindow.isDestroyed()) return false
+    if (!isTrustedSender(event.sender, event.senderFrame) || !mainWindow || mainWindow.isDestroyed()) return false
     authenticatedWindowMode = true
+    exitAuthorized = false
     keyboardLockdownEnabled = policy?.enableKeyboardLockdown !== false
     focusMonitoringEnabled = policy?.enableFocusMonitoring !== false
     if (isProductionLockdownEnabled()) {
@@ -200,8 +218,9 @@ function configureIpc(): void {
   })
 
   ipcMain.handle('enter-sign-in-mode', (event) => {
-    if (!isTrustedSender(event.sender) || !mainWindow || mainWindow.isDestroyed()) return false
+    if (!isTrustedSender(event.sender, event.senderFrame) || !mainWindow || mainWindow.isDestroyed()) return false
     authenticatedWindowMode = false
+    exitAuthorized = false
     keyboardLockdownEnabled = true
     focusMonitoringEnabled = true
     if (app.isPackaged) {
@@ -218,7 +237,7 @@ function configureIpc(): void {
   })
 
   ipcMain.handle('upload-audio-to-r2', async (event, payload: R2UploadPayload) => {
-    if (!isTrustedSender(event.sender)) {
+    if (!isTrustedSender(event.sender, event.senderFrame)) {
       return {
         ok: false,
         status: 403,
@@ -396,7 +415,7 @@ function configureIpc(): void {
     const reject = (status: number, statusText: string, errorMessage: string) => ({
       ok: false, status, statusText, contentType: '', data: new ArrayBuffer(0), errorMessage,
     })
-    if (!isTrustedSender(event.sender)) return reject(403, 'Forbidden', 'Untrusted renderer sender.')
+    if (!isTrustedSender(event.sender, event.senderFrame)) return reject(403, 'Forbidden', 'Untrusted renderer sender.')
     if (typeof payload?.downloadUrl !== 'string' || !payload.downloadUrl.trim()) {
       return reject(400, 'Bad Request', 'Missing presigned R2 download URL.')
     }
@@ -442,6 +461,32 @@ function configureIpc(): void {
       return reject(0, 'Network Error', downloadError instanceof Error ? downloadError.message : 'R2 media download failed.')
     }
   })
+
+  ipcMain.handle('check-api-health', async (event) => {
+    if (!isTrustedSender(event.sender, event.senderFrame)) {
+      return { online: false, status: 403 }
+    }
+
+    let healthUrl: URL
+    try {
+      healthUrl = new URL('/health', getApiBaseUrl())
+    } catch {
+      return { online: false, status: 0 }
+    }
+
+    try {
+      const response = await net.fetch(healthUrl.toString(), {
+        method: 'HEAD',
+        redirect: 'error',
+        signal: AbortSignal.timeout(3_000),
+      })
+      evidence.resolved('NETWORK_LOSS')
+      return { online: response.ok, status: response.status }
+    } catch {
+      evidence.observe('NETWORK_LOSS')
+      return { online: false, status: 0 }
+    }
+  })
 }
 
 async function createMainWindow(): Promise<void> {
@@ -471,32 +516,10 @@ async function createMainWindow(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
       preload: preloadPath,
     },
-  })
-
-  ipcMain.handle('check-api-health', async (event) => {
-    if (!isTrustedSender(event.sender)) {
-      return { online: false, status: 403 }
-    }
-
-    let healthUrl: URL
-    try {
-      healthUrl = new URL('/health', getApiBaseUrl())
-    } catch {
-      return { online: false, status: 0 }
-    }
-
-    try {
-      const response = await net.fetch(healthUrl.toString(), {
-        method: 'HEAD',
-        redirect: 'error',
-        signal: AbortSignal.timeout(3_000),
-      })
-      return { online: response.ok, status: response.status }
-    } catch {
-      return { online: false, status: 0 }
-    }
   })
 
   if (kioskMode) mainWindow.setContentProtection(true)
@@ -512,6 +535,9 @@ async function createMainWindow(): Promise<void> {
   stopDisplayWatcher?.()
   stopDisplayWatcher = watchDisplayChanges(sendSecurityEventToRenderer)
 
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'crashed' || details.reason === 'oom') evidence.observe('APP_CRASH')
+  })
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show()
   })
@@ -542,68 +568,76 @@ async function createMainWindow(): Promise<void> {
   await mainWindow.loadFile(path.join(electronDirectory, '..', 'dist', 'index.html'))
 }
 
-function configurePackagedContentSecurityPolicy(): void {
+function applyPackagedContentSecurityPolicyHeader(
+  responseHeaders: Record<string, string | string[]>,
+): void {
   if (!app.isPackaged) return
-  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    callback({
-      responseHeaders: {
-        ...details.responseHeaders,
-        'Content-Security-Policy': [PACKAGED_CSP],
-      },
-    })
-  })
+  deleteHeaderIgnoreCaseArray(responseHeaders, 'content-security-policy')
+  responseHeaders['Content-Security-Policy'] = [PACKAGED_CSP]
 }
 
-function configureApiCorsBridge(): void {
+function configureApiCorsAndSecurityHeaders(): void {
   const apiBaseUrl = getApiBaseUrl()
   const apiOrigin = new URL(apiBaseUrl).origin
   const devOrigin = new URL(getDevRendererUrl()).origin
-  if (!app.isPackaged && apiOrigin === devOrigin) {
-    return
-  }
+  const shouldBridgeCors = app.isPackaged || apiOrigin !== devOrigin
 
   const normalizedApiPrefix = apiBaseUrl.replace(/\/+$/, '')
-  const filter = { urls: [`${normalizedApiPrefix}/*`] }
+  const apiFilter = { urls: [`${normalizedApiPrefix}/*`] }
+  const allowedRendererOrigin =
+    !app.isPackaged && !process.argv.includes('--serve-built')
+      ? devOrigin
+      : 'null'
 
   const isMainWindowRequest = (webContentsId: number | undefined): boolean => {
-    if (typeof webContentsId !== 'number' || !mainWindow || mainWindow.isDestroyed()) return true
+    if (typeof webContentsId !== 'number' || !mainWindow || mainWindow.isDestroyed()) return false
     return webContentsId === mainWindow.webContents.id
   }
 
-  session.defaultSession.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
-    if (!isMainWindowRequest(details.webContentsId)) {
-      callback({ requestHeaders: details.requestHeaders })
-      return
-    }
-    const requestHeaders = { ...details.requestHeaders }
-    if (details.method.toUpperCase() === 'OPTIONS') {
-      // Preserve Origin on CORS preflight so ASP.NET Core CorsMiddleware handles OPTIONS
-      // and returns 204 instead of falling through to routing and returning 405.
-      if (!hasHeaderIgnoreCase(requestHeaders, 'origin')) {
-        requestHeaders.Origin = 'null'
+  if (shouldBridgeCors) {
+    session.defaultSession.webRequest.onBeforeSendHeaders(apiFilter, (details, callback) => {
+      if (!isMainWindowRequest(details.webContentsId)) {
+        callback({ requestHeaders: details.requestHeaders })
+        return
       }
-    } else {
-      deleteHeaderIgnoreCase(requestHeaders, 'origin')
-    }
-    callback({ requestHeaders })
-  })
+      const requestHeaders = { ...details.requestHeaders }
+      if (details.method.toUpperCase() === 'OPTIONS') {
+        // Preserve Origin on CORS preflight so ASP.NET Core CorsMiddleware handles OPTIONS
+        // and returns 204 instead of falling through to routing and returning 405.
+        if (!hasHeaderIgnoreCase(requestHeaders, 'origin')) {
+          requestHeaders.Origin = allowedRendererOrigin
+        }
+      } else {
+        deleteHeaderIgnoreCase(requestHeaders, 'origin')
+      }
+      callback({ requestHeaders })
+    })
+  }
 
-  session.defaultSession.webRequest.onHeadersReceived(filter, (details, callback) => {
-    if (!isMainWindowRequest(details.webContentsId)) {
-      callback({ responseHeaders: details.responseHeaders })
-      return
-    }
+  if (!shouldBridgeCors && !app.isPackaged) {
+    return
+  }
+
+  // Register a single onHeadersReceived listener so packaged CSP never overwrites the CORS bridge.
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     const responseHeaders: Record<string, string | string[]> = { ...(details.responseHeaders ?? {}) }
-    deleteHeaderIgnoreCaseArray(responseHeaders, 'access-control-allow-origin')
-    responseHeaders['Access-Control-Allow-Origin'] = ['*']
-    if (!hasHeaderIgnoreCase(responseHeaders, 'access-control-allow-headers')) {
-      responseHeaders['Access-Control-Allow-Headers'] = [
-        'Authorization, Content-Type, Accept, X-Device-Id, X-Kiosk-Version, X-Kiosk-Session-Token',
-      ]
+    if (
+      shouldBridgeCors &&
+      isMainWindowRequest(details.webContentsId) &&
+      (details.url === normalizedApiPrefix || details.url.startsWith(`${normalizedApiPrefix}/`))
+    ) {
+      deleteHeaderIgnoreCaseArray(responseHeaders, 'access-control-allow-origin')
+      responseHeaders['Access-Control-Allow-Origin'] = [allowedRendererOrigin]
+      if (!hasHeaderIgnoreCase(responseHeaders, 'access-control-allow-headers')) {
+        responseHeaders['Access-Control-Allow-Headers'] = [
+          'Authorization, Content-Type, Accept, X-Device-Id, X-Kiosk-Version, X-Kiosk-Session-Token, X-Kiosk-Recovery, X-Kiosk-Sealed',
+        ]
+      }
+      if (!hasHeaderIgnoreCase(responseHeaders, 'access-control-allow-methods')) {
+        responseHeaders['Access-Control-Allow-Methods'] = ['GET, POST, PUT, PATCH, DELETE, OPTIONS']
+      }
     }
-    if (!hasHeaderIgnoreCase(responseHeaders, 'access-control-allow-methods')) {
-      responseHeaders['Access-Control-Allow-Methods'] = ['GET, POST, PUT, PATCH, DELETE, OPTIONS']
-    }
+    applyPackagedContentSecurityPolicyHeader(responseHeaders)
     callback({ responseHeaders })
   })
 }
@@ -648,9 +682,11 @@ if (!hasSingleInstanceLock) {
     Menu.setApplicationMenu(null)
     const agentWatchStarted = startWindowsAgentWatch(electronDirectory, 15_000)
     if (!agentWatchStarted) localLogger.warn('windows-agent-watch-unavailable')
+    evidence = new InterruptionEvidence(app.getPath('userData'))
+    powerMonitor?.on('suspend', () => evidence.observe('DEVICE_POWER'))
+    powerMonitor?.on('resume', () => evidence.resolved('DEVICE_POWER'))
     configureIpc()
-    configureApiCorsBridge()
-    configurePackagedContentSecurityPolicy()
+    configureApiCorsAndSecurityHeaders()
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
       const allowed =
         permission === 'media' &&

@@ -76,12 +76,14 @@ test('DK-08: microphone pre-check waits for two seconds of sound and explains it
 
   assert.match(appSource, /MIC_TEST_TIMEOUT_SECONDS = 5/)
   assert.match(appSource, /hasEnoughMicrophoneSignal\(decibel, performance\.now\(\)\)/)
-  assert.match(preCheckSource, /microphone khoảng 2 giây/)
+  assert.match(preCheckSource, /nhận diện giọng nói khoảng 2 giây/)
   assert.match(appSource, /finishMicrophoneTest\(true\)/)
   assert.doesNotMatch(appSource, /passingRatio >= 0\.6/)
   assert.match(preCheckSource, /MIC_LEVEL_BAR_COUNT = 16/)
   assert.match(preCheckSource, /Micro đã sẵn sàng/)
-  assert.match(preCheckSource, /Hãy nói thử một câu/)
+  assert.match(preCheckSource, /Đang kiểm tra tín hiệu/)
+  assert.doesNotMatch(preCheckSource, /Bấm kiểm tra|Hãy nói thử/)
+  assert.match(preCheckSource, /photo-confirm-preview" src=\{previewUrl\}/)
   assert.match(styles, /\.mic-check-status\.is-ready/)
   assert.match(styles, /\.mic-level-bars/)
 })
@@ -123,15 +125,16 @@ test('A02: direct check-in verification is server-authoritative and English STT 
   assert.match(apiSource, /englishStt: question\.englishStt === true/)
   assert.match(appSource, /directCheckInVerificationStatus === 'CONFIRMED'/)
   assert.match(appSource, /window\.setInterval\(\(\) => void refreshVerification\(\), 3_000\)/)
-  assert.match(appSource, /question\.englishStt \? 'lang:en' : ''/)
+  assert.match(appSource, /const effectiveHint = question\.englishStt \? 'lang:en' : hint/)
+  assert.match(appSource, /apiClient\.transcribe\(audio, effectiveHint, ''\)/)
 })
 
 test('DK-12: check-in photo failures surface the real machine code and HTTP status', () => {
   const preCheckSource = read('src/screens/PreCheckScreen.tsx')
 
   // Regression: the JSX used to hardcode a single sentence and silently drop photoUploadError.
-  assert.match(preCheckSource, /<span className="camera-error-detail">\{photoUploadError\}<\/span>/)
-  assert.match(preCheckSource, /<span className="camera-error-detail">\{cameraError\}<\/span>/)
+  assert.match(preCheckSource, /<span className="camera-error-detail">\{localize\(photoUploadError\)\}<\/span>/)
+  assert.match(preCheckSource, /<span className="camera-error-detail">\{localize\(cameraError\)\}<\/span>/)
 
   assert.equal(
     describeCheckInPhotoFailure(

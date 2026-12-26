@@ -4,10 +4,11 @@ namespace Oes.WindowsAgent.Services;
 public static class ProcessPresencePolicy
 {
     public static bool IsBackgroundBrowser(string processName, bool hasVisibleWindow) =>
-        string.Equals(processName, "chrome", StringComparison.OrdinalIgnoreCase) && !hasVisibleWindow;
+        !hasVisibleWindow && (string.Equals(processName, "chrome", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(processName, "msedge", StringComparison.OrdinalIgnoreCase));
 
-    public static bool IsBackgroundRemoteTool(string processName, bool hasVisibleWindow) =>
-        !hasVisibleWindow && (string.Equals(processName, "ultraviewer", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(processName, "ultraviewer_desktop", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(processName, "ultraviewer_service", StringComparison.OrdinalIgnoreCase));
+    // Called only for processes in the remote-tool list. RDP session detection runs separately.
+    public static bool IsBackgroundRemoteTool(bool hasVisibleWindow) => !hasVisibleWindow;
+
+    public static bool IsActiveCapture(object? state) => state is int flags && (flags & 0xF) == 1;
 }

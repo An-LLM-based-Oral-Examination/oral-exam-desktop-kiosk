@@ -87,6 +87,11 @@ declare global {
   }
 
   interface KioskApi {
+    interruptionEvidence?(ticket: string, action: 'read' | 'arm' | 'emergency' | 'clear'):
+      Promise<'APP_CRASH' | 'EMERGENCY_EXIT' | 'DEVICE_POWER' | 'NETWORK_LOSS' | 'UNKNOWN'>
+    beginSealClock?(ticket: string): Promise<string>
+    markWriting?(id: string, text: string): void
+    sealAnswer?(ticket: string, question: string, item: string | null, hash: string, text?: string): Promise<import('./types/offline-draft.types').OfflineSeal | undefined>
     getRuntimeInfo: () => Promise<KioskRuntimeInfo | null>
     getSecuritySnapshot: (fresh?: boolean) => Promise<KioskSecuritySnapshot | null>
     checkApiHealth?: () => Promise<KioskApiHealthResponse>

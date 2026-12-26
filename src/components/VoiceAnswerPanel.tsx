@@ -1,3 +1,5 @@
+import { useExamText } from '../i18n/exam'
+import { useEffect, useRef } from 'react'
 import { ExamIcon } from './ExamIcon'
 
 function formatRecordingTimer(totalSeconds: number): string {
@@ -6,7 +8,42 @@ function formatRecordingTimer(totalSeconds: number): string {
   return `${minutes}:${seconds}`
 }
 
+function InputLevel({ stream }: { stream: MediaStream }) {
+  const t = useExamText()
+  const meter = useRef<HTMLMeterElement>(null)
+  useEffect(() => {
+    if (typeof AudioContext === 'undefined') return
+    let context: AudioContext | undefined
+    let frame = 0
+    try {
+      context = new AudioContext()
+      const analyser = context.createAnalyser()
+      analyser.fftSize = 1024
+      context.createMediaStreamSource(stream).connect(analyser)
+      const samples = new Float32Array(analyser.fftSize)
+      const update = () => {
+        analyser.getFloatTimeDomainData(samples)
+        const rms = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length)
+        if (meter.current) meter.current.value = Math.min(1, rms * 6)
+        frame = requestAnimationFrame(update)
+      }
+      update()
+    } catch {
+      if (meter.current) meter.current.hidden = true
+    }
+    return () => {
+      cancelAnimationFrame(frame)
+      void context?.close()
+    }
+  }, [stream])
+  return <meter ref={meter} aria-label={t('Tín hiệu micro', 'Microphone level')} min={0} max={1} />
+}
+
 interface VoiceAnswerPanelProps {
+  stream?: MediaStream | null
+  pausedByTask?: boolean
+  remaining?: number
+  retrying?: boolean
   recording: boolean
   busy: boolean
   transcribing: boolean
@@ -16,38 +53,35 @@ interface VoiceAnswerPanelProps {
   onToggleRecording: () => void
 }
 
-export function VoiceAnswerPanel({ recording, busy, transcribing, generatingFollowUp, elapsedSeconds,
+export function VoiceAnswerPanel({ retrying, remaining = 1, stream, pausedByTask, recording, busy, transcribing, generatingFollowUp, elapsedSeconds,
   allowsTranscriptEdit, onToggleRecording }: VoiceAnswerPanelProps) {
+  const t = useExamText()
   const processingMessage = generatingFollowUp
-    ? 'Đang chuẩn bị câu hỏi phụ. Câu trả lời của bạn đã được ghi nhận.'
+    ? t('Đang chuẩn bị câu hỏi phụ. Câu trả lời của bạn đã được ghi nhận.', 'Your answer has been saved. Preparing a follow-up question.')
     : transcribing || busy
-      ? 'Câu trả lời đang được xử lý. Vui lòng chờ trong giây lát.'
+      ? t('Đang xử lý câu trả lời…', 'Processing your answer…')
       : null
 
   return (
     <div className={`practice-voice-stage ${recording ? 'is-recording' : ''} ${processingMessage ? 'is-processing' : ''}`}>
-      {!allowsTranscriptEdit ? (
-        <div className="voice-once-notice" role="status" aria-label="Quy định ghi âm một lần">
-          <span className="voice-once-notice-icon" aria-hidden="true">!</span>
-          <span>
-            <strong>Câu hỏi chỉ ghi âm một lần.</strong>{' '}
-            Sau khi dừng, câu trả lời sẽ được lưu và bạn không thể ghi lại hoặc sửa nội dung nhận diện.
-          </span>
-        </div>
-      ) : null}
+      <div className="voice-policy">
+        {retrying ? <span className="field-hint">{t('Lượt ghi còn lại', 'Recordings remaining')}: {remaining}</span> : remaining > 1 ? <span className="field-hint">{t('Số lần được ghi lại', 'Re-recordings available')}: {remaining - 1}</span> : !allowsTranscriptEdit ? (
+          <div className="voice-once-notice" role="status" aria-label={t('Quy định ghi âm một lần', 'One recording only')}>
+            <strong aria-label={t('Sau khi dừng, bạn không thể ghi lại hoặc sửa nội dung nhận diện', 'Once you stop, you cannot record again or edit the transcript')}>{t('Câu hỏi chỉ ghi âm một lần.', 'Only one recording is allowed for this question.')}</strong>
+          </div>
+        ) : null}
+      </div>
       <div className="exam-voice-controls">
-      <button type="button"
-        className={`practice-mic-orb ${recording ? 'is-recording' : ''} ${transcribing || busy ? 'is-busy' : ''}`}
-        aria-pressed={recording} aria-label={recording ? 'Dừng ghi âm' : 'Bắt đầu ghi âm'}
-        onClick={onToggleRecording} disabled={busy || transcribing || generatingFollowUp}>
-        <ExamIcon name={recording ? 'stop' : 'mic'} size={26} />
-        <span className="practice-mic-label">{recording ? formatRecordingTimer(elapsedSeconds) : 'Ghi âm'}</span>
-      </button>
-        <div className="exam-voice-instructions">
-          {recording || processingMessage ? <p className="practice-mic-status" role="status">
-            {recording ? 'Đang ghi âm. Nhấn để dừng.' : processingMessage}
-          </p> : null}
-          <p className="practice-mic-hint">Nhấn nút hoặc phím <kbd>Space</kbd> để bật/tắt.</p>
+        <button type="button"
+          className={`practice-mic-orb ${recording ? 'is-recording' : ''} ${transcribing || busy ? 'is-busy' : ''}`}
+          aria-pressed={recording} aria-label={recording ? t('Dừng ghi âm', 'Stop recording') : t('Bắt đầu ghi âm', 'Start recording')}
+          onClick={onToggleRecording} disabled={busy || pausedByTask || transcribing || generatingFollowUp}>
+          <ExamIcon name={recording ? 'stop' : 'mic'} size={26} />
+          <span className="practice-mic-label">{recording ? t('Dừng · ', 'Stop · ') + formatRecordingTimer(elapsedSeconds) : t('Ghi âm', 'Record')}</span>
+        </button>
+        <div className="voice-feedback">
+          {recording && stream ? <InputLevel stream={stream} /> : null}
+          {processingMessage && !recording ? <p className="practice-mic-status" role="status">{processingMessage}</p> : null}
         </div>
       </div>
     </div>

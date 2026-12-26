@@ -26,8 +26,14 @@ export async function ensurePrivateMediaCached(ticketId: string, items: KioskMed
   }
 }
 
-export async function createCachedMediaObjectUrl(ticketId: string, objectKey: string): Promise<string> {
+export async function loadCachedMediaBlob(ticketId: string, objectKey: string): Promise<Blob | null> {
   const cached = await loadMediaCacheEntry(ticketId, objectKey)
-  if (!cached) throw new Error('Media has not been cached for this exam.')
-  return URL.createObjectURL(new Blob([cached.data], { type: cached.contentType }))
+  if (!cached) return null
+  return new Blob([cached.data], { type: cached.contentType })
+}
+
+export async function createCachedMediaObjectUrl(ticketId: string, objectKey: string): Promise<string> {
+  const blob = await loadCachedMediaBlob(ticketId, objectKey)
+  if (!blob) throw new Error('Media has not been cached for this exam.')
+  return URL.createObjectURL(blob)
 }

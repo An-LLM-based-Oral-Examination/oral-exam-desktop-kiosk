@@ -10,6 +10,16 @@ import {
 } from '../node_modules/.tmp/test-dist/utils/audio-guard.js'
 import { SignInScreen } from '../node_modules/.tmp/test-dist/screens/SignInScreen.js'
 
+test('single words allow brief speech while rejecting silence and empty or invalid captures', () => {
+  assert.equal(evaluateAudioCapture(600, 80, true), null)
+  assert.equal(evaluateAudioCapture(600, 80), 'TOO_SHORT')
+  assert.equal(evaluateAudioCapture(300, 20, true), null)
+  assert.equal(evaluateAudioCapture(299, 80, true), 'TOO_SHORT')
+  assert.equal(evaluateAudioCapture(NaN, 80, true), 'TOO_SHORT')
+  assert.equal(evaluateAudioCapture(600, 0, true), 'SILENT')
+  assert.match(describeAudioGuardFailure('TOO_SHORT', true, true), /0.3 seconds/)
+})
+
 test('DK-09 audio guard rejects short, silent, and exact prompt-echo captures conservatively', () => {
   assert.equal(evaluateAudioCapture(1_499, 80), 'TOO_SHORT')
   assert.equal(evaluateAudioCapture(1_500, 19), 'SILENT')
@@ -57,10 +67,12 @@ test('DK-09 sign-in hides diagnostics and expands authenticated windows accordin
   assert.match(appSource, /catch \(loginError\)[\s\S]*enterSignInMode/)
 
   const examSource = readFileSync(new URL('../src/screens/ExamScreen.tsx', import.meta.url), 'utf8')
-  assert.match(examSource, /Nộp bài và khóa phiên thi\?/)
+  assert.match(examSource, /Xác nhận nộp bài\?/)
   assert.match(examSource, /pendingTurnDraftsCount > 0/)
   const sessionInfoSource = readFileSync(new URL('../src/components/ExamSessionInfo.tsx', import.meta.url), 'utf8')
-  assert.match(sessionInfoSource, /Đã kết nối.*Mất kết nối — bài làm vẫn được lưu/s)
+  assert.match(sessionInfoSource, /isOnline \? t\('Đã kết nối', 'Connected'\) : t\('Mất kết nối', 'Offline'\)/)
+  assert.match(sessionInfoSource, /pendingTurnDraftsCount} \{t\('chờ đồng bộ', 'pending sync'\)/)
+  assert.doesNotMatch(sessionInfoSource, /Mất kết nối — bài làm vẫn được lưu/)
 })
 
 test('DK-10 packaged kiosk enables OS content protection, strict CSP, and expanded Windows signals', () => {

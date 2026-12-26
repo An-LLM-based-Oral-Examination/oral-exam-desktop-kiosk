@@ -103,10 +103,65 @@ function makeExamScreenProps(question, overrides = {}) {
   }
 }
 
+test('audio player pauses and resumes the same play and stops on unmount', async () => {
+  const require = createRequire(import.meta.url)
+  const { createRoot } = require('react-dom/client')
+  const { act } = require('react')
+  const { QuestionStimulusPanel, PausedPlaybackContext, releaseAudio } = require('../node_modules/.tmp/test-dist/components/QuestionStimulusPanel.js')
+  const dom = createFakeDomForRuntime()
+  const originals = { document: globalThis.document, window: globalThis.window, Audio: globalThis.Audio, act: globalThis.IS_REACT_ACT_ENVIRONMENT }
+  const revoke = URL.revokeObjectURL
+  const fakeWindow = { document: dom.doc, HTMLElement: dom.FakeElement, HTMLIFrameElement: class {}, addEventListener() {}, removeEventListener() {} }
+  dom.doc.defaultView = fakeWindow
+  globalThis.document = dom.doc; globalThis.window = fakeWindow; globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  let audio; let requests = 0; let revoked = 0
+  globalThis.Audio = class {
+    constructor() { audio = this; this.paused = true; this.currentTime = 0; this.duration = 125 }
+    async play() { this.paused = false }
+    pause() { this.paused = true }
+    removeAttribute() {}
+    load() {}
+  }
+  URL.revokeObjectURL = () => { revoked += 1 }
+  const container = dom.doc.createElement('div'); dom.doc.body.appendChild(container)
+  const rootInstance = createRoot(container)
+  try {
+    const paused = new Map()
+    const showPlayer = () => rootInstance.render(React.createElement(React.StrictMode, null,
+      React.createElement(PausedPlaybackContext.Provider, { value: paused },
+        React.createElement(QuestionStimulusPanel, {
+          playbackId: 'listening', audioObjectKey: 'audio', submittedItemIds: new Set(), submittedItemAnswers: {}, playingMedia: false,
+          interactionBusy: false, onPlayMedia: async () => { requests += 1; return 'blob:test' },
+        }))))
+    await act(async () => showPlayer())
+    const button = () => dom.findAll(container, (node) => node.tagName === 'BUTTON')[0]
+    await act(async () => { await dom.clickEl(button()); await Promise.resolve() })
+    assert.equal(requests, 1); assert.equal(audio.paused, false)
+    await act(async () => { audio.onloadedmetadata(); audio.currentTime = 15; audio.ontimeupdate() })
+    assert.match(container.textContent, /00:15/); assert.match(container.textContent, /02:05/)
+    assert.equal(dom.findAll(container, (node) => node.tagName === 'INPUT').length, 0)
+    await act(async () => dom.clickEl(button())); assert.equal(audio.paused, true)
+    await act(async () => rootInstance.render(null))
+    assert.equal(paused.size, 1)
+    await act(async () => showPlayer())
+    assert.match(container.textContent, /00:15/)
+    assert.equal(paused.size, 0)
+    await act(async () => { await dom.clickEl(button()); await Promise.resolve() })
+    assert.equal(audio.paused, false); assert.equal(requests, 1)
+    await act(async () => rootInstance.unmount())
+    paused.forEach(releaseAudio)
+    assert.equal(audio.paused, true); assert.equal(revoked, 1)
+  } finally {
+    URL.revokeObjectURL = revoke
+    globalThis.document = originals.document; globalThis.window = originals.window
+    globalThis.Audio = originals.Audio; globalThis.IS_REACT_ACT_ENVIRONMENT = originals.act
+  }
+})
+
 test('completed main items keep the recording panel available for an active follow-up', () => {
   const question = {
-    questionId: 'q-follow-up', orderIndex: 1, title: 'Audio prompt', content: 'Explain your solution',
-    archetypeCode: 'AUDIO_PROMPT_ORAL', inputMode: 'VoiceWithTranscriptEdit',
+    questionId: 'q-follow-up', orderIndex: 1, title: 'Follow up', content: 'Explain your solution',
+    archetypeCode: 'STIMULUS_MULTI_ORAL', inputMode: 'VoiceWithTranscriptEdit',
     items: [{ id: 'item-1', orderIndex: 1, promptText: 'Main item' }],
   }
   const completed = {
@@ -141,8 +196,8 @@ test('Lobby allows return before exam start but hides return for an active or pe
   assert.match(render({}, { busy: true }), /disabled=""[^>]*>Quay về đăng nhập/)
 })
 
-test('DK-1: ExamScreen renders Audio and sub-items without exposing an internal draft notepad', () => {
-  // 1. AUDIO_PROMPT_ORAL without sub-items: Audio visible, no internal notepad or empty item list
+test('DK-1: ExamScreen renders Audio, sub-items, and opt-in allowNotepad scratchpad cleanly', () => {
+  // 1. AUDIO_PROMPT_ORAL without sub-items: Audio visible, opt-in collapsible scratchpad shown when allowNotepad === true
   const audioPromptHtml = renderToStaticMarkup(
     React.createElement(
       ExamScreen,
@@ -166,7 +221,7 @@ test('DK-1: ExamScreen renders Audio and sub-items without exposing an internal 
     ),
   )
   assert.match(audioPromptHtml, /Nghe âm thanh/)
-  assert.doesNotMatch(audioPromptHtml, /Ghi chú nháp/)
+  assert.doesNotMatch(audioPromptHtml, /pen-notes|textarea/)
   assert.match(audioPromptHtml, /Nguyễn Văn A/)
   assert.match(audioPromptHtml, /SE180001/)
   assert.match(audioPromptHtml, /aria-label="Tổng thời gian còn lại của bài thi">30:00/)
@@ -252,11 +307,11 @@ test('DK-12: photo confirmation hides the accepted preview and offers an explici
   assert.match(source, /Đã xác nhận ảnh điểm danh/)
 })
 
-test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps textarea editable, and uses 3s local / 45s server cadence', () => {
-  assert.equal(WRITING_LOCAL_DEBOUNCE_MS, 3_000)
+test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps textarea editable, and uses 500ms local / 15s server cadence', () => {
+  assert.equal(WRITING_LOCAL_DEBOUNCE_MS, 500)
   assert.ok(
-    WRITING_SERVER_SYNC_INTERVAL_MS >= 45_000 && WRITING_SERVER_SYNC_INTERVAL_MS <= 60_000,
-    `Expected server sync interval between 45s and 60s, got ${WRITING_SERVER_SYNC_INTERVAL_MS}`,
+    WRITING_SERVER_SYNC_INTERVAL_MS === 15_000,
+    `Expected server sync interval 15s, got ${WRITING_SERVER_SYNC_INTERVAL_MS}`,
   )
 
   const writingQuestion = {
@@ -291,6 +346,12 @@ test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps texta
   assert.ok(editableTextarea.length > 0, 'Writing textarea must render')
   assert.doesNotMatch(editableTextarea, /\bdisabled\b/, 'Textarea must NOT be disabled during background sync or non-finalizing busy state')
 
+  const switchingHtml = renderToStaticMarkup(React.createElement(WritingAnswerPanel, {
+    value: 'During navigation', transitioning: true, busy: true, finalizing: false,
+    submitted: false, onChange() {}, onSubmit() {},
+  }))
+  assert.match(switchingHtml, /<textarea[^>]*disabled=""/)
+
   // When finalizingWriting is true, textarea IS disabled
   const finalizingHtml = renderToStaticMarkup(
     React.createElement(
@@ -311,7 +372,7 @@ test('DK-2: Writing auto-save separates finalizingWriting from busy, keeps texta
   assert.ok(backgroundBranchEnd > 0)
   const backgroundBranch = saveBody.slice(0, backgroundBranchEnd)
   assert.doesNotMatch(backgroundBranch, /setBusy\(true\)/, 'Background writing auto-save must never toggle setBusy(true)')
-  assert.match(backgroundBranch, /lastSyncedWritingHashByKeyRef\.current\.get\(draftKey\) === digest\.hex/)
+  assert.match(backgroundBranch, /lastSyncedWritingHashByKeyRef\.current\.get\(key\) !== local\.contentHash/)
   assert.match(saveBody, /setFinalizingWriting\(true\)/)
   assert.match(saveBody, /setFinalizingWriting\(false\)/)
 
@@ -567,7 +628,7 @@ test('Copy & v4.1 compliance: concise section confirmation, BYOD seat/room wordi
   const intervalIdx = examSource.lastIndexOf('WRITING_SERVER_SYNC_INTERVAL_MS')
   assert.ok(intervalIdx > 0)
   const intervalEffectStart = examSource.lastIndexOf('useEffect(() => {', intervalIdx)
-  const intervalEffectEnd = examSource.indexOf('}, [hasSavedWritingDraft, isOnline', intervalIdx)
+  const intervalEffectEnd = examSource.indexOf('}, [sealedWriting, writingRecoveryKey, hasSavedWritingDraft, isOnline', intervalIdx)
   assert.ok(intervalEffectStart >= 0 && intervalEffectEnd > intervalEffectStart)
   const intervalEffect = examSource.slice(intervalEffectStart, intervalEffectEnd)
   assert.match(intervalEffect, /let cancelled = false/)
@@ -690,6 +751,32 @@ function createFakeDomForRuntime() {
     hasAttribute(name) { return this.attrs.has(name) }
     focus() {}
     blur() {}
+    closest() { return null }
+    contains(target) {
+      let cur = target
+      while (cur) {
+        if (cur === this) return true
+        cur = cur.parentNode
+      }
+      return false
+    }
+    getClientRects() { return [{ width: 10, height: 10 }] }
+    querySelectorAll(selector) {
+      if (selector === '[role="dialog"]') {
+        return findAll(this, (n) => n.tagName && n.getAttribute?.('role') === 'dialog')
+      }
+      if (selector.includes('button')) {
+        return findAll(this, (n) => n.tagName === 'BUTTON' && !n.disabled)
+      }
+      return []
+    }
+    querySelector(selector) {
+      if (selector.startsWith('.')) {
+        const cls = selector.slice(1)
+        return findAll(this, (n) => typeof n.className === 'string' && n.className.split(/\s+/).includes(cls))[0] ?? null
+      }
+      return this.querySelectorAll(selector)[0] ?? null
+    }
   }
   const doc = new FakeNode(9, '#document')
   doc.visibilityState = 'visible'
@@ -1218,4 +1305,788 @@ test('Wave 1 P0 hotfixes: mergeSectionRuntime preserves slotStates, ConsumeSlotA
   )
   assert.match(errorLobbyHtml, /Thử tải lại âm thanh/)
   assert.match(errorLobbyHtml, /Quay về đăng nhập/)
+})
+
+test('AUDITED and LOCKED ticket statuses route to BlockedScreen (not SubmittedScreen) and Section completion notice has zero carry-over text', async () => {
+  const require = createRequire(import.meta.url)
+  const { createRoot } = require('react-dom/client')
+  const { act } = require('react')
+  const App = require('../node_modules/.tmp/test-dist/App.js').default
+
+  const appSource = readSource('src/App.tsx')
+  assert.doesNotMatch(appSource, /thời gian dư sang Phần tiếp theo/)
+  assert.match(appSource, /Đã hoàn thành Phần hiện tại và chuyển sang Phần tiếp theo\./)
+
+  for (const terminalStatus of ['AUDITED', 'LOCKED']) {
+    const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    const originals = {
+      document: globalThis.document,
+      window: globalThis.window,
+      indexedDB: globalThis.indexedDB,
+      fetch: globalThis.fetch,
+      IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+    }
+    const dom = createFakeDomForRuntime()
+    const fakeWindow = {
+      document: dom.doc,
+      HTMLElement: dom.FakeElement,
+      HTMLInputElement: dom.FakeElement,
+      HTMLTextAreaElement: dom.FakeElement,
+      HTMLIFrameElement: class FakeHTMLIFrameElement {},
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      kioskApi: {
+        getRuntimeInfo: async () => ({
+          appName: 'Oral Exam Desktop Kiosk',
+          appVersion: '0.1.1',
+          isPackaged: false,
+          isKioskMode: false,
+          altTabTestMode: false,
+          platform: 'win32',
+          apiBaseUrl: 'http://127.0.0.1:5000/api/v1',
+          deviceId: 'oes-win-audited11112222333344',
+          kioskVersion: 'desktop-kiosk-0.1.1',
+          displayCount: 1,
+          isFullscreen: true,
+          windowsAgentAvailable: true,
+        }),
+        getSecuritySnapshot: async () => ({
+          deviceId: 'oes-win-audited11112222333344',
+          displayCount: 1,
+          isFullscreen: true,
+          windowsAgent: {
+            deviceFingerprint: 'oes-win-audited11112222333344',
+            displayCount: 1,
+            vmDetected: false,
+            vmIndicators: [],
+            remoteControlDetected: false,
+            remoteControlProcesses: [],
+            disallowedProcesses: [],
+            keyboardLockdownRequested: true,
+            keyboardLockdownActive: true,
+            probedAtUtc: new Date().toISOString(),
+          },
+        }),
+        authorizeExitAfterSubmit: async () => true,
+        requestExit: async () => true,
+        enterAuthenticatedMode: async () => true,
+        enterSignInMode: async () => true,
+        onSecurityEvent: () => () => {},
+      },
+    }
+    dom.doc.defaultView = fakeWindow
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true
+    globalThis.document = dom.doc
+    globalThis.window = fakeWindow
+    globalThis.HTMLInputElement = dom.FakeElement
+    globalThis.HTMLTextAreaElement = dom.FakeElement
+    globalThis.indexedDB = createFakeIndexedDbForRuntime()
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { onLine: true, mediaDevices: { getUserMedia: async () => ({ getTracks: () => [], getAudioTracks: () => [] }) } },
+    })
+
+    const nowIso = new Date().toISOString()
+    const endIso = new Date(Date.now() + 3_600_000).toISOString()
+    globalThis.fetch = async (url) => {
+      const urlStr = String(url)
+      if (urlStr.endsWith('/auth/kiosk/password-login')) {
+        return jsonResponse({
+          accessToken: 'acc-aud',
+          refreshToken: 'ref-aud',
+          tokenType: 'Bearer',
+          expiresIn: 900,
+          mustChangePassword: false,
+          user: { id: 'u-aud', email: 'sv@fpt.edu.vn', fullName: 'SV Audited', role: 'student' },
+        })
+      }
+      if (urlStr.endsWith('/official-exams/tickets/current')) {
+        return jsonResponse({
+          id: `t-${terminalStatus}`,
+          shiftId: 's-aud',
+          shiftName: 'Ca 1',
+          roomLab: 'P101',
+          startTime: nowIso,
+          endTime: endIso,
+          shiftStatus: 'in_progress',
+          isExamPublished: true,
+          sessionTitle: 'PRN231',
+          studentId: 'u-aud',
+          seatNumber: 1,
+          status: terminalStatus,
+          isKioskLocked: terminalStatus === 'LOCKED',
+          examSetId: 'set-1',
+          examSetCode: 'SET-1',
+          examInputMode: 'VoiceOnly',
+          transcriptBufferSeconds: 0,
+          hasFollowUp: false,
+          maxFollowUpQuestions: 0,
+          serverNowUtc: nowIso,
+          questions: [],
+        })
+      }
+      if (urlStr.endsWith(`/official-exams/tickets/t-${terminalStatus}`)) {
+        return jsonResponse({
+          ticketId: `t-${terminalStatus}`,
+          shiftId: 's-aud',
+          status: terminalStatus,
+          isExamPublished: true,
+          isKioskLocked: terminalStatus === 'LOCKED',
+          violationCount: 0,
+          maxViolations: 3,
+          lockThreshold: 4,
+          remainingStrikes: 4,
+          serverNowUtc: nowIso,
+          deviceId: 'oes-win-audited11112222333344',
+          deviceUnlockCount: 0,
+          followUps: [],
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${urlStr}`)
+    }
+
+    const container = dom.doc.createElement('div')
+    dom.doc.body.appendChild(container)
+    const rootInstance = createRoot(container)
+    try {
+      await act(async () => {
+        rootInstance.render(React.createElement(App))
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      await act(async () => {
+        dom.setInputValue(dom.findById(container, 'username'), 'sv001')
+        dom.setInputValue(dom.findById(container, 'password'), 'Password123!')
+      })
+      await act(async () => {
+        const form = dom.findAll(container, (n) => n.tagName === 'FORM')[0]
+        await dom.submitForm(form)
+        await new Promise((r) => setTimeout(r, 40))
+      })
+      assert.match(container.textContent, /Phiên thi đã được khóa từ hệ thống/, `${terminalStatus} must route to BlockedScreen`)
+      assert.doesNotMatch(container.textContent, /Bài làm đã được lưu an toàn/, `${terminalStatus} must NOT route to SubmittedScreen`)
+    } finally {
+      await act(async () => {
+        rootInstance.unmount()
+      })
+      globalThis.document = originals.document
+      globalThis.window = originals.window
+      if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc)
+      globalThis.indexedDB = originals.indexedDB
+      globalThis.fetch = originals.fetch
+      globalThis.IS_REACT_ACT_ENVIRONMENT = originals.IS_REACT_ACT_ENVIRONMENT
+      delete globalThis.HTMLInputElement
+      delete globalThis.HTMLTextAreaElement
+    }
+  }
+})
+
+test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and completeActiveSection(MANUAL_NEXT) finalize a pending transcript after recording stops', async () => {
+  const require = createRequire(import.meta.url)
+  const { createRoot } = require('react-dom/client')
+  const { act } = require('react')
+  const App = require('../node_modules/.tmp/test-dist/App.js').default
+
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const originals = {
+    document: globalThis.document,
+    window: globalThis.window,
+    indexedDB: globalThis.indexedDB,
+    fetch: globalThis.fetch,
+    AudioContext: globalThis.AudioContext,
+    MediaRecorder: globalThis.MediaRecorder,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  const dom = createFakeDomForRuntime()
+  let rafId = 0
+  let fakePerfNow = 1000
+  const origPerfNow = performance.now.bind(performance)
+  performance.now = () => fakePerfNow
+  const rafTimers = new Map()
+
+  const fakeWindow = {
+    document: dom.doc,
+    HTMLElement: dom.FakeElement,
+    HTMLInputElement: dom.FakeElement,
+    HTMLTextAreaElement: dom.FakeElement,
+    HTMLIFrameElement: class FakeHTMLIFrameElement {},
+    setInterval: globalThis.setInterval.bind(globalThis),
+    clearInterval: globalThis.clearInterval.bind(globalThis),
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    kioskApi: {
+      getRuntimeInfo: async () => ({
+        appName: 'Oral Exam Desktop Kiosk',
+        appVersion: '0.1.1',
+        isPackaged: false,
+        isKioskMode: false,
+        altTabTestMode: false,
+        platform: 'win32',
+        apiBaseUrl: 'http://127.0.0.1:5000/api/v1',
+        deviceId: 'oes-win-manualnext1111222233',
+        kioskVersion: 'desktop-kiosk-0.1.1',
+        displayCount: 1,
+        isFullscreen: true,
+        windowsAgentAvailable: true,
+      }),
+      getSecuritySnapshot: async () => ({
+        deviceId: 'oes-win-manualnext1111222233',
+        displayCount: 1,
+        isFullscreen: true,
+        windowsAgent: {
+          deviceFingerprint: 'oes-win-manualnext1111222233',
+          displayCount: 1,
+          vmDetected: false,
+          vmIndicators: [],
+          remoteControlDetected: false,
+          remoteControlProcesses: [],
+          disallowedProcesses: [],
+          keyboardLockdownRequested: true,
+          keyboardLockdownActive: true,
+          probedAtUtc: new Date().toISOString(),
+        },
+      }),
+      authorizeExitAfterSubmit: async () => true,
+      requestExit: async () => true,
+      enterAuthenticatedMode: async () => true,
+      enterSignInMode: async () => true,
+      uploadAudioToR2: async () => ({ ok: true, status: 200 }),
+      onSecurityEvent: () => () => {},
+    },
+  }
+  dom.doc.defaultView = fakeWindow
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  globalThis.document = dom.doc
+  globalThis.window = fakeWindow
+  globalThis.HTMLInputElement = dom.FakeElement
+  globalThis.HTMLTextAreaElement = dom.FakeElement
+  globalThis.indexedDB = createFakeIndexedDbForRuntime()
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      onLine: true,
+      mediaDevices: {
+        getUserMedia: async () => ({
+          getTracks: () => [{ readyState: 'live', stop: () => {}, onended: null }],
+          getAudioTracks: () => [{ readyState: 'live', stop: () => {}, onended: null }],
+        }),
+      },
+    },
+  })
+  globalThis.requestAnimationFrame = (cb) => {
+    rafId += 1
+    const id = rafId
+    const timer = setTimeout(() => {
+      rafTimers.delete(id)
+      fakePerfNow += 100
+      cb(fakePerfNow)
+    }, 1)
+    rafTimers.set(id, timer)
+    return id
+  }
+  globalThis.cancelAnimationFrame = (id) => {
+    const timer = rafTimers.get(id)
+    if (timer) {
+      clearTimeout(timer)
+      rafTimers.delete(id)
+    }
+  }
+  globalThis.AudioContext = class FakeAudioContext {
+    currentTime = 0
+    destination = {}
+    resume() { return Promise.resolve() }
+    createAnalyser() { return { fftSize: 2048, getByteTimeDomainData: (arr) => arr.fill(180) } }
+    createMediaStreamSource() { return { connect() {} } }
+    close() { return Promise.resolve() }
+  }
+  globalThis.MediaRecorder = class FakeMediaRecorder {
+    static isTypeSupported(mimeType) { return mimeType === 'audio/webm' }
+    constructor() { this.state = 'inactive'; this.ondataavailable = null; this.onstop = null }
+    start() {
+      this.state = 'recording'
+      setTimeout(() => {
+        this.ondataavailable?.({ data: new Blob(['fake-webm-audio-bytes'], { type: 'audio/webm' }) })
+      }, 2)
+    }
+    requestData() {}
+    stop() {
+      this.state = 'inactive'
+      this.ondataavailable?.({ data: new Blob(['fake-webm-audio-bytes'], { type: 'audio/webm' }) })
+      this.onstop?.()
+    }
+  }
+
+  const nowMs = Date.now()
+  const nowIso = new Date(nowMs).toISOString()
+  const endIso = new Date(nowMs + 3_600_000).toISOString()
+  const slot1Deadline = new Date(nowMs + 300_000).toISOString()
+  const slot2Deadline = new Date(nowMs + 600_000).toISOString()
+  const sec1Deadline = new Date(nowMs + 600_000).toISOString()
+  const sec2Deadline = new Date(nowMs + 1_200_000).toISOString()
+
+  const callOrder = []
+  const makeSectionStates = (sec1Status, sec2Status) => [
+    {
+      sectionStateId: 'ss-sec-1',
+      sectionId: 'sec-1',
+      sectionOrderIndex: 1,
+      status: sec1Status,
+      allocatedSeconds: 600,
+      carryOverSeconds: 0,
+      startedAt: nowIso,
+      deadlineUtc: sec1Deadline,
+      completedAt: sec1Status === 'COMPLETED' ? nowIso : null,
+      completionReason: sec1Status === 'COMPLETED' ? 'MANUAL_NEXT' : null,
+      unusedSecondsCarriedOut: 0,
+      remainingSeconds: sec1Status === 'COMPLETED' ? 0 : 600,
+    },
+    {
+      sectionStateId: 'ss-sec-2',
+      sectionId: 'sec-2',
+      sectionOrderIndex: 2,
+      status: sec2Status,
+      allocatedSeconds: 600,
+      carryOverSeconds: 0,
+      startedAt: sec2Status === 'IN_PROGRESS' ? nowIso : null,
+      deadlineUtc: sec2Status === 'IN_PROGRESS' ? sec2Deadline : null,
+      completedAt: null,
+      completionReason: null,
+      unusedSecondsCarriedOut: 0,
+      remainingSeconds: 600,
+    },
+  ]
+  const makeSlotStates = (s1Status, s2Status) => [
+    {
+      slotStateId: 'ss-slot-1',
+      sectionStateId: 'ss-sec-1',
+      slotId: 'slot-1',
+      sectionId: 'sec-1',
+      slotOrderInSection: 1,
+      status: s1Status,
+      allocatedSeconds: 300,
+      carryOverSeconds: 0,
+      startedAt: nowIso,
+      deadlineUtc: slot1Deadline,
+      completedAt: s1Status === 'COMPLETED' ? nowIso : null,
+      completionReason: s1Status === 'COMPLETED' ? 'MANUAL_NEXT' : null,
+      unusedSecondsCarriedOut: 0,
+      remainingSeconds: s1Status === 'COMPLETED' ? 0 : 300,
+      audioPlayCount: 0,
+      maxAudioPlays: null,
+      remainingAudioPlays: null,
+      lastAudioPlayedAt: null,
+    },
+    {
+      slotStateId: 'ss-slot-2',
+      sectionStateId: 'ss-sec-1',
+      slotId: 'slot-2',
+      sectionId: 'sec-1',
+      slotOrderInSection: 2,
+      status: s2Status,
+      allocatedSeconds: 300,
+      carryOverSeconds: 0,
+      startedAt: s2Status === 'IN_PROGRESS' ? nowIso : null,
+      deadlineUtc: s2Status === 'IN_PROGRESS' ? slot2Deadline : null,
+      completedAt: null,
+      completionReason: null,
+      unusedSecondsCarriedOut: 0,
+      remainingSeconds: 300,
+      audioPlayCount: 0,
+      maxAudioPlays: null,
+      remainingAudioPlays: null,
+      lastAudioPlayedAt: null,
+    },
+  ]
+
+  let activeSectionIdState = 'sec-1'
+  let activeSlotIdState = 'slot-1'
+  let sectionStatesState = makeSectionStates('IN_PROGRESS', 'NOT_STARTED')
+  let slotStatesState = makeSlotStates('IN_PROGRESS', 'NOT_STARTED')
+
+  globalThis.fetch = async (url, init = {}) => {
+    const urlStr = String(url)
+    if (urlStr.endsWith('/auth/kiosk/password-login')) {
+      return jsonResponse({
+        accessToken: 'acc-mn',
+        refreshToken: 'ref-mn',
+        tokenType: 'Bearer',
+        expiresIn: 900,
+        mustChangePassword: false,
+        user: { id: 'u-mn', email: 'sv@fpt.edu.vn', fullName: 'SV ManualNext', role: 'student' },
+      })
+    }
+    if (urlStr.endsWith('/official-exams/tickets/current')) {
+      return jsonResponse({
+        id: 't-mn',
+        shiftId: 's-mn',
+        shiftName: 'Ca 1',
+        roomLab: 'P101',
+        startTime: nowIso,
+        endTime: endIso,
+        shiftStatus: 'in_progress',
+        isExamPublished: true,
+        sessionTitle: 'PRN231',
+        studentId: 'u-mn',
+        seatNumber: 1,
+        status: 'IN_PROGRESS',
+        examSetId: 'set-1',
+        examSetCode: 'SET-1',
+        examInputMode: 'VoiceWithTranscriptEdit',
+        transcriptBufferSeconds: 60,
+        hasFollowUp: false,
+        maxFollowUpQuestions: 0,
+        serverNowUtc: nowIso,
+        examStartedAt: nowIso,
+        examDeadlineUtc: endIso,
+        activeSectionId: activeSectionIdState,
+        activeSlotId: activeSlotIdState,
+        activeSlotDeadlineUtc: slot1Deadline,
+        activeSlotRemainingSeconds: 300,
+        sections: [
+          {
+            sectionId: 'sec-1',
+            orderIndex: 1,
+            title: 'Phần 1',
+            description: null,
+            durationMinutes: 10,
+            questionIds: ['q-1', 'q-2'],
+            hasStrictSlotTimers: true,
+            allowSlotCarryOver: false,
+            slotIds: ['slot-1', 'slot-2'],
+          },
+          {
+            sectionId: 'sec-2',
+            orderIndex: 2,
+            title: 'Phần 2',
+            description: null,
+            durationMinutes: 10,
+            questionIds: ['q-3'],
+            hasStrictSlotTimers: false,
+            allowSlotCarryOver: false,
+            slotIds: ['slot-3'],
+          },
+        ],
+        sectionStates: sectionStatesState,
+        slotStates: slotStatesState,
+        questions: [
+          {
+            questionId: 'q-1',
+            structureSlotId: 'slot-1',
+            sectionId: 'sec-1',
+            sectionOrderIndex: 1,
+            slotOrderInSection: 1,
+            orderIndex: 1,
+            title: 'Slot 1 Question',
+            content: 'Explain SOLID.',
+            bloomLevel: 'Apply',
+            difficulty: 'medium',
+            imageUrl: null,
+            imageDescription: null,
+            archetypeCode: 'ORAL_STANDARD',
+            inputMode: 'VoiceWithTranscriptEdit',
+            transcriptBufferSeconds: 60,
+          },
+          {
+            questionId: 'q-2',
+            structureSlotId: 'slot-2',
+            sectionId: 'sec-1',
+            sectionOrderIndex: 1,
+            slotOrderInSection: 2,
+            orderIndex: 2,
+            title: 'Slot 2 Question',
+            content: 'Explain CQRS.',
+            bloomLevel: 'Apply',
+            difficulty: 'medium',
+            imageUrl: null,
+            imageDescription: null,
+            archetypeCode: 'ORAL_STANDARD',
+            inputMode: 'VoiceWithTranscriptEdit',
+            transcriptBufferSeconds: 60,
+          },
+          {
+            questionId: 'q-3',
+            structureSlotId: 'slot-3',
+            sectionId: 'sec-2',
+            sectionOrderIndex: 2,
+            slotOrderInSection: 1,
+            orderIndex: 3,
+            title: 'Section 2 Question',
+            content: 'Explain Event Sourcing.',
+            bloomLevel: 'Evaluate',
+            difficulty: 'hard',
+            imageUrl: null,
+            imageDescription: null,
+            archetypeCode: 'ORAL_STANDARD',
+            inputMode: 'VoiceOnly',
+          },
+        ],
+      })
+    }
+    if (urlStr.endsWith('/official-exams/tickets/t-mn/check-in')) {
+      return jsonResponse({
+        id: 't-mn',
+        shiftId: 's-mn',
+        studentId: 'u-mn',
+        seatNumber: 1,
+        ipAddress: '127.0.0.1',
+        status: 'IN_PROGRESS',
+        checkedInAt: nowIso,
+        activeSessionToken: 'kiosk-sess-mn',
+      })
+    }
+    if (urlStr.endsWith('/official-exams/tickets/t-mn')) {
+      return jsonResponse({
+        ticketId: 't-mn',
+        shiftId: 's-mn',
+        status: 'IN_PROGRESS',
+        isExamPublished: true,
+        isKioskLocked: false,
+        violationCount: 0,
+        maxViolations: 3,
+        lockThreshold: 4,
+        remainingStrikes: 4,
+        serverNowUtc: nowIso,
+        deviceId: 'oes-win-manualnext1111222233',
+        deviceUnlockCount: 0,
+        activeSectionId: activeSectionIdState,
+        activeSlotId: activeSlotIdState,
+        sectionStates: sectionStatesState,
+        slotStates: slotStatesState,
+        followUps: [],
+      })
+    }
+    if (urlStr.endsWith('/heartbeat')) {
+      return jsonResponse({
+        ticketId: 't-mn',
+        shiftId: 's-mn',
+        ticketStatus: 'IN_PROGRESS',
+        shiftStatus: 'in_progress',
+        serverUtcNow: nowIso,
+        remainingShiftSeconds: 3600,
+        examDeadlineUtc: endIso,
+        isLocked: false,
+        deviceUnlockRequired: false,
+        shouldTerminateExam: false,
+        notice: null,
+        activeSectionId: activeSectionIdState,
+        activeSlotId: activeSlotIdState,
+        sectionStates: sectionStatesState,
+        slotStates: slotStatesState,
+      })
+    }
+    if (urlStr.includes('/audio-upload-authorizations')) {
+      const qId = urlStr.split('/questions/')[1].split('/')[0]
+      callOrder.push(`auth:${qId}`)
+      return jsonResponse({
+        objectKey: `kiosk/${qId}.webm`,
+        fileName: `${qId}.webm`,
+        uploadUrl: 'https://r2.example.test/upload',
+        expiresAt: endIso,
+        requiredHeaders: { 'Content-Type': 'audio/webm' },
+        recordingLeaseToken: `lease-${qId}`,
+      })
+    }
+    if (urlStr.endsWith('/speech/stt')) {
+      callOrder.push('stt')
+      return jsonResponse({ text: 'Transcript finalized cleanly without deadlock.' })
+    }
+    if (urlStr.includes('/answers')) {
+      const qId = urlStr.split('/questions/')[1].split('/')[0]
+      callOrder.push(`answer:${qId}`)
+      return jsonResponse({
+        submissionId: `sub-${qId}`,
+        ticketId: 't-mn',
+        questionId: qId,
+        questionItemId: null,
+        followUpIndex: 0,
+        audioObjectKey: `kiosk/${qId}.webm`,
+        audioHashSha256: JSON.parse(init.body).audioHashSha256,
+        status: 'RECORDED',
+        canRequestFollowUp: false,
+      })
+    }
+    if (urlStr.endsWith('/slots/slot-1/complete')) {
+      callOrder.push(`complete-slot:slot-1:${JSON.parse(String(init.body)).reason}`)
+      slotStatesState = makeSlotStates('COMPLETED', 'IN_PROGRESS')
+      activeSlotIdState = 'slot-2'
+      return jsonResponse({
+        ticketId: 't-mn',
+        completedSlot: slotStatesState[0],
+        nextSlot: slotStatesState[1],
+        unusedSecondsCarriedOver: 0,
+        activeSlotId: 'slot-2',
+        activeSectionId: 'sec-1',
+        allSlotsInSectionFinished: false,
+        serverUtcNow: nowIso,
+        sectionStates: sectionStatesState,
+        slotStates: slotStatesState,
+      })
+    }
+    if (urlStr.endsWith('/slots/slot-2/complete')) {
+      callOrder.push(`complete-slot:slot-2:${JSON.parse(String(init.body)).reason}`)
+      slotStatesState = makeSlotStates('COMPLETED', 'COMPLETED')
+      activeSlotIdState = null
+      return jsonResponse({
+        ticketId: 't-mn',
+        completedSlot: slotStatesState[1],
+        nextSlot: null,
+        unusedSecondsCarriedOver: 0,
+        activeSlotId: null,
+        activeSectionId: 'sec-1',
+        allSlotsInSectionFinished: true,
+        serverUtcNow: nowIso,
+        sectionStates: sectionStatesState,
+        slotStates: slotStatesState,
+      })
+    }
+    if (urlStr.endsWith('/sections/sec-1/complete')) {
+      callOrder.push(`complete-section:sec-1:${JSON.parse(String(init.body)).reason}`)
+      sectionStatesState = makeSectionStates('COMPLETED', 'IN_PROGRESS')
+      slotStatesState = makeSlotStates('COMPLETED', 'COMPLETED')
+      activeSectionIdState = 'sec-2'
+      activeSlotIdState = null
+      return jsonResponse({
+        ticketId: 't-mn',
+        completedSection: sectionStatesState[0],
+        nextSection: sectionStatesState[1],
+        unusedSecondsCarriedOver: 0,
+        activeSectionId: 'sec-2',
+        activeSlotId: null,
+        allSectionsFinished: false,
+        serverUtcNow: nowIso,
+        sectionStates: sectionStatesState,
+        slotStates: slotStatesState,
+      })
+    }
+    throw new Error(`Unexpected fetch URL: ${urlStr}`)
+  }
+
+  const container = dom.doc.createElement('div')
+  dom.doc.body.appendChild(container)
+  const rootInstance = createRoot(container)
+  try {
+    await act(async () => {
+      rootInstance.render(React.createElement(App))
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    await act(async () => {
+      dom.setInputValue(dom.findById(container, 'username'), 'sv001')
+      dom.setInputValue(dom.findById(container, 'password'), 'Password123!')
+    })
+    await act(async () => {
+      await dom.submitForm(dom.findAll(container, (n) => n.tagName === 'FORM')[0])
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    await act(async () => {
+      dom.clickEl(dom.findButton(container, 'Kiểm tra'))
+    })
+    for (let frame = 0; frame < 100 && !dom.findButton(container, 'Kiểm tra lại'); frame++) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 5)) })
+    }
+    await act(async () => {
+      dom.clickEl(dom.findButton(container, 'Hoàn tất kiểm tra và vào phòng chờ'))
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    await act(async () => {
+      dom.clickEl(dom.findButton(container, 'Bắt đầu làm bài'))
+      await new Promise((r) => setTimeout(r, 20))
+    })
+
+    const waitUntilInAct = async (predicate, label) => {
+      for (let attempt = 0; attempt < 100 && !predicate(); attempt += 1) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 5))
+        })
+      }
+      assert.ok(predicate(), `Timed out waiting for: ${label}`)
+    }
+
+    async function stopRecordingBeforeAdvance(label) {
+      assert.ok(dom.findButton(container, label).disabled)
+      await act(async () => { dom.clickEl(dom.findButton(container, 'Dừng')) })
+      await waitUntilInAct(() => Boolean(dom.findButton(container, 'Xác nhận và lưu câu trả lời')), 'review pending')
+    }
+    // Await the recording state before advancing the fake clock, as on Slot 2.
+    await act(async () => { dom.clickEl(dom.findButton(container, 'Ghi âm')) })
+    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Dừng')), 'recording active on Slot 1')
+    fakePerfNow += 2_500
+    await stopRecordingBeforeAdvance('Sang Bài kế tiếp')
+    await act(async () => {
+      const nextSlotBtn = dom.findButton(container, 'Sang Bài kế tiếp')
+      assert.ok(
+        nextSlotBtn,
+        `Missing "Sang Bài kế tiếp" button. Buttons=${JSON.stringify(
+          dom.findAll(container, (n) => n.tagName === 'BUTTON').map((b) => b.textContent),
+        )}; text=${container.textContent.slice(0, 400)}`,
+      )
+      dom.clickEl(nextSlotBtn)
+    })
+    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Xác nhận sang bài kế tiếp')), 'confirm next slot dialog')
+    await act(async () => {
+      dom.clickEl(dom.findButton(container, 'Xác nhận sang bài kế tiếp'))
+    })
+    await waitUntilInAct(
+      () =>
+        /Explain CQRS\./.test(container.textContent) &&
+        callOrder.includes('answer:q-1') &&
+        callOrder.includes('complete-slot:slot-1:MANUAL_NEXT'),
+      'transition to Slot 2 after finalizing Slot 1',
+    )
+    assert.match(container.textContent, /Explain CQRS\./, 'Must transition to Slot 2 after finalizing Slot 1')
+    assert.ok(callOrder.includes('answer:q-1') && callOrder.includes('complete-slot:slot-1:MANUAL_NEXT'))
+
+    // Start recording on Slot 2 (last slot of Section 1) -> click "Hoàn thành Phần →" -> finalizes q-2, completes slot-2 AND section-1
+    await act(async () => {
+      dom.clickEl(dom.findButton(container, 'Ghi âm'))
+    })
+    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Dừng')), 'recording active on Slot 2')
+    fakePerfNow += 2_500
+    await stopRecordingBeforeAdvance('Hoàn thành Phần')
+    await act(async () => {
+      dom.clickEl(dom.findButton(container, 'Hoàn thành Phần'))
+    })
+    await waitUntilInAct(() => Boolean(dom.findButton(container, 'Xác nhận hoàn thành phần')), 'confirm complete section dialog')
+    await act(async () => {
+      dom.clickEl(dom.findButton(container, 'Xác nhận hoàn thành phần'))
+    })
+    await waitUntilInAct(
+      () =>
+        /Explain Event Sourcing\./.test(container.textContent) &&
+        callOrder.includes('answer:q-2') &&
+        callOrder.includes('complete-slot:slot-2:MANUAL_NEXT') &&
+        callOrder.includes('complete-section:sec-1:MANUAL_NEXT'),
+      'transition to Section 2 after finalizing Slot 2',
+    )
+    assert.match(container.textContent, /Explain Event Sourcing\./, 'Must transition to Section 2 after finalizing Slot 2')
+    assert.ok(callOrder.includes('answer:q-2'))
+    assert.ok(callOrder.includes('complete-slot:slot-2:MANUAL_NEXT'))
+    assert.ok(callOrder.includes('complete-section:sec-1:MANUAL_NEXT'))
+  } finally {
+    for (const timer of rafTimers.values()) clearTimeout(timer)
+    rafTimers.clear()
+    await act(async () => {
+      rootInstance.unmount()
+    })
+    performance.now = origPerfNow
+    globalThis.document = originals.document
+    globalThis.window = originals.window
+    if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc)
+    globalThis.indexedDB = originals.indexedDB
+    globalThis.fetch = originals.fetch
+    globalThis.AudioContext = originals.AudioContext
+    globalThis.MediaRecorder = originals.MediaRecorder
+    globalThis.requestAnimationFrame = originals.requestAnimationFrame
+    globalThis.cancelAnimationFrame = originals.cancelAnimationFrame
+    globalThis.IS_REACT_ACT_ENVIRONMENT = originals.IS_REACT_ACT_ENVIRONMENT
+    delete globalThis.HTMLInputElement
+    delete globalThis.HTMLTextAreaElement
+  }
 })

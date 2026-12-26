@@ -50,13 +50,15 @@ function openDatabase(): Promise<IDBDatabase> {
 }
 
 // Request success is not a durable write: an IDB transaction may still abort afterwards.
-function committedWrite(database: IDBDatabase, value: unknown, addOnly = false, manifest?: EncryptedCaptureRecord): Promise<void> {
+function committedWrite(database: IDBDatabase, value: unknown, addOnly = false, manifest?: EncryptedCaptureRecord, replacementId?: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, 'readwrite', { durability: 'strict' })
     transaction.oncomplete = () => resolve()
     transaction.onabort = () => reject(transaction.error ?? new Error('Chưa lưu được đoạn ghi âm trên máy.'))
     transaction.onerror = () => reject(transaction.error ?? new Error('Không ghi được đoạn ghi âm trên máy.'))
     const store = transaction.objectStore(STORE_NAME)
+    // A second crash or a concurrent renderer cannot spend the same replacement permission twice.
+    if (replacementId) store.add({ id: 'use:' + replacementId })
     if (addOnly) store.add(value)
     else store.put(value)
     if (manifest) store.put(manifest)
@@ -136,6 +138,8 @@ export async function pruneExpiredRecordingEvidence(trustedNowMs: number, server
         transaction.onabort = () => reject(transaction.error ?? new Error('Chưa dọn được bằng chứng hết hạn.'))
         transaction.onerror = () => reject(transaction.error)
         for (const record of records) transaction.objectStore(STORE_NAME).delete(record.id)
+        const replacementId = manifest.metadata.replacementIncidentId ?? manifest.metadata.grantedByIncidentId
+        if (replacementId) transaction.objectStore(STORE_NAME).delete('use:' + replacementId)
       })
       removed++
     }
@@ -200,11 +204,14 @@ export async function createRecordingCapture(metadata: RecordingCaptureMetadata)
   try {
     const key = await getKey(database)
     const record = await encryptRecord(scope, -1, encodeManifest({ metadata: scope, state: 'RECORDING', chunkCount: 0 }), key)
-    await committedWrite(database, record, true)
+    await committedWrite(database, record, true, undefined, scope.replacementIncidentId ?? scope.grantedByIncidentId)
   } finally {
     database.close()
   }
 
+  const origin = performance.now()
+  const captureStart = Date.parse(scope.startedAtUtc)
+  let lastChunkAtUtc: string | undefined
   let nextSequence = 0
   let stopped = false
   let pending = Promise.resolve()
@@ -220,13 +227,15 @@ export async function createRecordingCapture(metadata: RecordingCaptureMetadata)
       if (stopped) return Promise.reject(new Error('Bản ghi đã dừng; không được ghi nối.'))
       if (!chunk.size) return pending
       const sequence = nextSequence++
+      const capturedAtUtc = new Date(captureStart + performance.now() - origin).toISOString()
       return queue(async () => {
         const db = await openDatabase()
         try {
           const key = await getKey(db)
           const record = await encryptRecord(scope, sequence, await chunk.arrayBuffer(), key)
-          const manifest = await encryptRecord(scope, -1, encodeManifest({ metadata: scope, state: 'RECORDING', chunkCount: sequence + 1 }), key)
+          const manifest = await encryptRecord(scope, -1, encodeManifest({ metadata: scope, state: 'RECORDING', lastChunkAtUtc: capturedAtUtc, chunkCount: sequence + 1 }), key)
           await committedWrite(db, record, true, manifest)
+          lastChunkAtUtc = capturedAtUtc
         } finally { db.close() }
       })
     },
@@ -237,7 +246,7 @@ export async function createRecordingCapture(metadata: RecordingCaptureMetadata)
         const db = await openDatabase()
         try {
           const key = await getKey(db)
-          const record = await encryptRecord(scope, -1, encodeManifest({ metadata: scope, state: 'RECORDING', chunkCount: nextSequence }), key)
+          const record = await encryptRecord(scope, -1, encodeManifest({ metadata: scope, state: 'RECORDING', lastChunkAtUtc, chunkCount: nextSequence }), key)
           await committedWrite(db, record)
         } finally { db.close() }
       })
@@ -257,10 +266,10 @@ export async function createRecordingCapture(metadata: RecordingCaptureMetadata)
   }
 }
 
-export async function loadRecordingCaptures(ticketId: string, deviceId: string): Promise<RecoveredRecordingCapture[]> {
+export async function loadRecordingCaptures(ticketId: string, deviceId: string, onlyCaptureId?: string): Promise<RecoveredRecordingCapture[]> {
   const database = await openDatabase()
   try {
-    const records = await new Promise<EncryptedCaptureRecord[]>((resolve, reject) => {
+    const records = onlyCaptureId ? await readByIndex(database, 'byCaptureId', onlyCaptureId) : await new Promise<EncryptedCaptureRecord[]>((resolve, reject) => {
       const transaction = database.transaction(STORE_NAME, 'readonly')
       const request = transaction.objectStore(STORE_NAME).index('byTicketId').getAll(ticketId)
       request.onsuccess = () => resolve(request.result as EncryptedCaptureRecord[])
@@ -304,4 +313,42 @@ export async function loadRecordingCaptures(ticketId: string, deviceId: string):
   } finally {
     database.close()
   }
+}
+
+/** Update only after validation or durable handoff. Keep the chunks for reconciliation. */
+export async function markCaptureDisposition(captureId: string, disposition: 'HANDED_OFF' | 'INVALID') {
+  const database = await openDatabase()
+  try {
+    const header = await read<EncryptedCaptureRecord>(database, captureId + ':-1')
+    if (!header) throw new Error('Missing recording manifest')
+    const key = await getKey(database)
+    const manifest = await decryptManifest(header, key)
+    await committedWrite(database, await encryptRecord(manifest.metadata, -1, encodeManifest({ ...manifest, disposition }), key))
+  } finally { database.close() }
+}
+
+/** Called only after the ticket receipt is durable. Interrupted and unacknowledged evidence stays intact. */
+export async function cleanHandedOffCaptures(ticketId: string, confirmedKeys: ReadonlySet<string>): Promise<void> {
+  const database = await openDatabase()
+  try {
+    const headers = (await readByIndex(database, 'bySequence', -1)).filter(record => record.ticketId === ticketId)
+    if (!headers.length) return
+    const key = await getKey(database)
+    for (const header of headers) {
+      const manifest = await decryptManifest(header, key)
+      const m = manifest.metadata
+      const answerKey = [ticketId, m.questionId, m.questionItemId ?? 'root', m.followUpIndex].join(':')
+      if (manifest.disposition !== 'HANDED_OFF' || !confirmedKeys.has(answerKey)) continue
+      await new Promise<void>((resolve, reject) => {
+        const tx = database.transaction(STORE_NAME, 'readwrite', { durability: 'strict' })
+        tx.oncomplete = () => resolve()
+        tx.onabort = () => reject(tx.error ?? new Error('Capture cleanup aborted'))
+        const store = tx.objectStore(STORE_NAME)
+        store.delete(header.id)
+        for (let index = 0; index < manifest.chunkCount; index++) store.delete(m.captureId + ':' + index)
+        const replacementId = m.replacementIncidentId ?? m.grantedByIncidentId
+        if (replacementId) store.delete('use:' + replacementId)
+      })
+    }
+  } finally { database.close() }
 }

@@ -4,7 +4,19 @@ export type ByodConflictCode =
   | 'DEVICE_IN_USE_OTHER_TICKET'
 
 
+export interface RecordingState {
+  questionItemId: string | null
+  selectedTakeNumber?: number
+  isFinalized?: boolean
+  takes?: { takeNumber: number; playbackUrl?: string | null }[]
+  recordingCount: number
+  playbackUrl?: string | null
+}
+
 export interface WorkstationExamQuestion {
+  maxReRecordings?: number
+  allowRecordingPlayback?: boolean
+  recordingStates?: RecordingState[]
   questionId: string
   orderIndex: number
   title: string
@@ -17,6 +29,7 @@ export interface WorkstationExamQuestion {
   sectionId?: string | null
   sectionOrderIndex?: number
   slotOrderInSection?: number
+  questionTypeCode?: string | null
   questionTypeName?: string | null
   maxPoints?: number
   inputMode?: ExamInputMode | null
@@ -139,6 +152,7 @@ export interface KioskQuestionItem {
   promptTtsAudioKey: string | null
   promptTtsPresignedUrl: string | null
   promptTtsPresignedExpiresAt: string | null
+  savedWritingDraft?: KioskWritingDraftState | null
 }
 
 export interface KioskWritingDraftState {
@@ -148,6 +162,8 @@ export interface KioskWritingDraftState {
   writtenAnswerText: string
   draftVersion: number
   savedAt: string
+  isSubmitted?: boolean
+  isFinalized?: boolean
 }
 
 export interface KioskMediaPreCacheItem {
@@ -160,6 +176,7 @@ export interface KioskMediaPreCacheItem {
 }
 
 export interface StudentWorkstationTicket {
+  resumeState?: string | null
   id: string
   shiftId: string
   shiftName: string
@@ -168,6 +185,7 @@ export interface StudentWorkstationTicket {
   endTime: string
   shiftStatus: string
   sessionTitle: string
+  examDistributionMode?: 'SHARED_PER_SHIFT' | 'UNIQUE_PER_STUDENT' | 'LEGACY' | null
   courseCode?: string | null
   courseName?: string | null
   hasCheckInPhoto: boolean
@@ -191,6 +209,7 @@ export interface StudentWorkstationTicket {
   questions: WorkstationExamQuestion[]
   isExamPublished?: boolean
   isKioskLocked?: boolean
+  isSuspended?: boolean
   deviceId?: string | null
   deviceLockedAt?: string | null
   deviceUnlockCount?: number
@@ -201,6 +220,7 @@ export interface StudentWorkstationTicket {
   examAttemptType?: string | null
   followUps?: WorkstationFollowUpItem[]
   sessionSetId?: string | null
+  compensatedSeconds?: number
   examStartedAt?: string | null
   examDeadlineUtc?: string | null
   remainingExamSeconds?: number | null
@@ -238,6 +258,7 @@ export interface ExamTicketResponse {
   deviceLockedAt?: string | null
   deviceUnlockCount?: number
   sessionSetId?: string | null
+  compensatedSeconds?: number
   examStartedAt?: string | null
   examDeadlineUtc?: string | null
   activeSectionId?: string | null
@@ -304,12 +325,14 @@ export interface WorkstationFollowUpItem {
 }
 
 export interface OfficialExamTicketStateResponse {
+  resumeState?: string | null
   ticketId: string
   shiftId: string
   status: string
   examCode?: string | null
   isExamPublished: boolean
   isKioskLocked: boolean
+  isSuspended?: boolean
   hasCheckInPhoto: boolean
   checkInPhotoCapturedAtUtc: string | null
   requireCheckInPhoto: boolean
@@ -356,6 +379,7 @@ export interface KioskHeartbeatResponse {
   serverUtcNow: string
   remainingShiftSeconds: number
   isLocked: boolean
+  isSuspended?: boolean
   deviceUnlockRequired: boolean
   shouldTerminateExam: boolean
   notice: string | null
@@ -381,6 +405,7 @@ export interface KioskEnvironmentPolicy {
 }
 
 export interface CompleteTicketSectionRequest {
+  offlineCompletedAtUtc?: string
   reason: 'MANUAL_NEXT' | 'SECTION_TIMEOUT'
   confirmUnanswered: boolean
 }
@@ -428,6 +453,7 @@ export interface ConsumeSlotAudioPlayResponse {
 }
 
 export interface SaveWritingDraftRequest {
+  seal?: import('./offline-draft.types').OfflineSeal
   questionItemId: string | null
   writtenAnswerText: string
   draftVersion: number
@@ -480,6 +506,10 @@ export interface ExamAnswer {
 }
 
 export interface SubmitQuestionAnswerRequest {
+  seal?: import('./offline-draft.types').OfflineSeal
+  localRecordingCount?: number
+  confirmedTakeNumber?: number
+  localTakeTimesUtc?: (string | null)[]
   followUpIndex: number
   parentSubmissionId: string | null
   questionItemId?: string | null
@@ -504,6 +534,8 @@ export interface SubmitQuestionAnswerResponse {
   audioObjectKey: string | null
   audioHashSha256: string | null
   status: string
+  recordingCount?: number
+  playbackUrl?: string | null
   canRequestFollowUp: boolean
 }
 

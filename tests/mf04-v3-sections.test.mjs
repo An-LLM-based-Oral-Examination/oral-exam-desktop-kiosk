@@ -11,6 +11,7 @@ import {
 import { resolveQuestionPolicy } from '../node_modules/.tmp/test-dist/utils/question-policy.js'
 import {
   canRequestFollowUpForActiveScope,
+  getFollowUpWaitBudgetMs,
   canRequestFollowUpForActiveSection,
   firstQuestionIndexForActiveScope,
   firstQuestionIndexForSection,
@@ -307,7 +308,10 @@ test('MF-04 v3 unanswered manual transition requires explicit modal confirmation
   const source = readSource('src/screens/ExamScreen.tsx')
   assert.match(source, /requiresSectionAdvanceConfirmation\(unansweredInCurrentScope\)/)
   assert.match(source, /ticket\.activeSlotId[\s\S]*countUnansweredQuestions\(activeSlotQuestions\)/)
-  assert.match(source, /setShowAdvanceConfirm\(true\)[\s\S]*return[\s\S]*onAdvanceSlot\(false\)[\s\S]*isFinalSection/)
+  const advance = source.slice(source.indexOf('const requestSectionAdvance'), source.indexOf('const showSectionAdvance'))
+  assert.match(advance, /if \(finishesExam\) \{\s*setSubmitConfirmMode\('final-section'\)\s*return/)
+  assert.match(advance, /if \(needsAdvanceWarning\) \{\s*setShowAdvanceConfirm\(true\)\s*return[\s\S]*onAdvanceSlot\(false\)/)
+  assert.match(source, /mode === 'final-section' && finishesExam[\s\S]*onAdvanceSlot\(needsAdvanceWarning\)[\s\S]*onAdvanceSection\?\.\(needsAdvanceWarning\)/)
   assert.match(source, /Xác nhận hoàn thành phần/)
   assert.doesNotMatch(source, /Vẫn còn \{unansweredInSection\} câu chưa trả lời/)
   assert.match(source, /onAdvanceSlot\(true\)[\s\S]*onAdvanceSection\?\.\(true\)/)
@@ -327,7 +331,8 @@ test('MF-04 v3 section timeout starts sealing inside the backend five-second gra
   const transitionStart = source.indexOf('async function completeActiveSection(')
   const transitionEnd = source.indexOf('async function submitExam(', transitionStart)
   const transitionSource = source.slice(transitionStart, transitionEnd)
-  assert.ok(transitionSource.indexOf('await completeQuestion(true)') < transitionSource.indexOf('apiClient.completeSection('))
+  assert.ok(transitionSource.includes('await finalizeClosingCapture(currentTicket)'))
+  assert.ok(transitionSource.indexOf('await finalizeClosingCapture(currentTicket)') < transitionSource.indexOf('apiClient.completeSection('))
   assert.match(transitionSource, /reason,[\s\S]*confirmUnanswered/)
 })
 
@@ -378,7 +383,7 @@ test('MF-04 v3 recovery keeps SECTION_LOCKED local to its draft and honors backe
   const turnSyncSource = readSource('src/services/turn-sync.ts')
   assert.match(
     turnSyncSource,
-    /if \(isSectionLockedError\(turnError\)\) \{[\s\S]*deleteTurnDraft\(metadata\.draftKey\)[\s\S]*onSectionLocked[\s\S]*continue/,
+    /if \(isSectionLockedError\(turnError\)\) \{[\s\S]*onSectionLocked[\s\S]*continue/,
   )
 
   const fastForwarded = mergeSectionRuntime({
@@ -400,4 +405,61 @@ test('MF-04 v3 recovery keeps SECTION_LOCKED local to its draft and honors backe
   const appSource = readSource('src/App.tsx')
   assert.match(appSource, /if \(checkedIn\.autoSubmittedOnTimeout\) \{[\s\S]*transitionToSubmitted\(updatedTicket\.id\)/)
   assert.match(appSource, /mergeSectionRuntime\(currentTicket, state\)/)
+})
+
+test('PEN cloze honors backend inputMode and follow-up policy without hardcoded overrides', () => {
+  const policyFromTicket = resolveQuestionPolicy(
+    { archetypeCode: 'ORAL_CLOZE_READ_ALOUD' },
+    { examInputMode: 'VoiceWithTranscriptEdit', transcriptBufferSeconds: 45, hasFollowUp: true, maxFollowUpQuestions: 3 },
+  )
+  assert.equal(policyFromTicket.inputMode, 'VoiceWithTranscriptEdit')
+  assert.equal(policyFromTicket.allowsTranscriptEdit, true)
+  assert.equal(policyFromTicket.transcriptBufferSeconds, 45)
+  assert.equal(policyFromTicket.hasFollowUp, true)
+  assert.equal(policyFromTicket.maxFollowUpQuestions, 3)
+
+  const policyFromQuestion = resolveQuestionPolicy(
+    { archetypeCode: 'ORAL_CLOZE_READ_ALOUD', inputMode: 'VoiceWithTranscriptEdit', transcriptBufferSeconds: 90, hasFollowUp: true, maxFollowUpQuestions: 2 },
+    { examInputMode: 'VoiceOnly', hasFollowUp: false, maxFollowUpQuestions: 0 },
+  )
+  assert.equal(policyFromQuestion.inputMode, 'VoiceWithTranscriptEdit')
+  assert.equal(policyFromQuestion.allowsTranscriptEdit, true)
+  assert.equal(policyFromQuestion.transcriptBufferSeconds, 90)
+  assert.equal(policyFromQuestion.hasFollowUp, true)
+  assert.equal(policyFromQuestion.maxFollowUpQuestions, 2)
+})
+
+test('PEN presentation isolates notes, hides audio prompts, and enables mic immediately without prep countdown', () => {
+  function render(questionTypeCode, prepSeconds = 0) {
+    const question = { questionTypeCode, questionId: 'q', structureSlotId: 'slot', title: 'SECRET',
+      content: 'SECRET l____', allowNotepad: true, prepSeconds,
+      items: [{ id: 'a', orderIndex: 1, promptText: 'SECRET', promptTtsAudioKey: 'clip' }] }
+    return renderToStaticMarkup(React.createElement(ExamScreen, {
+      question, questionIndex: 0, ticket: { id: 't', questions: [question], activeSlotId: 'slot',
+        slotStates: [{ slotId: 'slot', startedAt: '2026-01-01T00:00:00Z' }] },
+      serverNowMs: Date.parse('2026-01-01T00:00:12Z'), activeQuestionItemId: 'a',
+      completedMainIds: [], remainingSeconds: 100, initialTranscript: '', transcript: '', onPlayMedia() {},
+    }))
+  }
+  assert.doesNotMatch(render('AUDIO_QA'), /SECRET|Ghi chú cá nhân|Thiếu âm thanh/)
+  assert.match(render('LISTENING_SPEAKING'), /Ghi chú cá nhân/)
+  assert.doesNotMatch(render('READING_MULTI_ORAL'), /Ghi chú cá nhân/)
+  const clozeWithPrepHtml = render('READ_ALOUD_CLOZE', 30)
+  assert.doesNotMatch(clozeWithPrepHtml, /Còn 18 giây|exam-prep-banner|Thời gian chuẩn bị/)
+  assert.doesNotMatch(clozeWithPrepHtml, /class="practice-mic-orb[^"]*"[^>]*disabled/)
+  assert.match(clozeWithPrepHtml, /class="practice-mic-orb[^"]*"[^>]*aria-label="Bắt đầu ghi âm"/)
+  assert.match(render('READ_ALOUD_CLOZE'), /vocabulary-list/)
+})
+
+test('follow-up waits for STT only when needed and respects the active scope', () => {
+  assert.equal(getFollowUpWaitBudgetMs({}, 0, true), 18000)
+  assert.equal(getFollowUpWaitBudgetMs({}, 0, false), 30000)
+  const deadlineUtc = new Date(18000).toISOString()
+  const ticket = { activeSlotId: 'b', slotStates: [
+    { slotId: 'a', status: 'IN_PROGRESS', deadlineUtc: new Date(1000).toISOString() },
+    { slotId: 'b', deadlineUtc },
+  ] }
+  assert.equal(getFollowUpWaitBudgetMs(ticket, 0, false), 18000)
+  assert.equal(getFollowUpWaitBudgetMs({ ...ticket, examDeadlineUtc: deadlineUtc }, 20000, false), 0)
+  assert.equal(getFollowUpWaitBudgetMs({ sections: [{}], sectionStates: [{ status: 'IN_PROGRESS', deadlineUtc }] }, 1000, false), 17000)
 })

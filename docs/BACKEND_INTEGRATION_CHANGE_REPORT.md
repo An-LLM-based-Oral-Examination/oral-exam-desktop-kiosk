@@ -186,30 +186,6 @@ Mỗi thay đổi Backend phục vụ Desktop phải cập nhật file này tron
 5. Success case, failure case và test đã chạy.
 6. Trạng thái `IMPLEMENTED`, `TESTED`, `E2E PASS` hoặc `BLOCKED` riêng biệt.
 
-# Bổ sung 2026-12-07 — Chính sách nhiều màn hình theo ca thi
-
-## Lý do thay đổi Backend
-
-Kiosk mặc định chặn máy có nhiều hơn một màn hình. Một số buổi demo hoặc phòng thi được phê duyệt cần dùng nhiều màn hình, nhưng ngoại lệ phải do Cán bộ Khảo thí quyết định và không được làm yếu các kiểm tra máy ảo, điều khiển từ xa hoặc process bị cấm.
-
-## Thay đổi
-
-- Thêm API đọc `GET /api/v1/official-exams/shifts/{shiftId}/kiosk-environment-policy` cho `student`, `proctor`, `examination_officer`.
-- Thêm API cập nhật `PUT /api/v1/official-exams/shifts/{shiftId}/kiosk-environment-policy` chỉ cho `examination_officer`.
-- Heartbeat trả thêm `allowMultipleDisplays` và không sinh cảnh báo `MULTI_MONITOR` khi ngoại lệ của đúng ca đang bật.
-- Mọi lần cập nhật được ghi `AuditLog` với giá trị cũ/mới và người thao tác.
-- Web quản trị ca thi có công tắc bật/tắt, ghi rõ phạm vi chỉ áp dụng cho ca hiện tại.
-
-## Dữ liệu và migration
-
-Không thêm bảng, cột hoặc migration. Chính sách dùng bảng `system_configs` hiện hữu với khóa `OfficialExam:{shiftId}:AllowMultipleDisplays`. Khi chưa có khóa hoặc Backend không đọc được cấu hình, Kiosk mặc định `false` để giữ fail-closed.
-
-## Móc nối Desktop
-
-- Sau khi lấy vé, Desktop đọc chính sách của `shiftId` trước khi vào pre-check.
-- `PreCheckScreen` và `useAntiCheatMonitor` chỉ bỏ tín hiệu nhiều màn hình khi `allowMultipleDisplays=true`.
-- Heartbeat cập nhật lại chính sách trong phiên, nên thay đổi từ Cán bộ Khảo thí được áp dụng mà không cần đăng nhập lại.
-
 # Bổ sung 2026-12-07 — UX-07 chính sách mất focus và môi trường nghiêm trọng
 
 ## Lý do thay đổi Backend
@@ -229,7 +205,6 @@ Desktop có thể tự che nội dung hoặc khóa cục bộ, nhưng client kh�
 - Lần mất focus đầu: `App.tsx` che toàn bộ đề và chặn tương tác; `useAntiCheatMonitor` bỏ lớp che khi cửa sổ visible/focus trở lại. Đồng hồ thi vẫn chạy.
 - Lần mất focus thứ hai: Desktop dừng microphone và khóa cục bộ ngay, không chờ round-trip mạng; log được gửi hoặc xếp hàng để Backend khóa vé theo cùng ngưỡng.
 - VM, phần mềm điều khiển từ xa hoặc mất Windows Agent: Desktop khóa ngay và gửi sự kiện tương ứng để Backend ghi log, audit và khóa vé.
-- Ngoại lệ nhiều màn hình vẫn là cấu hình riêng theo ca do Cán bộ Khảo thí quản lý; UX-07 không làm yếu kiểm tra VM, remote-control hay Agent.
 
 ## Dữ liệu và tương thích
 
@@ -300,3 +275,10 @@ Trong ca ENT kiểm thử, Backend đã lưu ba câu con Speaking, một câu Sp
 - Với Section có nhiều Slot, bộ đếm câu chưa trả lời chỉ xét Slot hiện tại. Nút hoàn thành chuyển Slot trước; chỉ khóa Section sau Slot cuối.
 - Runner V4.1 đã được cập nhật theo UI hiện hành và kiểm tra ba câu con, Speaking độc lập/follow-up, Writing, Slot cuối, Section và submit toàn bài.
 - Không phát sinh thay đổi bảng, cột, migration hoặc API Backend trong đợt sửa UI/state machine này.
+
+## H-09 / H-10 · Đồng bộ V3
+
+- Triển khai đồng bộ API và Kiosk. POST recovery nhận thêm sealKey (khóa công khai SPKI P-256 dạng base64). API lưu mốc đăng ký theo vé, thiết bị và số lần đổi thiết bị trong AuditLog. Không lưu khóa ký hoặc nội dung bài trong log.
+- Yêu cầu cấp URL audio, chốt đáp án và xóa trắng nháp nhận thêm seal gồm key, elapsedMs và signature. Preload ký bằng ECDSA/SHA-256, chữ ký P1363 base64. Dữ liệu UTF-8 gồm ticketId, questionId, questionItemId hoặc dấu trừ, SHA-256 hex nội dung và elapsedMs nối bằng dấu |. GUID và hash viết thường. Writing loại khoảng trắng cuối, audio dùng byte thực gửi.
+- Máy chủ đối chiếu mốc đăng ký cộng thời gian đã trôi với hạn sớm nhất của vé, ca, phần và lượt. Cho phép vận chuyển đáp án đã khóa tối đa 120 giây sau hạn. Đồng hồ bắt đầu trước khi đăng ký nên có thể từ chối sát hạn nếu kết nối chậm. Đây là bằng chứng phần mềm trên máy đã gắn vé, không chứng minh tính toàn vẹn của máy bị can thiệp. Mất bằng chứng thì dùng quy tắc cũ về nháp, lease hoặc ALLOW_LATE. Không tự cấp thêm thời gian thi.
+- Phản hồi sự cố đổi canUseGrant thành canReplaceInterruptedRecording. Desktop kiểm tra ACTIVE, RESUMED, vé, câu, mục và captureId. Giữ trần lượt ghi và chính sách nghe của khung đề. Trường grantedByIncidentId chỉ để đọc nhật ký cũ.

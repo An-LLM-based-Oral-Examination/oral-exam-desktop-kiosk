@@ -582,6 +582,8 @@ test('classifyByodConflict detects all 3 Backend 409 BYOD conflict types', () =>
     409,
   )
   assert.equal(classifyByodConflict(mismatch), 'DEVICE_MISMATCH')
+  assert.equal(classifyByodConflict(new ApiProblemError({ errorCode: 'DEVICE_MISMATCH' }, 403)), 'DEVICE_MISMATCH')
+  assert.equal(classifyByodConflict(new ApiProblemError({ errorCode: 'ACCOUNT_LOCKED' }, 403)), null)
   assert.match(describeByodConflict('DEVICE_MISMATCH'), /mở khóa thiết bị BYOD/)
 
   const sessionConflict = new ApiProblemError(
@@ -1204,4 +1206,114 @@ test('ApiClient refresh() discards stale response if clearSession() or new login
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('photo precheck restores only the same bound device after sign-in, without replaying conflicts', async (t) => {
+  const deviceId = 'oes-win-1234567890abcdef'
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1', deviceId, kioskVersion: 'desktop-kiosk-0.1.1' })
+  const ticket = { id: 't1', status: 'SCHEDULED', deviceId, hasCheckInPhoto: true }
+  const photo = new Blob(['photo'], { type: 'image/jpeg' })
+  const calls = []
+  const now = new Date().toISOString()
+  let conflict = false
+  let token = 'renewed'
+  let logout = false
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  globalThis.fetch = async (url, init) => {
+    calls.push([String(url).split('/').pop(), init.headers['X-Kiosk-Session-Token']])
+    if (conflict) return jsonResponse({ title: 'Conflict', detail: 'ACTIVE_SESSION_CONFLICT' }, 409)
+    if (String(url).endsWith('/check-in')) {
+      if (logout) client.clearSession()
+      return jsonResponse({ ...ticket, studentId: 's', shiftId: 'shift', seatNumber: 1,
+        checkedInAt: now, activeSessionToken: token })
+    }
+    return jsonResponse({ ticketId: 't1', hasCheckInPhoto: true, capturedAtUtc: now,
+      sha256: 'hash', previewUrl: 'preview', previewExpiresAtUtc: now, contentType: photo.type, sizeBytes: photo.size })
+  }
+  await client.uploadCheckInPhoto({ ...ticket, deviceId: null, hasCheckInPhoto: false }, photo)
+  assert.deepEqual(calls.splice(0), [['check-in-photo', undefined]])
+  client.setKioskSessionToken('previous')
+  client.clearSession()
+  await client.uploadCheckInPhoto(ticket, photo)
+  assert.deepEqual(calls.splice(0), [['check-in', undefined], ['check-in-photo', 'renewed']])
+  conflict = true
+  await assert.rejects(client.uploadCheckInPhoto(ticket, photo), e => classifyByodConflict(e) === 'ACTIVE_SESSION_CONFLICT')
+  assert.deepEqual(calls.splice(0), [['check-in-photo', 'renewed']])
+  client.clearSession()
+  await assert.rejects(client.uploadCheckInPhoto(ticket, photo), e => classifyByodConflict(e) === 'ACTIVE_SESSION_CONFLICT')
+  assert.deepEqual(calls.splice(0), [['check-in', undefined]])
+  conflict = false
+  await assert.rejects(client.uploadCheckInPhoto({ ...ticket, deviceId: 'other' }, photo), e => classifyByodConflict(e) === 'DEVICE_MISMATCH')
+  await assert.rejects(client.uploadCheckInPhoto({ ...ticket, examStartedAt: now }, photo))
+  await assert.rejects(client.uploadCheckInPhoto({ ...ticket, status: 'LOCKED' }, photo))
+  assert.deepEqual(calls, [])
+  token = null
+  await assert.rejects(client.uploadCheckInPhoto(ticket, photo))
+  token = 'late'
+  logout = true
+  await assert.rejects(client.uploadCheckInPhoto(ticket, photo))
+  assert.equal(client.getKioskSessionToken(), null)
+  assert.deepEqual(calls, [['check-in', undefined], ['check-in', undefined]])
+})
+
+test('redacted lobby questions are allowed only until the server starts the paper', async () => {
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  const now = new Date().toISOString()
+  const ticket = {
+    id: 't', shiftId: 's', shiftName: 'Shift', roomLab: 'Room', startTime: now, endTime: now,
+    shiftStatus: 'in_progress', sessionTitle: 'PEN', studentId: 'u', seatNumber: 1,
+    status: 'IN_PROGRESS', serverNowUtc: now, lockThreshold: 4, examStartedAt: null,
+    questions: ['READ_ALOUD_CLOZE', 'LISTENING_SPEAKING', 'ENGLISH_WRITING', 'AI_ROLEPLAY'].map(
+      (questionTypeCode, orderIndex) => ({
+        questionTypeCode, questionId: String(orderIndex), orderIndex, title: 'Nội dung đang chờ bắt đầu',
+        content: '', items: [], bloomLevel: 'Apply', difficulty: 'easy',
+      }),
+    ),
+  }
+  client.request = async () => ticket
+  const lobby = await client.getCurrentTicket()
+  assert.equal(lobby.questions.length, 4)
+  assert.equal(lobby.lockThreshold, 4)
+  ticket.examStartedAt = now
+  await assert.rejects(() => client.getCurrentTicket(), /Câu hỏi thiếu nội dung/)
+  for (const question of ticket.questions) question.content = 'Prompt'
+  assert.equal((await client.getCurrentTicket()).questions[0].content, 'Prompt')
+  const first = ticket.questions[0]
+  first.items = [{ id: 'word-1', orderIndex: 1, promptText: 'customs', internalWeight: 1 }]
+  first.content = ''
+  const started = await client.getCurrentTicket()
+  assert.equal(started.questions[0].content, '')
+  assert.equal(started.questions[0].items.length, 1)
+  first.items = []
+  await assert.rejects(() => client.getCurrentTicket(), /Câu hỏi thiếu nội dung/)
+  ticket.examStartedAt = null
+  assert.equal((await client.getCurrentTicket()).questions[0].content, '')
+})
+
+test('transcribe sends lang:en in vocabularyHint and synthesizeSpeech forwards voiceName', async () => {
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  let capturedFormData = null
+  client.request = async (path, options) => {
+    assert.equal(path, '/speech/stt')
+    capturedFormData = options.body
+    return { text: 'hello world', rawText: 'hello world', provider: 'CloudflareWhisper', confidenceScore: 0.95 }
+  }
+  const blob = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/webm' })
+  const stt = await client.transcribe(blob, 'lang:en', '')
+  assert.equal(stt.text, 'hello world')
+  assert.equal(capturedFormData.get('vocabularyHint'), 'lang:en')
+  assert.equal(capturedFormData.get('clientTranscript'), '')
+
+  let capturedTtsBody = null
+  client.requestBinary = async (path, options) => {
+    assert.equal(path, '/speech/tts')
+    capturedTtsBody = options.body
+    return new Blob([new Uint8Array([4, 5])], { type: 'audio/mpeg' })
+  }
+  await client.synthesizeSpeech('Listen carefully', undefined, 'en-US-JennyNeural')
+  assert.deepEqual(capturedTtsBody, { text: 'Listen carefully', voiceName: 'en-US-JennyNeural' })
+
+  await client.synthesizeSpeech('Nghe ky cau hoi')
+  assert.deepEqual(capturedTtsBody, { text: 'Nghe ky cau hoi' })
 })

@@ -9,13 +9,13 @@ export function parseFollowUpOutcome(value: unknown): FollowUpOutcome | null {
 export function followUpCompletionNotice(outcome: FollowUpOutcome | null | undefined): string {
   switch (outcome) {
     case 'NOT_REQUIRED':
-      return 'Câu trả lời đã được lưu. Không có câu hỏi phụ cho câu trả lời này; bạn có thể tiếp tục.'
+      return 'Không có câu hỏi phụ cho câu trả lời này.'
     case 'SYSTEM_ERROR':
     case 'GENERATED': // Inconsistent response: generated outcome without a usable prompt.
-      return 'Không thể tạo câu hỏi phụ do sự cố hệ thống. Câu trả lời đã được lưu; bạn có thể sang Bài tiếp theo.'
+      return 'Không thể tạo câu hỏi phụ do sự cố hệ thống.'
     case 'TIME_EXPIRED':
-      return 'Không còn đủ thời gian để trả lời câu hỏi phụ. Câu trả lời đã được lưu; bạn có thể sang Bài tiếp theo.'
+      return 'Không còn đủ thời gian để trả lời câu hỏi phụ.'
     default: // Legacy/unknown contracts must not pretend a system failure was intentional.
-      return 'Câu trả lời đã được lưu. Bạn có thể sang Bài tiếp theo.'
+      return ''
   }
 }

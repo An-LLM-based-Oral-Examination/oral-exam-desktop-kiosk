@@ -1,4 +1,5 @@
-﻿import { useRef, useState, type ReactNode } from 'react'
+import { useExamText } from '../i18n/exam'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { StudentWorkstationTicket } from '../types/official-exam.types'
 import { formatDuration, formatRoomLab } from '../utils/formatters'
 import { ExamIcon } from './ExamIcon'
@@ -10,22 +11,86 @@ interface ExamSessionInfoProps {
   examRemainingSeconds: number
   sectionRemainingSeconds: number
   slotRemainingSeconds?: number | null
+  onTextScale?: (value: number) => void
+  scale?: number
   workLocation?: ReactNode
   hasSections: boolean
+  sharedSectionClock?: boolean
   isOnline: boolean
   pendingTurnDraftsCount: number
   onEmergencyExit: () => void
+  navigation?: ReactNode
   children: ReactNode
 }
 
+
+const scales = [80, 90, 100, 110, 120] as const
+
+function SectionClock({ ticket, remaining }: { ticket: StudentWorkstationTicket; remaining: number }) {
+  const t = useExamText()
+  const state = ticket.sectionStates?.find(s => ticket.activeSectionId
+    ? s.sectionId === ticket.activeSectionId : s.status === 'IN_PROGRESS')
+  const section = ticket.sections?.find(s => s.sectionId === (state?.sectionId ?? ticket.activeSectionId))
+  // Deadlines include carry-over and any shortening at the end of the examination.
+  const span = state?.startedAt && state.deadlineUtc
+    ? (Date.parse(state.deadlineUtc) - Date.parse(state.startedAt)) / 1000 : 0
+  const allocated = (state?.allocatedSeconds ?? 0) + (state?.carryOverSeconds ?? 0)
+  const total = span > 0 ? span : allocated > 0 ? allocated : (section?.durationMinutes ?? 0) * 60
+  const ratio = total > 0 ? Math.min(1, Math.max(0, remaining / total)) : null
+  const isUnderOneMinute = remaining > 0 && remaining < 60
+  const tone = isUnderOneMinute || remaining === 0
+    ? 'urgent'
+    : ratio === null || ratio > 0.5
+      ? 'normal'
+      : ratio < 0.2
+        ? 'urgent'
+        : 'warning'
+  const ordinal = state?.sectionOrderIndex ?? section?.orderIndex
+  const label = ordinal ? t('Phần ', 'Part ') + ordinal : t('Phần', 'Part')
+  const timerLabel = isUnderOneMinute
+    ? t(`Cảnh báo: Thời gian còn lại của ${label} dưới 1 phút (${formatDuration(remaining)})`, `Warning: Less than 1 minute remaining for ${label} (${formatDuration(remaining)})`)
+    : t('Thời gian còn lại của Phần', 'Time remaining in this part')
+  return <section className={`section-clock${isUnderOneMinute ? ' is-warning-minute' : ''}`} data-tone={tone} data-under-minute={isUnderOneMinute ? 'true' : undefined} aria-label={t('Thời gian Phần', 'Part timer')}>
+    {ratio !== null && <div key={state?.sectionId ?? ticket.activeSectionId} role="progressbar"
+      aria-label={t('Thời gian còn lại của ', 'Time remaining for ') + label} aria-valuetext={formatDuration(remaining)}
+      aria-valuenow={Math.round(ratio * 100)}>
+      <div style={{ transform: 'scaleX(' + ratio + ')' }} />
+    </div>}
+    {isUnderOneMinute && (
+      <span className="section-clock-alert" role="status">
+        {t('Sắp hết giờ (< 1 phút)', 'Under 1 min left')}
+      </span>
+    )}
+    <strong role="timer" aria-label={timerLabel}>{formatDuration(remaining)}</strong>
+  </section>
+}
+
 export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainingSeconds,
-  sectionRemainingSeconds, slotRemainingSeconds = null, workLocation, hasSections,
-  isOnline, pendingTurnDraftsCount, onEmergencyExit, children }: ExamSessionInfoProps) {
-  const [openPanel, setOpenPanel] = useState<'info' | 'outline' | null>(null)
+  sectionRemainingSeconds, slotRemainingSeconds = null, workLocation, hasSections, sharedSectionClock,
+  onTextScale, scale = 100, isOnline, pendingTurnDraftsCount, onEmergencyExit, navigation, children }: ExamSessionInfoProps) {
+  const t = useExamText()
+  const [openPanel, setOpenPanel] = useState<'info' | 'outline' | 'scale' | null>(null)
   // Retain the panel content while the closing transition runs.
   const [renderedPanel, setRenderedPanel] = useState<'info' | 'outline' | null>(null)
   const infoToggleRef = useRef<HTMLButtonElement>(null)
   const outlineToggleRef = useRef<HTMLButtonElement>(null)
+  const scaleBox = useRef<HTMLDivElement>(null)
+  const scaleButton = useRef<HTMLButtonElement>(null)
+  const header = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!openPanel) return
+    const dismiss = (event: Event) => {
+      const boundary = openPanel === 'scale' ? scaleBox : header
+      if (!boundary.current?.contains(event.target as Node)) setOpenPanel(null)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    if (openPanel !== 'scale') document.addEventListener('focusin', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+    }
+  }, [openPanel])
+  const showScale = openPanel === 'scale'
   const showInfo = openPanel === 'info'
   const showOutline = openPanel === 'outline'
   const togglePanel = (panel: 'info' | 'outline') => {
@@ -35,9 +100,11 @@ export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainin
   const urgency = examRemainingSeconds <= 60 ? 'is-danger' : examRemainingSeconds <= 300 ? 'is-warning' : ''
 
   return (
-    <header className="exam-session-header" aria-label="Thông tin chung" onKeyDown={(event) => {
+    <>
+    <header ref={header} className="exam-session-header" aria-label={t('Thông tin chung', 'Overview')} onKeyDown={(event) => {
       if (event.key === 'Escape' && openPanel) {
-        ;(showInfo ? infoToggleRef : outlineToggleRef).current?.focus()
+        const trigger = showScale ? scaleButton : showInfo ? infoToggleRef : outlineToggleRef
+        trigger.current?.focus()
         setOpenPanel(null)
       }
     }}>
@@ -45,76 +112,90 @@ export function ExamSessionInfo({ ticket, studentName, studentCode, examRemainin
         <div className="exam-course-summary">
           <span className="exam-brand-mark" aria-hidden="true"><ExamIcon name="book" size={24} /></span>
           <div>
-            <span className="exam-brand-caption">PHÒNG THI CHÍNH THỨC <span> / {ticket.courseCode || 'ORAL EXAM'}</span></span>
-            <h2>{ticket.courseName || ticket.sessionTitle}</h2>
+            <strong>{ticket.courseCode || 'Oral Exam'}</strong>
+            <div className="exam-work-location" aria-label={t('Vị trí trong đề thi', 'Current position')}>{workLocation}</div>
           </div>
         </div>
         <div className="exam-clock-group">
-          <section className={`exam-header-clock ${urgency}`} aria-label="Thời gian toàn bài">
-            <span>Toàn bài</span>
-            <strong role="timer" aria-label="Tổng thời gian còn lại của bài thi">{formatDuration(examRemainingSeconds)}</strong>
+          <section className={`exam-header-clock ${urgency}`} aria-label={t('Thời gian toàn bài', 'Exam timer')}>
+            <span>{t('Toàn bài', 'Exam')}</span>
+            <strong role="timer" aria-label={t('Tổng thời gian còn lại của bài thi', 'Total time remaining')}>{formatDuration(examRemainingSeconds)}</strong>
           </section>
-          {hasSections ? <section className={`exam-header-clock ${sectionRemainingSeconds <= 0 ? 'is-danger' : sectionRemainingSeconds <= 60 ? 'is-warning' : ''}`} aria-label="Thời gian Phần">
-            <span>Phần</span>
-            <strong role="timer" aria-label="Thời gian còn lại của Phần">{formatDuration(sectionRemainingSeconds)}</strong>
-          </section> : null}
-          <section className="exam-header-clock" aria-label="Thời gian Bài">
-            <span>Bài</span>
-            {slotRemainingSeconds === null
-              ? <strong className="exam-shared-time">{hasSections ? 'Theo thời gian Phần' : 'Theo thời gian toàn bài'}</strong>
-              : <strong className={slotRemainingSeconds <= 15 ? 'is-danger' : ''} role="timer">{formatDuration(slotRemainingSeconds)}</strong>}
-          </section>
+          {!sharedSectionClock && slotRemainingSeconds !== null && <section className="exam-header-clock" aria-label={t('Thời gian Bài', 'Task timer')}>
+            <span>{t('Bài', 'Task')}</span>
+            <strong className={slotRemainingSeconds <= 15 ? 'is-danger' : ''} role="timer">{formatDuration(slotRemainingSeconds)}</strong>
+          </section>}
         </div>
       </div>
       <div className="exam-header-toolbar">
-        <div className="exam-work-location" aria-label="Vị trí trong đề thi">{workLocation}</div>
         <div className="exam-header-toggles">
-          <button ref={infoToggleRef} className="exam-panel-toggle" type="button" aria-expanded={showInfo}
+          <div ref={scaleBox} className="exam-scale">
+            <button ref={scaleButton} type="button" className="exam-panel-toggle exam-font"
+              onClick={() => setOpenPanel(current => current === 'scale' ? null : 'scale')}
+              aria-expanded={showScale} aria-controls="exam-font-options"
+              aria-label={t(`Cỡ chữ ${scale}%`, `Text size ${scale}%`)}>Aa <small>{scale}%</small></button>
+            <div id="exam-font-options" role="group" aria-label={t('Cỡ chữ', 'Text size')} inert={!showScale}
+              className="exam-font-options" aria-hidden={!showScale}>
+              <div>{scales.map(value => <button key={value} type="button"
+                aria-pressed={scale === value} onClick={() => onTextScale?.(value)}>{value}%</button>)}</div>
+            </div>
+          </div>
+          <button ref={infoToggleRef} aria-label={t('Thông tin kỳ thi', 'Exam details')} title={studentName} className="exam-panel-toggle" type="button" aria-expanded={showInfo}
             aria-controls="exam-general-panel" onClick={() => togglePanel('info')}>
-            Thông tin kỳ thi <span className={`exam-disclosure-icon ${showInfo ? 'is-expanded' : ''}`}><ExamIcon name="chevronDown" size={16} /></span>
+            <span className="exam-student-avatar" aria-hidden="true">{(studentName || t('SV', 'ST')).split(/\s+/).slice(-2).map(part => part[0]).join("").toUpperCase()}</span><span className="exam-info-label">{t('Thông tin kỳ thi', 'Exam details')}</span> <span className={`exam-disclosure-icon ${showInfo ? 'is-expanded' : ''}`}><ExamIcon name="chevronDown" size={16} /></span>
           </button>
           {children ? <button ref={outlineToggleRef} className="exam-panel-toggle" type="button" aria-expanded={showOutline}
             aria-controls="exam-outline-panel" onClick={() => togglePanel('outline')}>
-            Cấu trúc đề <small>{ticket.sections?.length ?? 0} phần</small>
+            {t('Cấu trúc đề', 'Exam structure')}
             <span className={`exam-disclosure-icon ${showOutline ? 'is-expanded' : ''}`}><ExamIcon name="chevronDown" size={16} /></span>
           </button> : null}
         </div>
-        <div className="exam-student-chip" title={studentCode || undefined}>
-          <span className="exam-student-avatar" aria-hidden="true">{(studentName || 'SV').split(/\s+/).filter(Boolean).slice(-2).map((part) => part[0]).join('').toUpperCase()}</span>
-          <span>{studentName || 'Sinh viên'}{studentCode ? <small>{studentCode}</small> : null}</span>
-        </div>
+
         <div className={`exam-sync-state ${isOnline ? 'is-online' : 'is-offline'}`} role="status">
           <span className="exam-connection-dot" aria-hidden="true" />
-          {isOnline ? 'Đã kết nối' : 'Mất kết nối — bài làm vẫn được lưu'}
-          {pendingTurnDraftsCount > 0 ? <span>{pendingTurnDraftsCount} câu trả lời đang chờ đồng bộ</span> : null}
+          {isOnline ? t('Đã kết nối', 'Connected') : t('Mất kết nối', 'Offline')}
+          {pendingTurnDraftsCount > 0 ? <span>{pendingTurnDraftsCount} {t('chờ đồng bộ', 'pending sync')}</span> : null}
         </div>
         <button className="exam-emergency-exit" type="button"
-          title="Chỉ dành cho Cán bộ Khảo thí khi xử lý sự cố thiết bị"
-          aria-label="Thoát khẩn cấp — Chỉ dành cho Cán bộ Khảo thí" onClick={onEmergencyExit}>
-          Thoát khẩn cấp
+          title={t('Chỉ dành cho Cán bộ Khảo thí khi xử lý sự cố thiết bị', 'For examination officers handling device issues only')}
+          aria-label={t('Thoát khẩn cấp — Chỉ dành cho Cán bộ Khảo thí', 'Emergency exit — examination officers only')} onClick={onEmergencyExit}>
+          <ExamIcon name="shield" size={18} /> <span>{t('Thoát khẩn cấp', 'Emergency exit')}</span>
         </button>
       </div>
-      <div className={`exam-header-panels ${openPanel ? 'is-open' : ''}`} aria-hidden={!openPanel} inert={!openPanel}>
+      <div className={`exam-header-panels ${showInfo || showOutline ? 'is-open' : ''}`} aria-hidden={!showInfo && !showOutline} inert={!showInfo && !showOutline}>
         <div className="exam-header-panels-clip">
           <div className="exam-header-panels-content">
-        <section id="exam-general-panel" className="exam-general-panel" hidden={renderedPanel !== 'info'} aria-label="Thông tin kỳ thi">
-          <h3>Thông tin kỳ thi</h3>
+        <section id="exam-general-panel" className="exam-general-panel" hidden={renderedPanel !== 'info'} aria-label={t('Thông tin kỳ thi', 'Exam details')}>
+          <h3>{t('Thông tin kỳ thi', 'Exam details')}</h3>
           <dl>
-            <div><dt>Môn thi</dt><dd>{ticket.courseName || ticket.sessionTitle}</dd></div>
-            <div><dt>Mã môn</dt><dd>{ticket.courseCode || '—'}</dd></div>
-            <div><dt>Ca thi</dt><dd>{ticket.shiftName}</dd></div>
-            <div><dt>Phòng</dt><dd>{formatRoomLab(ticket.roomLab)}</dd></div>
-            <div><dt>Thông tin sinh viên</dt><dd>{studentName || 'Sinh viên'}</dd></div>
-            <div><dt>MSSV</dt><dd>{studentCode || '—'}</dd></div>
+            <div><dt>{t('Môn thi', 'Course')}</dt><dd>{ticket.courseName || ticket.sessionTitle}</dd></div>
+            <div><dt>{t('Mã môn', 'Course code')}</dt><dd>{ticket.courseCode || '—'}</dd></div>
+            <div><dt>{t('Ca thi', 'Session')}</dt><dd>{ticket.shiftName}</dd></div>
+            {(ticket.examDistributionMode === 'SHARED_PER_SHIFT' || ticket.examDistributionMode === 'UNIQUE_PER_STUDENT') && (
+              <div>
+                <dt>{t('Phân phối đề', 'Paper assignment')}</dt>
+                <dd>{ticket.examDistributionMode === 'SHARED_PER_SHIFT'
+                  ? t('Chung đề trong ca', 'Same paper across all rooms in this time slot')
+                  : t('Khác đề trong phòng', 'Different papers within this room')}</dd>
+              </div>
+            )}
+            <div><dt>{t('Phòng', 'Room')}</dt><dd>{t(formatRoomLab(ticket.roomLab), ticket.roomLab?.trim() || '—')}</dd></div>
+            <div><dt>{t('Thông tin sinh viên', 'Student')}</dt><dd>{studentName || t('Sinh viên', 'Student')}</dd></div>
+            <div><dt>{t('MSSV', 'Student ID')}</dt><dd>{studentCode || '—'}</dd></div>
           </dl>
         </section>
-        {children ? <section id="exam-outline-panel" className="exam-outline-section" hidden={renderedPanel !== 'outline'} aria-label="Cấu trúc bài thi">
-          <h3>Cấu trúc bài thi</h3>
+        {children ? <section id="exam-outline-panel" className="exam-outline-section" hidden={renderedPanel !== 'outline'} aria-label={t('Cấu trúc bài thi', 'Exam structure')}>
+          <h3>{t('Cấu trúc bài thi', 'Exam structure')}</h3>
           {children}
         </section> : null}
           </div>
         </div>
       </div>
     </header>
+    {hasSections && <div className="exam-navigation">
+      {navigation}
+      <SectionClock ticket={ticket} remaining={sectionRemainingSeconds} />
+    </div>}
+    </>
   )
 }

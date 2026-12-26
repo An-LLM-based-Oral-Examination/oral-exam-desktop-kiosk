@@ -1,6 +1,12 @@
 /** Evidence is deliberately separate from TurnDraft: it cannot be replayed as an answer. */
 export interface RecordingCaptureMetadata {
   captureId: string
+  /** Logical take before this capture. Legacy journals have no ordinal. */
+  priorCount?: number
+  replacesCaptureId?: string
+  replacementIncidentId?: string
+  /** Read compatibility for V3 journals written before the field rename. */
+  grantedByIncidentId?: string
   ticketId: string
   studentId: string
   shiftId: string
@@ -19,7 +25,9 @@ export interface RecordingCaptureMetadata {
 export interface RecordingEvidenceSummary {
   metadata: RecordingCaptureMetadata
   state: 'RECORDING' | 'STOPPED'
+  lastChunkAtUtc?: string
   chunkCount: number
+  disposition?: 'HANDED_OFF' | 'INVALID'
 }
 
 export interface RecordingCaptureWriter {

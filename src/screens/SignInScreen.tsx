@@ -110,11 +110,7 @@ export function SignInScreen({
           </div>
         </div>
         <h1 id="signin-heading">{mustChangePassword ? 'Đổi mật khẩu bắt buộc' : 'Đăng nhập phòng thi'}</h1>
-        <p>
-          {mustChangePassword
-            ? 'Tài khoản cần cập nhật mật khẩu mới trước khi vào phòng thi.'
-            : 'Sử dụng tài khoản sinh viên do nhà trường cấp để nhận vé thi.'}
-        </p>
+        {mustChangePassword && <p>Tài khoản cần cập nhật mật khẩu trước khi vào phòng thi.</p>}
       </div>
 
       <form className="form-stack" onSubmit={mustChangePassword ? onChangePassword : onLogin}>
@@ -126,7 +122,6 @@ export function SignInScreen({
             value={username}
             onChange={(event) => onUsername(event.target.value)}
             autoComplete="username"
-            placeholder="Nhập tên đăng nhập sinh viên"
             disabled={mustChangePassword}
             autoFocus={!mustChangePassword}
           />
@@ -142,7 +137,6 @@ export function SignInScreen({
               value={password}
               onChange={(event) => onPassword(event.target.value)}
               autoComplete="current-password"
-              placeholder="Nhập mật khẩu"
               disabled={mustChangePassword}
             />
             {!mustChangePassword ? (
