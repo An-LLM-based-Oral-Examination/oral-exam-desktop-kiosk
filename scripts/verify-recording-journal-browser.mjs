@@ -341,7 +341,7 @@ try {
   const reconciled = await page.evaluate(async now => {
     const receipts = await import('/src/services/submission-receipts.ts')
     for (const id of ['final', 'blocked', 'pending']) {
-      await receipts.recordAnswerReceipt(id, id + ':q:root:0', 'test-hash', 'submission-' + id)
+      await receipts.recordAnswerReceipt(id, id + ':q:root:0', 'b'.repeat(64), 'submission-' + id)
     }
     await new Promise((resolve, reject) => {
       const req = indexedDB.open('oral-exam-desktop-kiosk')
@@ -353,23 +353,24 @@ try {
         tx.onabort = () => reject(tx.error)
       }
     })
-    return [
-      await receipts.reconcileSubmission('final', now, false),
-      await receipts.reconcileSubmission('blocked', now, false),
-      await receipts.reconcileSubmission('pending', now, true),
-    ]
+    const reconcile = id => receipts.reconcileSubmission(id, now, id === 'pending', 'v1', async () => ({
+      ticketId: id, status: 'SUBMITTED', submittedAt: new Date(now).toISOString(), totalSubmissions: 1,
+      examConfigVersion: 'v1', requiredAnswers: [{ questionId: 'q', questionItemId: null, followUpIndex: 0,
+        state: 'RECEIVED', answerKind: 'AUDIO', submissionId: 'submission-' + id, sha256: 'b'.repeat(64) }],
+    }))
+    return [await reconcile('final'), await reconcile('blocked'), await reconcile('pending')]
   }, receiptTime)
   assert.deepEqual(reconciled, [true, false, false])
   await context.close()
   page = await launch()
   const pruned = await page.evaluate(async now => {
     const { pruneSubmissionReceipts } = await import('/src/services/submission-receipts.ts')
-    const deadline = now + 7 * 86_400_000
+    const deadline = now + 10 * 86_400_000
     return [await pruneSubmissionReceipts(deadline - 1), await pruneSubmissionReceipts(deadline),
       await pruneSubmissionReceipts(deadline + 1)]
   }, receiptTime)
   assert.deepEqual(pruned, [0, 2, 0])
-  check('only reconciled receipts expire at seven days across a Chromium restart')
+  check('only reconciled receipts expire at ten days across a Chromium restart')
   assert.deepEqual(errors, [])
   console.log(`${passed}/${passed} browser recording journal checks passed. Disposable profile: ${profilePath}`)
 } finally {

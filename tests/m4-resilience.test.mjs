@@ -62,7 +62,7 @@ function makeTicket(overrides = {}) {
     startTime: '2026-11-27T08:00:00Z',
     endTime: '2026-11-27T09:00:00Z',
     shiftStatus: 'in_progress',
-    sessionTitle: 'Thi cuoi ky SE',
+    requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'Thi cuoi ky SE',
     studentId: 'student-1',
     seatNumber: 5,
     status: 'IN_PROGRESS',
@@ -151,12 +151,12 @@ test('A sealed essay is locked locally until the server acknowledges it', () => 
   const pending = render('en', false)
   assert.match(pending, /<textarea[^>]*disabled=""/)
   assert.match(pending, /Saved on this device/)
-  assert.match(pending, /will be sent automatically/)
+  assert.match(pending, /Essay saved/)
   assert.doesNotMatch(pending, /Submitting|Draft synced|stale draft notice|Essay submitted/)
   assert.match(render('vi', false), /Đã lưu trên máy/)
   const acknowledged = render('en', true)
   assert.match(acknowledged, /Essay submitted/)
-  assert.doesNotMatch(acknowledged, /Saved on this device|Draft synced|stale draft notice|will be sent automatically/)
+  assert.doesNotMatch(acknowledged, /Saved on this device|Draft synced|stale draft notice|Essay saved/)
 })
 
 test('B01 writing controls explain recovery and block editing and submission until it finishes', () => {
@@ -1331,7 +1331,7 @@ for (const failStatus of [403, 409]) {
           startTime: '2026-11-27T08:00:00Z',
           endTime: '2026-11-27T09:00:00Z',
           shiftStatus: 'in_progress',
-          sessionTitle: 'Thi cuoi ky',
+          requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'Thi cuoi ky',
           studentId: 'u1',
           seatNumber: 1,
           status: 'IN_PROGRESS',
@@ -1959,7 +1959,7 @@ async function exerciseLiveHeartbeat(hold) {
         startTime: nowIso,
         endTime: endIso,
         shiftStatus: 'in_progress',
-        sessionTitle: 'Thi cuoi ky',
+        requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'Thi cuoi ky',
         studentId: 'u1',
         seatNumber: 5,
         status: 'IN_PROGRESS',
@@ -2094,6 +2094,13 @@ async function exerciseLiveHeartbeat(hold) {
     if (urlStr.includes('/next-followup')) {
       followUpCalls += 1
       return jsonResponse({ hasMoreFollowUp: false, followUpIndex: 0, maxFollowUpQuestions: 2, parentSubmissionId: 'sub-race-1', questionId: 'q1', followUpPrompt: null })
+    }
+    if (urlStr.endsWith('/tickets/t-race/recovery')) return jsonResponse({ ticketId: 't-race', incidents: [], pendingCount: 0 })
+    if (urlStr.endsWith('/tickets/t-race/submission') && init.method === 'GET') {
+      const answers = [{questionId:'q1',submissionId:'sub-race-1',sha256:submittedAnswers[0].audioHashSha256,answerKind:'AUDIO'}]
+      return jsonResponse({ ticketId: 't-race', status: 'SUBMITTED', submittedAt: new Date().toISOString(),
+        examConfigVersion: 'a'.repeat(32) + '.1', totalSubmissions: answers.length, pendingSubmissions: 0, gradedSubmissions: 0, failedSubmissions: 0,
+        requiredAnswers: answers.map(a => ({ ...a, state: 'RECEIVED', followUpIndex: 0 })) })
     }
     if (urlStr.endsWith('/official-exams/tickets/t-race/submission')) {
       submitExamCalls += 1
@@ -3000,7 +3007,7 @@ async function exerciseMicDisconnect(maxReRecordings) {
         startTime: nowIso,
         endTime: endIso,
         shiftStatus: 'in_progress',
-        sessionTitle: 'Thi cuoi ky',
+        requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'Thi cuoi ky',
         studentId: 'u1',
         seatNumber: 5,
         status: 'IN_PROGRESS',
@@ -3587,6 +3594,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
     let submitExamCalls = 0
     let heartbeatCount = 0
     let heartbeatIntervalCb = null
+    let submittedAudioHash
     let ticketStateSubmitted = false
 
     const fakeWindow = {
@@ -3729,7 +3737,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
           startTime: nowIso,
           endTime: endIso,
           shiftStatus: 'in_progress',
-          sessionTitle: 'Thi cuoi ky',
+          requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'Thi cuoi ky',
           studentId: 'u1',
           seatNumber: 5,
           status: 'IN_PROGRESS',
@@ -3757,7 +3765,14 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
           ],
         })
       }
-      if (urlStr.endsWith('/official-exams/tickets/t-iter2/check-in')) {
+      if (urlStr.endsWith('/tickets/t-iter2/recovery')) return jsonResponse({ ticketId: 't-iter2', incidents: [], pendingCount: 0 })
+    if (urlStr.endsWith('/tickets/t-iter2/submission') && init.method === 'GET') {
+      const answers = submittedAudioHash ? [{questionId:'q1',submissionId:'sub-iter2',sha256:submittedAudioHash,answerKind:'AUDIO'}] : []
+      return jsonResponse({ ticketId: 't-iter2', status: 'SUBMITTED', submittedAt: new Date().toISOString(),
+        examConfigVersion: 'a'.repeat(32) + '.1', totalSubmissions: answers.length, pendingSubmissions: 0, gradedSubmissions: 0, failedSubmissions: 0,
+        requiredAnswers: answers.map(a => ({ ...a, state: 'RECEIVED', followUpIndex: 0 })) })
+    }
+    if (urlStr.endsWith('/official-exams/tickets/t-iter2/check-in')) {
         return jsonResponse({
           id: 't-iter2',
           shiftId: 's1',
@@ -3848,6 +3863,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
             409,
           )
         }
+        submittedAudioHash = JSON.parse(init.body).audioHashSha256
         return jsonResponse({
           submissionId: 'sub-iter2',
           ticketId: 't-iter2',
@@ -3928,7 +3944,8 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
             if (container.textContent.includes('Bài làm đã được lưu an toàn')) break
           }
         })
-        assert.match(container.textContent, /Còn dữ liệu chưa đối soát/)
+        assert.match(container.textContent, /Vui lòng báo Giám thị để được hỗ trợ/)
+        assert.doesNotMatch(container.textContent, /Còn dữ liệu chưa đối soát/)
         assert.doesNotMatch(container.textContent, /Bài làm đã được lưu an toàn/)
         assert.equal((await loadTicketTurnDrafts('t-iter2')).length, 1)
       } else if (scenario === 'submit-409-submitted') {
@@ -4774,7 +4791,7 @@ test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 wit
             startTime: nowIso,
             endTime: endIso,
             shiftStatus: 'scheduled',
-            sessionTitle: 'Thi cuoi ky',
+            requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'Thi cuoi ky',
             studentId: 'u1',
             seatNumber: 1,
             status: isThirdCall ? 'LOCKED' : 'IN_PROGRESS',
@@ -4798,7 +4815,7 @@ test('M4 Anti-Cheat Audit Runtime: App honors server blur thresholds 2 and 4 wit
           startTime: nowIso,
           endTime: endIso,
           shiftStatus: 'in_progress',
-          sessionTitle: 'Thi cuoi ky',
+          requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'Thi cuoi ky',
           studentId: 'u1',
           seatNumber: 1,
           status: 'IN_PROGRESS',
@@ -5191,7 +5208,7 @@ test('P2-A12 & P2-C08: reportPending drops permanent incident rejections without
   assert.doesNotMatch(guardBlock, /TICKET_NOT_IN_PROGRESS|EXAM_NOT_STARTED|SESSION_NOT_HELD/)
 
   const reportLoopStart = appSource.indexOf('for (const [key, incident] of incidents.current)')
-  const reportLoopBlock = appSource.slice(reportLoopStart, reportLoopStart + 650)
+  const reportLoopBlock = appSource.slice(reportLoopStart, appSource.indexOf('if (ticketRef.current?.id === source.id) setRecordingRecoveryReport', reportLoopStart))
   assert.match(reportLoopBlock, /if \(!isPermanentIncidentRejection\(reportError\)\) throw reportError/)
   assert.ok(
     reportLoopBlock.indexOf('isPermanentIncidentRejection(reportError)') <

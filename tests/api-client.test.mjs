@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  ApiClient,
+  ApiClient, verifyTicketVersion, deliveryDecision, deliveryIssue, VersionUnavailable,
   ApiProblemError,
   KIOSK_DEVICE_ID_REGEX,
   KIOSK_VERSION_REGEX,
@@ -1316,4 +1316,32 @@ test('transcribe sends lang:en in vocabularyHint and synthesizeSpeech forwards v
 
   await client.synthesizeSpeech('Nghe ky cau hoi')
   assert.deepEqual(capturedTtsBody, { text: 'Nghe ky cau hoi' })
+})
+
+test('entry rejects missing configuration, exact build mismatch and ticket version drift', () => {
+  const values = new Map()
+  const pins = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) }
+  const ticket = { id: 't', requiredKioskVersion: '0.3.0', examConfigVersion: 'a'.repeat(32) + '.1' }
+  const verify = (data, version = 'desktop-kiosk-0.3.0') => verifyTicketVersion(data, version, pins)
+  assert.throws(() => verify({ id: 't' }), VersionUnavailable)
+  assert.throws(() => verify({ ...ticket, examConfigVersion: null }), VersionUnavailable)
+  assert.throws(() => verify(ticket, 'desktop-kiosk-0.2.0'), isKioskUpgradeRequiredError)
+  assert.throws(() => verify(ticket, 'desktop-kiosk-0.4.0'), isKioskUpgradeRequiredError)
+  assert.equal(verify(ticket), ticket.examConfigVersion)
+  assert.throws(() => verify({ ...ticket, examConfigVersion: 'b'.repeat(32) + '.2' }), VersionUnavailable)
+  assert.equal(verify({ ...ticket, id: 'another' }), ticket.examConfigVersion)
+})
+
+test('receipt retry uses send time, separates deadlines and binds each roleplay turn', () => {
+  const sent = new Date(1000).toISOString()
+  assert.equal(deliveryIssue(sent,120999,false),undefined)
+  assert.equal(deliveryIssue(sent,121000,false),'UPLOAD_PENDING')
+  assert.equal(deliveryIssue(sent,2000,true),'SYNC_TIMEOUT')
+  assert.equal(deliveryIssue(undefined,121000,false),undefined)
+  const proof = { kind:'UPLOAD_PENDING', status:'REJECTED', questionId:'q', captureId:'a', followUpIndex:2 }
+  const report = { ticketId:'t', incidents:[proof] }
+  assert.equal(deliveryDecision(report,'t','q',null,2,'a'),proof)
+  assert.equal(deliveryDecision(report,'t','q',null,1,'a'),undefined)
+  assert.equal(deliveryDecision(report,'t','q',null,2,'b'),undefined)
+  assert.equal(deliveryDecision(report,'other','q',null,2,'a'),undefined)
 })

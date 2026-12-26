@@ -77,6 +77,7 @@ export interface ExecuteTurnUploadAndSubmitParams {
       | 'sha256Base64'
       | 'uploadAuthorization'
       | 'recordingLeaseToken'
+      | 'deliveryStartedAt'
       | 'createdAt'
       | 'timestampsWhisper'
     >
@@ -95,6 +96,8 @@ export interface FlushPendingTurnDraftsParams {
   ticket: StudentWorkstationTicket
   queuedOnly?: boolean
   onlySectionId?: string
+  canSend?: (draft: TurnDraft) => boolean
+  onRejected?: (draft: TurnDraft, error: unknown) => Promise<void>
   onAccepted?: (draft: TurnDraft, answer: SubmitQuestionAnswerResponse) => void
   onTakeAccepted?: (key: string, count: number, audio: Blob) => void
   requestFollowUp: boolean
@@ -298,6 +301,7 @@ export async function executeTurnUploadAndSubmit({
         uploadAuthorization,
         recordingLeaseToken,
         stage,
+        deliveryStartedAt: resume?.deliveryStartedAt ?? new Date(nowMs).toISOString(),
         queued: resume?.queued,
         reviewCount: localCount,
         selectedTakeNumber: resume?.selectedTakeNumber ?? localCount,
@@ -413,7 +417,7 @@ export async function flushPendingTurnDraftsQueue({
   ticket,
   requestFollowUp,
   onTakeAccepted,
-  onAccepted,
+  onAccepted, canSend, onRejected,
   queuedOnly,
   onlySectionId,
   nowMs = Date.now(),
@@ -431,6 +435,10 @@ export async function flushPendingTurnDraftsQueue({
     if (onlySectionId && (metadata.sectionId ?? ticket.questions.find(q => q.questionId === metadata.questionId)?.sectionId) !== onlySectionId) continue
     if (queuedOnly && !metadata.queued) continue
     if (isUnconfirmedTake(metadata)) continue
+    if (canSend && !canSend(draft)) {
+      if (queuedOnly) continue
+      throw new Error('Pending review')
+    }
     if (audio.size === 0) {
       throw new Error('Empty recording · Vui lòng báo Giám thị.')
     }
@@ -465,6 +473,7 @@ export async function flushPendingTurnDraftsQueue({
           sha256Base64: metadata.sha256Base64 ?? null,
           uploadAuthorization: metadata.uploadAuthorization ?? null,
           recordingLeaseToken: metadata.recordingLeaseToken ?? null,
+          deliveryStartedAt: metadata.deliveryStartedAt,
           createdAt: metadata.createdAt,
           timestampsWhisper: metadata.timestampsWhisper ?? null,
         },
@@ -488,6 +497,7 @@ export async function flushPendingTurnDraftsQueue({
           continue
         }
       }
+      await onRejected?.(draft, turnError)
       if (isSectionLockedError(turnError)) {
         await onSectionLocked?.(metadata.sectionId ?? null, turnError)
         const remainingAfterLockedSection = await loadTicketTurnDrafts(ticket.id)

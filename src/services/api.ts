@@ -267,8 +267,9 @@ interface WindowWithKioskR2Bridge {
 
 export interface RecoveryIncident {
   id: string
-  evidenceCode?: 'APP_CRASH' | 'EMERGENCY_EXIT' | 'DEVICE_POWER' | 'NETWORK_LOSS' | 'UNKNOWN'
-  kind: 'SESSION_INTERRUPTED' | 'SYNC_TIMEOUT' | 'STORAGE_ERROR' | 'VERSION_CONFLICT'
+  evidenceCode?: 'UPLOAD_REJECTED' | 'APP_CRASH' | 'EMERGENCY_EXIT' | 'DEVICE_POWER' | 'NETWORK_LOSS' | 'UNKNOWN'
+  followUpIndex?: number
+  kind: 'SESSION_INTERRUPTED' | 'UPLOAD_PENDING' | 'NO_VALID_RECORDING' | 'SYNC_TIMEOUT' | 'STORAGE_ERROR' | 'VERSION_CONFLICT'
   questionId?: string | null
   questionItemId?: string | null
   captureId?: string | null
@@ -284,6 +285,41 @@ export interface RecoveryReport {
   pendingCount: number
   lastSyncAt: string
   incidents: (RecoveryIncident & { status: string; canReplaceInterruptedRecording?: boolean; reason?: string | null })[]
+}
+
+export function deliveryDecision(report: RecoveryReport | undefined, ticketId: string, questionId: string,
+  item: string | null | undefined, turn: number, hash: string | null) {
+  if (!hash || report?.ticketId !== ticketId) return undefined
+  return report.incidents.find(i => (i.kind === 'SYNC_TIMEOUT' || i.kind === 'UPLOAD_PENDING') &&
+    i.questionId === questionId && (i.questionItemId ?? null) === (item ?? null) &&
+    (i.followUpIndex ?? 0) === turn && i.captureId === hash)
+}
+
+export function deliveryIssue(start: string | undefined, now: number, late: boolean) {
+  if (late) return 'SYNC_TIMEOUT' as const
+  if (start && now - Date.parse(start) >= 120_000) return 'UPLOAD_PENDING' as const
+  return undefined
+}
+
+export class VersionUnavailable extends Error {
+  constructor() { super('Không thể xác minh phiên bản. Vui lòng thử lại.') }
+}
+
+export function verifyTicketVersion(ticket: Pick<StudentWorkstationTicket, 'id' | 'requiredKioskVersion' | 'examConfigVersion'>,
+  client: string | null, pins: Pick<Storage, 'getItem' | 'setItem'>): string {
+  const required = ticket.requiredKioskVersion
+  const config = ticket.examConfigVersion
+  if (!required || !/^\d+\.\d+\.\d+$/.test(required)) throw new VersionUnavailable()
+  if (client !== required && client !== 'desktop-kiosk-' + required) {
+    throw new ApiProblemError({ status: 426, errorCode: 'KIOSK_UPGRADE_REQUIRED',
+      minimumSupportedVersion: required, detail: 'KIOSK_UPGRADE_REQUIRED' }, 426)
+  }
+  if (!config || !/^[0-9a-f]{32}\.[1-9]\d*$/.test(config)) throw new VersionUnavailable()
+  const key = 'oes.config.' + ticket.id
+  const previous = pins.getItem(key)
+  if (previous && previous !== config) throw new VersionUnavailable()
+  if (!previous) pins.setItem(key, config)
+  return config
 }
 
 export class ApiClient {
@@ -487,9 +523,23 @@ export class ApiClient {
     return response
   }
 
+  private readonly configPins = new Map<string, string>()
+  private entryConfig?: { id: string; version: string }
+
+  async verifyEntry(): Promise<StudentWorkstationTicket> {
+    this.entryConfig = undefined
+    const ticket = await this.getCurrentTicket()
+    const version = verifyTicketVersion(ticket, this.kioskVersion, { getItem: key => this.configPins.get(key) ?? null, setItem: (key, value) => this.configPins.set(key, value) })
+    this.entryConfig = { id: ticket.id, version }
+    return ticket
+  }
+
   async getCurrentTicket(): Promise<StudentWorkstationTicket> {
     const payload = await this.request<unknown>('/official-exams/tickets/current')
-    return normalizeTicket(unwrap<unknown>(payload))
+    const ticket = normalizeTicket(unwrap<unknown>(payload))
+    if (this.entryConfig && (ticket.id !== this.entryConfig.id || ticket.examConfigVersion !== this.entryConfig.version))
+      throw new VersionUnavailable()
+    return ticket
   }
 
   async getTicketState(ticketId: string): Promise<OfficialExamTicketStateResponse> {
@@ -993,6 +1043,8 @@ export class ApiClient {
       pendingSubmissions: requiredNumber(record, 'pendingSubmissions', 'Thiếu submission đang chờ.'),
       gradedSubmissions: requiredNumber(record, 'gradedSubmissions', 'Thiếu submission đã chấm.'),
       failedSubmissions: requiredNumber(record, 'failedSubmissions', 'Thiếu submission lỗi.'),
+      examConfigVersion: nullableString(record, 'examConfigVersion'),
+      requiredAnswers: record.requiredAnswers,
     }
   }
 
@@ -1523,6 +1575,8 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     : []
 
   return {
+    requiredKioskVersion: nullableString(record, 'requiredKioskVersion') ?? undefined,
+    examConfigVersion: nullableString(record, 'examConfigVersion') ?? undefined,
     id: requiredString(record, 'id', 'Vé thi thiếu mã.'),
     shiftId: requiredString(record, 'shiftId', 'Vé thi thiếu ca.'),
     shiftName: requiredString(record, 'shiftName', 'Vé thi thiếu tên ca.'),

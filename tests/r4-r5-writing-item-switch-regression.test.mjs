@@ -342,7 +342,7 @@ test('R4/R5 regression: switching sub-items within multi-item TEXT_WRITING befor
     if (u.endsWith('/official-exams/tickets/current')) {
       return jsonResponse({
         id: 't-item-switch', shiftId: 'shift-1', shiftName: 'Ca 1', roomLab: 'P301',
-        startTime: nowIso, endTime: endIso, shiftStatus: 'in_progress', sessionTitle: 'SWD',
+        startTime: nowIso, endTime: endIso, shiftStatus: 'in_progress', requiredKioskVersion: '0.3.0', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'SWD',
         courseCode: 'SWD392', studentId: 'sv-1', seatNumber: 1, status: 'IN_PROGRESS',
         examInputMode: 'VoiceOnly', transcriptBufferSeconds: 0, hasFollowUp: false, maxFollowUpQuestions: 0,
         serverNowUtc: nowIso, isExamPublished: true, examStartedAt: nowIso, examDeadlineUtc: endIso,

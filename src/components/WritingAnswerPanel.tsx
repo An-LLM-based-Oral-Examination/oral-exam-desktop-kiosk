@@ -147,7 +147,7 @@ export function WritingAnswerPanel({ historyManager, historyKey = '', value, aut
         {recoveryFailed ? <div role="alert"><p>{t('Chưa đọc được bài viết đã lưu trên máy. Dữ liệu hiện có chưa bị thay đổi.', 'Unable to read your local draft. Your existing data is unchanged.')}</p>
           <button type="button" className="btn btn-ghost" onClick={onRetryRecovery}>{t('Thử khôi phục lại', 'Retry recovery')}</button></div> : null}
         {sealed && !submitted && !recovering && !recoveryFailed && <p role="status">
-          {t('Bài viết đã khóa và sẽ tự động gửi. Bạn có thể tiếp tục làm bài.', 'Your essay is locked and will be sent automatically. You can continue.')}
+          {t('Bài viết đã lưu. Bạn có thể tiếp tục.', 'Essay saved. You can continue.')}
         </p>}
         {editingDraft && saveMessage ? <p role="status" aria-live="polite">{saveMessage}</p> : null}
         {editingDraft && (value.trim() || syncState !== "local") ? <p className={`exam-writing-sync is-${syncState}`} role="status">

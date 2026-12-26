@@ -33,7 +33,9 @@ export interface TurnDraftMetadata {
   uploadAuthorization?: AudioUploadAuthorization | null
   recordingLeaseToken?: string | null
   expectedRecordingCount?: number
+  deliveryStartedAt?: string
   queued?: boolean
+  savedAtMs?: number
   reviewCount?: number
   selectedTakeNumber?: number
   stage: TurnDraftStage

@@ -237,3 +237,16 @@ test('submitExam accepts ticketOverride, resolves activeTicket without stale clo
     /if \(sessionRevokedRef\.current\) return\s+if \(screenRef\.current === 'pre-check'\) setWaitingSince\(null\)/,
   )
 })
+
+test('approval waits for a student click and uses the same incident', async () => {
+  let polls = 0
+  let resumes = 0
+  const views = []
+  await awaitResume({
+    reportRecovery: async () => { polls++; return snapshot('RESUME_READY','APPROVED') },
+    resumeTicket: async () => { resumes++; return snapshot('ACTIVE','RESUMED') },
+  }, snapshot('ACTIVE','RESUMED').ticketId, 0, undefined, () => polls < 5,
+  state => views.push(state), async () => {}, () => polls === 2)
+  assert.equal(resumes,1)
+  assert.deepEqual(views,['reporting','ready','restoring'])
+})

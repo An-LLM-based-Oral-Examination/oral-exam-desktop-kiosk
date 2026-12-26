@@ -15,7 +15,7 @@ const { RecordingRecoveryPanel } = require('../node_modules/.tmp/test-dist/compo
 const { recordingPolicy } = require('../node_modules/.tmp/test-dist/utils/recording-policy.js')
 const { resolveCaptureRecovery } = require('../node_modules/.tmp/test-dist/services/recording-recovery.js')
 const { recordingAnswerScopeKey } = require('../node_modules/.tmp/test-dist/services/evidence-audio-recorder.js')
-const { archiveUnconfirmedTakes, buildTurnDraftKey, cleanReconciledBackups, loadTicketTurnDrafts, saveTurnDraft } = require('../node_modules/.tmp/test-dist/services/offline-draft.js')
+const { invalidExpiredTakes, queueExpiredTakes, archiveUnconfirmedTakes, buildTurnDraftKey, cleanReconciledBackups, loadTicketTurnDrafts, saveTurnDraft } = require('../node_modules/.tmp/test-dist/services/offline-draft.js')
 const { executeTurnUploadAndSubmit, flushPendingTurnDraftsQueue } = require('../node_modules/.tmp/test-dist/services/turn-sync.js')
 
 const server = {
@@ -283,4 +283,74 @@ test('closing a scope preserves encrypted unconfirmed takes outside the queue an
     db?.close()
     globalThis.indexedDB = previous
   }
+})
+
+test('automatic expiry selects the latest committed take per turn and never changes confirmed audio', async () => {
+  const previous = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  try {
+    for (const followUpIndex of [0,1,2]) {
+      const draftKey = buildTurnDraftKey('exam','q',followUpIndex)
+      for (const reviewCount of [1,2,3]) {
+        const audio = new Blob(['answer-' + reviewCount])
+        const { hex } = await require('../node_modules/.tmp/test-dist/utils/crypto.js').sha256HexAndBase64(audio)
+        const metadata = { draftKey, ticketId:'exam', questionId:'q', followUpIndex,
+          reviewCount, createdAt: new Date(0).toISOString(), sha256:hex, stage:'RECORDED' }
+        await saveTurnDraft({metadata,audio},true,()=>reviewCount*1000)
+        if (followUpIndex === 2) {
+          await saveTurnDraft({metadata:{...metadata,queued:true,selectedTakeNumber:1},audio},false)
+          break
+        }
+      }
+    }
+    assert.equal(await queueExpiredTakes('exam',()=>3000),2)
+    assert.equal(await queueExpiredTakes('exam',()=>4000),0)
+    for (const {audio,metadata} of await loadTicketTurnDrafts('exam')) {
+      const expected = metadata.followUpIndex === 2 ? 1 : 2
+      assert.equal(metadata.selectedTakeNumber,expected)
+      assert.equal(await audio.text(),'answer-'+expected)
+      assert.equal(metadata.queued,true)
+    }
+  } finally { globalThis.indexedDB = previous }
+})
+
+test('an explicit confirmation committed during timeout wins over the stale automatic choice', async () => {
+  const previous = globalThis.indexedDB
+  const originalWindow = globalThis.window
+  globalThis.indexedDB = createFakeIndexedDb()
+  try {
+    const audio = new Blob(['saved'])
+    const { hex } = await require('../node_modules/.tmp/test-dist/utils/crypto.js').sha256HexAndBase64(audio)
+    const metadata = { ticketId:'race', questionId:'q', draftKey:buildTurnDraftKey('race','q',0),
+      followUpIndex:0, reviewCount:1, createdAt:new Date(0).toISOString(), sha256:hex, stage:'RECORDED' }
+    await saveTurnDraft({metadata,audio},true,()=>100)
+    globalThis.window = { kioskApi:{ sealAnswer:async () => {
+      await saveTurnDraft({audio,metadata:{...metadata,queued:true,selectedTakeNumber:1,seal:{key:'confirmed'}}},false)
+    } } }
+    await assert.rejects(queueExpiredTakes('race',()=>200),/Draft changed/)
+    assert.equal(await queueExpiredTakes('race',()=>200),0)
+    const [saved] = await loadTicketTurnDrafts('race')
+    assert.equal(saved.metadata.seal.key,'confirmed')
+  } finally {
+    globalThis.indexedDB = previous
+    globalThis.window = originalWindow
+  }
+})
+
+test('expiry keeps a durable incident only for attempted turns without a completed take', async () => {
+  const old = globalThis.indexedDB
+  globalThis.indexedDB = createFakeIndexedDb()
+  try {
+    const draftKey = buildTurnDraftKey('invalid','q',2)
+    await saveTurnDraft({ metadata: {draftKey,ticketId:'invalid',questionId:'q',followUpIndex:2,
+      reviewCount:1,stage:'RECORDED',sha256:'bad'},audio:new Blob(['bad']) },true,()=>2000)
+    assert.equal(await queueExpiredTakes('invalid',()=>1000),0)
+    await archiveUnconfirmedTakes('invalid',undefined,1000)
+    const reports = await invalidExpiredTakes('invalid')
+    assert.equal(reports.length,1)
+    assert.equal(reports[0].captureId,'turn-2')
+    assert.ok(reports[0].id)
+    assert.deepEqual(await invalidExpiredTakes('invalid'),reports)
+    assert.deepEqual(await invalidExpiredTakes('blank'),[])
+  } finally { globalThis.indexedDB = old }
 })
