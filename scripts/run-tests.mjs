@@ -134,6 +134,7 @@ const compileElectron = spawnSync(
     '--strict',
     'electron/config.ts',
     'electron/device.ts',
+    'electron/recovery-archive.ts',
     'electron/local-logger.ts',
     'electron/security.ts',
     'electron/windows-agent.ts',
