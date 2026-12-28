@@ -37,7 +37,8 @@ export function recordingPolicy(
   saved: boolean, local?: RecordedTake,
 ) {
   const roleplay = isRoleplay(question)
-  const limit = Math.max(0, Math.floor(question.maxReRecordings ?? 0))
+  const configured = Math.max(0, Math.floor(question.maxReRecordings ?? 0))
+  const limit = roleplay && question.roleplayResponseMode ? 0 : configured
   const server = followUpIndex === 0
     ? question.recordingStates?.find(entry => entry.questionItemId === itemId)
     : undefined
@@ -49,7 +50,7 @@ export function recordingPolicy(
   const useLocal = local?.count === count && !server?.isFinalized
   const selectedTakeNumber = (useLocal ? local.selectedTakeNumber : undefined)
     ?? server?.selectedTakeNumber ?? count
-  const playbackAllowed = question.allowRecordingPlayback !== false
+  const playbackAllowed = !(roleplay && question.roleplayResponseMode) && question.allowRecordingPlayback !== false
 
   // Merge the encrypted draft and the ticket by take number, never by list position.
   const options = new Map<number, RecordedOption>()

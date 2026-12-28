@@ -109,6 +109,7 @@ export function getFollowUpWaitBudgetMs(
   ticket: StudentWorkstationTicket,
   nowMs: number,
   hasTranscript: boolean,
+  audioOnly = false,
 ): number {
   const slot = ticket.activeSlotId
     ? ticket.slotStates?.find(s => s.slotId === ticket.activeSlotId)
@@ -119,7 +120,7 @@ export function getFollowUpWaitBudgetMs(
     ticket.activeSlotId ? validTimestamp(slot?.deadlineUtc ?? ticket.activeSlotDeadlineUtc) : null,
   ]
   // The server owns both retries within its STT/generation budgets. Leave 3s for polling and transport.
-  const budget = (hasTranscript ? 15_000 : 27_000) + 3_000
+  const budget = (hasTranscript ? 15_000 : 27_000) + 3_000 + (audioOnly ? 12_000 : 0)
   return deadlines.reduce<number>((remaining, deadline) =>
     deadline === null ? remaining : Math.min(remaining, Math.max(0, deadline - nowMs)), budget)
 }
