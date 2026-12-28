@@ -50,6 +50,32 @@ async function fixture(t) {
   return { root, dir:path.join(root,dirName), archive:restart(), restart, protector }
 }
 
+test('V3 requires all seven Roleplay turn receipts even when grading returns one result', async t => {
+  const { restart } = await fixture(t)
+  const answers = Array.from({ length: 7 }, (_, index) => ({
+    questionId: 'role', followUpIndex: index, submissionId: 'turn-' + index,
+    state: 'RECEIVED', sha256: hash('speech-' + index), answerKind: 'AUDIO',
+  }))
+  const getStatus = async () => ({
+    ...status, status: 'AUDITED', totalSubmissions: answers.length, gradedSubmissions: 1, requiredAnswers: answers,
+  })
+  const saveTurn = async row => recordAnswerReceipt(ticket, ticket + ':role:root:' + row.followUpIndex,
+    row.sha256, row.submissionId, new Blob(['speech-' + row.followUpIndex]))
+  for (const row of answers) await saveTurn(row)
+  // The server must acknowledge every local recording, including the last one.
+  // A replacement device can legitimately hold only a subset of the server's answers.
+  const missingLast = async () => ({ ...await getStatus(), totalSubmissions: 6, requiredAnswers: answers.slice(0, 6) })
+  assert.equal(await reconcileSubmission(ticket, start, false, 'v1', missingLast, studentId), false)
+  restart()
+  const wrongCount = async () => ({ ...await getStatus(), totalSubmissions: 1 })
+  assert.equal(await reconcileSubmission(ticket, start, false, 'v1', wrongCount, studentId), false)
+  assert.equal(await reconcileSubmission(ticket, start, false, 'v1', getStatus, studentId), true)
+  assert.equal(await pruneSubmissionReceipts(expiry - 1, { studentId, getStatus }), 0)
+  // Seven audio receipts and one ticket-level reconciliation record.
+  assert.equal(await pruneSubmissionReceipts(expiry, { studentId, getStatus }), answers.length + 1)
+  assert.equal(await pruneSubmissionReceipts(expiry, { studentId, getStatus }), 0)
+})
+
 test('archive keeps exactly the selected audio and final Writing through restart and confirmed ten-day expiry', async t => {
   const {dir,restart} = await fixture(t)
   await recordAnswerReceipt(ticket, proof.key, proof.hash, proof.submissionId, text)

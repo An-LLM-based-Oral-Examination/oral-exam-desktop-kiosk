@@ -502,7 +502,9 @@ export async function flushPendingTurnDraftsQueue({
         )
         if (wasAccepted) {
           await recordAnswerReceipt(ticket.id, metadata.draftKey, hex, wasAccepted.submissionId, audio)
-          onAccepted?.(draft, { ...wasAccepted, ticketId: ticket.id, status: "RECORDED", canRequestFollowUp: false } as SubmitQuestionAnswerResponse)
+          onAccepted?.(draft, { ...wasAccepted, ticketId: ticket.id, status: "RECORDED",
+            canRequestFollowUp: !!wasAccepted.roleplayResponseMode && !wasAccepted.followUpGenerationStatus?.startsWith('SKIPPED_')
+          } as SubmitQuestionAnswerResponse)
           await deleteTurnDraft(metadata.draftKey, hex)
           const remainingAfterReplay = await loadTicketTurnDrafts(ticket.id)
           onDraftsCountChange?.(remainingAfterReplay.filter(d => !isUnconfirmedTake(d.metadata)).length)

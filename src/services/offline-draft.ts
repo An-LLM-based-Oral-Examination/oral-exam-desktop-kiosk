@@ -627,7 +627,11 @@ export async function deleteWritingDraft(
 // Auxiliary encrypted data shares the ticket media retention policy, never the answer queue.
 // The prefix cannot collide with media keys, which start with the ticket UUID.
 export async function accessStudyCache(ticketId: string, sectionId: string | null, value?: string) {
-  const id = JSON.stringify(['study-v1', ticketId, sectionId])
+  return accessTicketCache(ticketId, 'study-v1', sectionId, value)
+}
+
+export async function accessTicketCache(ticketId: string, kind: 'study-v1' | 'roleplay-v1', scope: string | null, value?: string) {
+  const id = JSON.stringify([kind, ticketId, scope])
   const db = await openDatabase()
   try {
     const key = await getEncryptionKey(db)
