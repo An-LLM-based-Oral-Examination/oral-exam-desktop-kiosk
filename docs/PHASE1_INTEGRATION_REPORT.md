@@ -2,6 +2,12 @@
 
 Bản kiểm thử local. Chưa phát hành. Mốc đầu Web/API 8961a0c4, Desktop adfd08e. Phạm vi gồm cả thay đổi Desktop đang có trên máy từ phiên trước. [Tiêu chí nghiệm thu](PHASE1_RECORDING_RECOVERY_ACCEPTANCE.md).
 
+## Phạm vi triển khai lần này
+
+- Chỉ triển khai và kiểm chứng trong `oral-exam-desktop-kiosk`.
+- Không sửa `oral-exam-system/backend` thuộc Thành hoặc `oral-exam-system/frontend` thuộc Hoàng.
+- Các thay đổi chưa commit trước khi bắt đầu được giữ nguyên. Bản báo cáo này không xác nhận việc tích hợp Backend/Web thật cho đến khi hai repo đó được kiểm tra riêng.
+
 ## Luồng đã nối
 
 1. GET /official-exams/tickets/current trả requiredKioskVersion và examConfigVersion. Mặc định cấu hình chính xác 0.3.0, giữ ngưỡng tối thiểu riêng. Đối chiếu ID và Version của cấu trúc đã bàn giao. Nếu chưa phân bộ đề thì dùng cấu trúc kỳ thi. Desktop giữ mốc trong phiên và kiểm tra lại khi tải vé. Sai bản thì đóng, thiếu thông tin thì thử lại. Backend cũng kiểm tra bản ứng dụng khi check-in và bắt đầu.
@@ -12,10 +18,9 @@ Bản kiểm thử local. Chưa phát hành. Mốc đầu Web/API 8961a0c4, Desk
 
 ## Kiểm thử
 
-- Desktop chạy npm run typecheck, npm run build, npm test đạt 304/304 và npm run test:recording-journal đạt 12/12 trong Chromium. Đây là build Electron và renderer, chưa đóng gói EXE.
-- Frontend chạy npm run build và Vitest theo nhóm. 21 file đạt 182/182. Sau khi bổ sung test chạy lại 4 file đạt 57/57. Các nhóm có trùng lặp. Log chạy rộng hơn ghi nhận một lỗi ở [Wave2ShiftWorkflow](../../oral-exam-system/frontend/src/components/examination-officer/__tests__/Wave2ShiftWorkflow.test.tsx). Chạy riêng file đạt 13/13. Chưa có kết quả cuối toàn bộ Web.
-- Backend chạy dotnet test OralExamination.UnitTests với bộ lọc FullyQualifiedName~OfficialExams|FullyQualifiedName~ExamServiceFault. DB mặc định đạt 1404/1405, thiếu ck_session_distribution ở test PostgreSQL phân bổ đồng thời. Test đó đạt 1/1 trên DB oralexam_phase1_1226_test mới do bộ test tự migrate. Chạy lại toàn bộ nhóm trên DB mới đạt 1405/1405. Không sửa schema DB mặc định.
-- git diff --check cả hai repo sạch. Không có migration mới cho thay đổi này.
+- Desktop chạy `npm run typecheck`, `npm run build`, `npm test` đạt 313/313 và `npm run verify` đạt. Bộ verify cũng build Windows Agent và chạy lại 313 test. `npm run test:recording-journal` đạt 12/12 trong Chromium. Đây là build Electron và renderer, chưa đóng gói EXE.
+- Các số liệu Frontend và Backend bên trên là bằng chứng từ lần tích hợp trước, không chạy lại trong lượt này. Không dùng chúng để kết luận contract Web/API hiện tại đã nghiệm thu.
+- `git diff --check` của Desktop sạch. Web/API không bị sửa hoặc đồng bộ trong lượt này. Không có migration mới trong phạm vi Desktop.
 
 ## Chưa nghiệm thu
 

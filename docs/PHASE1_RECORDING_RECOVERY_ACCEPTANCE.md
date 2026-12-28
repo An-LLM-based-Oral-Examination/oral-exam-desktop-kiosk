@@ -93,6 +93,32 @@ Sự cố khác loại là các record riêng, cùng liên kết với sinh viê
 - Dọn bằng cơ chế có kiểm soát.
 - Cập nhật EXE không được xóa thư mục dữ liệu thi.
 
+### 8.1. Vòng đời dữ liệu trên Desktop
+
+| Giai đoạn | Điều kiện và kết quả |
+|---|---|
+| Đang làm, offline, mất điện | Tiếp tục dùng IndexedDB mã hóa của V3 cho chunk ghi âm, bản nháp, lựa chọn take và lệnh chuyển Part. Chưa chạy đồng hồ dọn. |
+| Backend nhận từng câu | Ghi nội dung đã chốt vào kho Electron, đọc lại để kiểm tra, lưu biên nhận mã hóa trong IndexedDB rồi mới bỏ đúng phiên bản khỏi hàng đợi. Một lần xác nhận xóa bản nháp Writing trống không phải biên nhận câu trả lời. |
+| Crash sau khi Backend nhận | Khi đối soát vé, nếu còn bản nháp đúng ô và SHA-256 khớp, lưu lại bản đó mà không gửi lại câu trả lời. Bản chưa chọn, khác hash, ghi lỗi hoặc thay đổi trong khi chờ phải được giữ để xử lý. |
+| Đối soát | GET `/official-exams/tickets/{ticketId}/submission` phải trả đúng vé, phiên bản, trạng thái nộp và danh sách bắt buộc hợp lệ. Đối chiếu mã submission và hash, kiểm tra hàng đợi rồi gắn mốc UTC máy chủ. Không dùng số bài chờ chấm làm số bài chờ gửi. |
+| Đủ 10 × 24 giờ | Khi ứng dụng tải vé của cùng sinh viên, kiểm tra lại trạng thái Backend và danh sách đã đối soát. Bản đóng gói còn yêu cầu thời gian từ header Date của GET thành công. Chỉ dọn bản đã xác nhận khi không còn lệnh gửi hoặc chuyển Part, bản nháp chưa xử lý hay xung đột. |
+| Gián đoạn khi dọn | Sau khi xác minh, Electron chuyển thư mục sang `<ticketId>.expired`. IndexedDB ghi cờ `expiryPrepared` vào biên nhận mã hóa trước khi Electron xóa tệp. Khi mở lại, Desktop phải kiểm tra lại chủ vé, phản hồi Backend và hạn lưu. Nếu thiếu thư mục mà chưa có cờ và không có thư mục chờ dọn hợp lệ, Desktop giữ nguyên biên nhận. |
+| Không đủ bằng chứng | Giữ lại khi offline, từ chối quyền, thiếu danh sách, sự cố chặn đối soát, hash sai hoặc dữ liệu hỏng. Dữ liệu có thể tồn tại quá 10 ngày nếu sinh viên không quay lại máy. Bằng chứng chưa bàn giao và vé bị từ chối vẫn cần quyết định cuối của Backend. |
+
+**Cấu trúc lưu trên Windows** — `%APPDATA%\oral-exam-desktop-kiosk\exam-recovery\<ticketId>\` với hồ sơ mặc định.
+
+- Mỗi tệp `<SHA-256 của khóa câu trả lời>.enc` chứa thông tin biên nhận và nội dung audio đã chọn hoặc Writing UTF-8. Khóa câu gồm vé, câu hỏi, mục con và chỉ số lượt nếu là audio. Các take dự phòng trong IndexedDB vẫn tuân theo chính sách V3.
+- `manifest.enc` chứa phiên bản, mốc đối soát và danh mục bản lưu trên chính máy này. Câu từ thiết bị khác không thể được tái tạo từ hash. Biên nhận từ bản cũ thiếu dữ liệu xác minh không được tự động coi là có bản sao.
+- Electron dùng AES-256-GCM với khóa ngẫu nhiên riêng từng tệp, bảo vệ khóa bằng safeStorage. Ghi tệp tạm đã mã hóa, đồng bộ xuống đĩa, đổi tên và đọc lại. Không có API cho renderer đọc nội dung kho hoặc xóa đường dẫn tùy ý. Thư mục `.expired` là bước trung gian khi dọn, có thể kiểm tra lại sau gián đoạn.
+- Không xóa hồ sơ Windows hoặc sao chép thư mục sang máy khác để thử khôi phục. Khả năng đọc khóa phụ thuộc tài khoản Windows. Kho này không tự cấp quyền nộp lại hay sửa bài.
+
+**Tham chiếu triển khai**
+
+- [Nộp và khôi phục Writing](../src/App.tsx), [audio và retry](../src/services/turn-sync.ts), [kiểm tra bản nháp trước khi xóa](../src/services/offline-draft.ts).
+- [Biên nhận, đối soát và dọn](../src/services/submission-receipts.ts), [lệnh chờ](../src/services/section-journal.ts), [nhật ký ghi âm](../src/services/recording-journal.ts).
+- [Hợp đồng IPC](../electron/archive-contract.d.ts), [preload](../electron/preload.ts), [kiểm tra bên gửi và giờ máy chủ](../electron/main.ts), [kho mã hóa](../electron/recovery-archive.ts).
+- [Kiểm thử tệp và sự cố](../tests/recovery-archive.test.mjs), [Chromium](../scripts/verify-recording-journal-browser.mjs), [Electron Windows](../scripts/verify-recovery-archive.cjs). Chạy `npm run verify`, `npm run test:recording-journal` rồi `.\node_modules\electron\dist\electron.exe .\scripts\verify-recovery-archive.cjs`. Kiểm thử Electron dùng hồ sơ riêng và thời gian giả lập, không truy cập Backend.
+
 ## 9. Version gate
 
 Kiểm tra ngay sau đăng nhập cả:

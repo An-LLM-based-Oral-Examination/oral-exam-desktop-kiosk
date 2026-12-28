@@ -13,14 +13,14 @@ Chủ trì xuyên suốt Desktop, Windows Agent, API và Web. Giữ migration đ
 
 ## Quy tắc chốt bản ghi khi hết giờ
 
-Đã chốt nghiệp vụ, chưa triển khai. Áp dụng cho mọi dạng câu cho ghi nhiều lần, kể cả từng lượt AI Roleplay.
+Desktop đã triển khai quy tắc dưới đây. Xem [các ca còn cần nghiệm thu](PHASE_ACCEPTANCE_PENDING.md), bao gồm từng lượt AI Roleplay.
 
 - Nếu sinh viên đã Confirm, gửi đúng bản đã chọn.
 - Nếu hết giờ mà chưa Confirm, tự chốt bản hợp lệ mới nhất đã lưu hoàn chỉnh trước hạn của câu, Task, Part hoặc toàn bài đang áp dụng. Ví dụ lượt 2 đã lưu trước hạn và lượt 3 còn ghi dở thì dùng lượt 2.
 - Nếu không có bản hợp lệ đã lưu trước hạn, giữ dữ liệu phục vụ đối soát theo V3. Dạng chỉ ghi một lần giữ quy tắc hiện hành.
 - Quy tắc mới thay thế cách chỉ lưu bằng chứng đối với trường hợp hết giờ có bản hợp lệ đủ điều kiện. Xử lý khi chủ động nộp bài hoặc gặp sự cố giữ theo các quy tắc riêng đã chốt.
 
-Code hiện tại gọi `archiveUnconfirmedTakes` ở các nhánh đóng Task, Part và nộp toàn bài trong [App.tsx](../src/App.tsx). Hàm lưu bản chưa chốt với `evidenceOnly` và hàng đợi gửi loại các bản đó trong [offline-draft.ts](../src/services/offline-draft.ts). Khi triển khai, kiểm tra việc tự chốt trước bước lưu bằng chứng và đối chiếu rằng Backend nhận đúng một bản cho từng câu hoặc lượt Roleplay, kể cả mất mạng và thử gửi lại.
+Khi hết giờ, [App.tsx](../src/App.tsx) gọi `queueExpiredTakes` với hạn tương ứng trước khi gọi `archiveUnconfirmedTakes`. [offline-draft.ts](../src/services/offline-draft.ts) tách dữ liệu chỉ dùng đối soát khỏi hàng đợi gửi. Khi nghiệm thu, đối chiếu bản ghi máy chủ nhận cho từng câu hoặc lượt Roleplay sau khi mất mạng và thử gửi lại.
 
 ## Chờ kết thúc kiểm thử thủ công để triển khai chung Desktop và Backend
 
