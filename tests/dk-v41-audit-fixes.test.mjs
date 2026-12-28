@@ -866,6 +866,7 @@ test('Red-Team fix: early-opened shift before startTime enters ExamScreen and su
     addEventListener: () => {},
     removeEventListener: () => {},
     kioskApi: {
+      recoveryArchive: async () => true,
       getRuntimeInfo: async () => ({
         appName: 'Oral Exam Desktop Kiosk',
         appVersion: '0.1.1',
@@ -1531,6 +1532,7 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
     addEventListener: () => {},
     removeEventListener: () => {},
     kioskApi: {
+      recoveryArchive: async () => true,
       getRuntimeInfo: async () => ({
         appName: 'Oral Exam Desktop Kiosk',
         appVersion: '0.1.1',

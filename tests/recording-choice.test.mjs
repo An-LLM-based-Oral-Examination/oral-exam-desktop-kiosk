@@ -29,6 +29,52 @@ function render(policy) {
   }))
 }
 
+test('Phase 1 acceptance matrix keeps MaxReRecordings and Confirm semantics stable', () => {
+  for (const maxReRecordings of [0, 1, 2]) {
+    const q = { sectionId: 'part-1', maxReRecordings }
+    const initial = recordingPolicy(q, null, 0, false)
+    assert.equal(initial.nextLocalCount, maxReRecordings === 0 ? undefined : 1)
+    assert.equal(initial.reviewBeforeSending, false)
+
+    if (maxReRecordings === 0) continue
+
+    const first = recordingPolicy(q, null, 0, false, {
+      count: 1,
+      reviewing: true,
+      selectedTakeNumber: 1,
+      takes: [{ takeNumber: 1, audio: new Blob(['take-1']) }],
+    })
+    assert.equal(first.canChoose, true)
+    assert.equal(first.nextLocalCount, 2)
+
+    const confirmed = recordingPolicy(q, null, 0, false, {
+      count: 1,
+      isFinalized: true,
+      selectedTakeNumber: 1,
+      takes: [{ takeNumber: 1, audio: new Blob(['take-1']) }],
+    })
+    assert.equal(confirmed.isFinalized, true)
+    assert.equal(confirmed.nextLocalCount, undefined)
+    assert.deepEqual(confirmed.takes.map(take => take.takeNumber), [1])
+
+    if (maxReRecordings === 2) {
+      const third = recordingPolicy(q, null, 0, false, {
+        count: 3,
+        reviewing: true,
+        selectedTakeNumber: 2,
+        takes: [1, 2, 3].map(takeNumber => ({ takeNumber, audio: new Blob([`take-${takeNumber}`]) })),
+      })
+      assert.equal(third.nextLocalCount, undefined)
+      assert.equal(third.remaining, 0)
+      assert.equal(third.canChoose, true)
+    }
+  }
+
+  const roleplay = recordingPolicy({ sectionId: 'part-4', archetypeCode: 'AI_ROLEPLAY', maxReRecordings: 2 }, null, 0, false)
+  assert.equal(roleplay.reviewBeforeSending, true)
+  assert.equal(roleplay.nextLocalCount, 1)
+})
+
 test('stopping at deadline counts the new local capture without consuming another server turn', () => {
   const q = { ...question, sectionId: 's' }
   assert.equal(recordingPolicy(q, 'other', 0, false).nextLocalCount, 1)
@@ -147,7 +193,10 @@ test('DK-01: recovered audio accepts the session grant even if regular attempts 
   }
 })
 
-test('DK-02: only confirmation queues an audio choice, including after reconnect or timeout', async () => {
+test('DK-02: only confirmation queues an audio choice, including after reconnect or timeout', async t => {
+  const originalWindow = globalThis.window
+  t.after(() => { globalThis.window = originalWindow })
+  globalThis.window = { kioskApi: { recoveryArchive: async () => true } }
   const originalIndexedDb = globalThis.indexedDB
   globalThis.indexedDB = createFakeIndexedDb()
   try {
@@ -353,4 +402,109 @@ test('expiry keeps a durable incident only for attempted turns without a complet
     assert.deepEqual(await invalidExpiredTakes('invalid'),reports)
     assert.deepEqual(await invalidExpiredTakes('blank'),[])
   } finally { globalThis.indexedDB = old }
+})
+
+const { chooseLocalTake, hasSealedExpiredTake } = require('../node_modules/.tmp/test-dist/services/offline-draft.js')
+const { sha256HexAndBase64 } = require('../node_modules/.tmp/test-dist/utils/crypto.js')
+const { toStudentMessage } = require('../node_modules/.tmp/test-dist/utils/student-message.js')
+
+async function setupReview(t) {
+  const previous = globalThis.indexedDB
+  const bridge = globalThis.window
+  t.after(() => { globalThis.indexedDB = previous; globalThis.window = bridge })
+  globalThis.indexedDB = createFakeIndexedDb()
+  globalThis.window = { kioskApi: { sealAnswer: async (_id, _q, _item, hash) =>
+    ({ key: 'original', signature: hash, elapsedMs: 1 }) } }
+  const ticket = { id: 'phase4', studentId: 'student', shiftId: 'shift', deviceId: 'device' }
+  const draftKey = buildTurnDraftKey(ticket.id, 'role', 1)
+  for (const reviewCount of [1, 2]) {
+    const audio = new Blob(['voice-' + reviewCount])
+    const hash = await sha256HexAndBase64(audio)
+    await saveTurnDraft({ audio, metadata: { draftKey, ticketId: ticket.id, questionId: 'role',
+      studentId: ticket.studentId, shiftId: ticket.shiftId, deviceId: ticket.deviceId,
+      followUpIndex: 1, parentSubmissionId: 'dialogue', sha256: hash.hex, sha256Base64: hash.base64,
+      reviewCount, createdAt: new Date(100 * reviewCount).toISOString(), stage: 'RECORDED' } }, true, () => 100 * reviewCount)
+  }
+  return { ticket, draftKey }
+}
+
+test('Phase 4: preview survives restart, sealed sync after expiry picks latest, scoped to device and student', async t => {
+  const { ticket, draftKey } = await setupReview(t)
+  await assert.rejects(chooseLocalTake({ ...ticket, deviceId: 'wrong' }, draftKey, 1, false, 245), /Recording unavailable/)
+  await assert.rejects(chooseLocalTake({ ...ticket, id: 'other' }, draftKey, 1, false, 245), /Recording unavailable/)
+  const preview = await chooseLocalTake(ticket, draftKey, 1, false, 250)
+  assert.equal(await preview.audio.text(), 'voice-1')
+  const expiry = () => 300
+  assert.equal(await hasSealedExpiredTake(ticket, 'wrong', expiry), false)
+  assert.equal(await hasSealedExpiredTake({ ...ticket, studentId: 'other' }, 'device', expiry), false)
+  assert.equal(await hasSealedExpiredTake(ticket, 'device', expiry), true)
+  const [before] = await loadTicketTurnDrafts(ticket.id)
+  assert.equal(before.metadata.selectedTakeNumber, 1)
+  assert.ok(!before.metadata.queued)
+  globalThis.window.kioskApi.sealAnswer = async () => { throw new Error('cannot re-seal after restart') }
+  assert.equal(await queueExpiredTakes(ticket.id, expiry, { ticket, deviceId: 'device' }), 1)
+  const [queued] = await loadTicketTurnDrafts(ticket.id)
+  assert.equal(await queued.audio.text(), 'voice-2')
+  assert.equal(queued.metadata.seal.signature, queued.metadata.sha256)
+  assert.equal(queued.metadata.selectedTakeNumber, 2)
+  assert.equal(queued.metadata.reviewCount, 2)
+  assert.equal(await queueExpiredTakes(ticket.id, expiry, { ticket, deviceId: 'device' }), 0)
+  assert.deepEqual(await invalidExpiredTakes(ticket.id), [])
+})
+
+test('Phase 4: queued selection cannot be replaced or uploaded with another blob', async t => {
+  const { ticket, draftKey } = await setupReview(t)
+  await chooseLocalTake(ticket, draftKey, 1, false, 250)
+  const confirmed = await chooseLocalTake(ticket, draftKey, 1, true, 260)
+  await assert.rejects(chooseLocalTake(ticket, draftKey, 2, false, 270), /Recording unavailable/)
+  assert.equal(await queueExpiredTakes(ticket.id, () => 300), 0)
+  let calls = 0
+  await assert.rejects(executeTurnUploadAndSubmit({ ticket: { ...ticket, questions: [] }, questionId: 'role',
+    followUpIndex: 1, audio: new Blob(['voice-2']), resume: confirmed.metadata,
+    apiClient: { createQuestionAudioUploadAuthorization() { calls++ } } }), /integrity verification failed/)
+  assert.equal(calls, 0)
+  const [pending] = await loadTicketTurnDrafts(ticket.id)
+  assert.equal(pending.metadata.selectedTakeNumber, 1)
+  assert.equal(await pending.audio.text(), 'voice-1')
+  assert.equal(pending.metadata.queued, true)
+})
+
+test('Phase 4: internal recording errors give a student-safe message', () => {
+  for (const error of ['Audio receipt mismatch', 'Unexpected audio receipt', 'Recording unavailable',
+    'Draft changed during expiry', 'Pending review', 'Audio draft integrity verification failed.']) {
+    assert.match(toStudentMessage(error), /Giám thị/)
+  }
+})
+
+test('Phase 4: late metadata cannot replace a confirmed head or alter its completion time', async t => {
+  const { ticket, draftKey } = await setupReview(t)
+  const [second] = await loadTicketTurnDrafts(ticket.id)
+  const update = { ...second, metadata: { ...second.metadata, transcriptWhisper: 'updated', savedAtMs: undefined } }
+  await saveTurnDraft(update, true, () => 500)
+  assert.equal((await loadTicketTurnDrafts(ticket.id))[0].metadata.savedAtMs, 200)
+  await chooseLocalTake(ticket, draftKey, 1, false, 270)
+  await chooseLocalTake(ticket, draftKey, 1, true, 280)
+  await assert.rejects(saveTurnDraft(update, true, () => 600), /Draft changed/)
+  const [head] = await loadTicketTurnDrafts(ticket.id)
+  assert.equal(head.metadata.queued, true)
+  assert.equal(await head.audio.text(), 'voice-1')
+  const { deleteTurnDraft } = require('../node_modules/.tmp/test-dist/services/offline-draft.js')
+  await deleteTurnDraft(draftKey, head.metadata.sha256)
+  await assert.rejects(saveTurnDraft(update, true, () => 700), /Draft changed/)
+  assert.deepEqual(await loadTicketTurnDrafts(ticket.id), [])
+})
+
+test('Phase 4: no fallback to an older seal or re-signing after expiry', async t => {
+  const { ticket, draftKey } = await setupReview(t)
+  globalThis.window.kioskApi.sealAnswer = async () => undefined
+  const [head] = await loadTicketTurnDrafts(ticket.id)
+  const audio = new Blob(['voice-3'])
+  const { hex, base64 } = await sha256HexAndBase64(audio)
+  await saveTurnDraft({ audio, metadata: { ...head.metadata, draftKey, reviewCount: 3, seal: undefined,
+    sha256: hex, sha256Base64: base64 } }, true, () => 250)
+  const expiry = () => 300
+  assert.equal(await hasSealedExpiredTake(ticket, 'device', expiry), false)
+  await assert.rejects(queueExpiredTakes(ticket.id, expiry, {ticket, deviceId: 'device'}), /Invalid recording scope/)
+  assert.equal(await (await loadTicketTurnDrafts(ticket.id))[0].audio.text(), 'voice-3')
+  assert.equal((await loadTicketTurnDrafts(ticket.id, true)).length, 3)
 })

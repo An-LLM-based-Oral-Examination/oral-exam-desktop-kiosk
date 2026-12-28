@@ -162,6 +162,10 @@ test('ApiClient uses /auth/kiosk/* endpoints, attaches BYOD headers on auth/exam
     if (urlStr.endsWith('/tickets/t1/questions/q1/answers')) {
       return jsonResponse({
         submissionId: 'sub1',
+        // Unexpected audit fields must stay out of the student answer receipt.
+        pronunciationAssessmentStatus: 'AVAILABLE',
+        pronunciationAssessment: { accuracyScore: 90, pronunciationScore: 85 },
+        aiScore: 8,
         ticketId: 't1',
         examQuestionId: 'q1',
         followUpIndex: 0,
@@ -291,6 +295,10 @@ test('ApiClient uses /auth/kiosk/* endpoints, attaches BYOD headers on auth/exam
       isManuallyEdited: false,
     })
     assert.equal(answerRes.canRequestFollowUp, true)
+    assert.equal(answerRes.submissionId, 'sub1')
+    for (const field of ['pronunciationAssessment', 'pronunciationAssessmentStatus', 'aiScore']) {
+      assert.equal(Object.hasOwn(answerRes, field), false)
+    }
 
     const followUp = await client.requestNextFollowUp('t1', answerRes.submissionId)
     assert.equal(followUp.hasMoreFollowUp, true)

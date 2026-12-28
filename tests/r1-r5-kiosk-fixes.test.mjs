@@ -363,6 +363,7 @@ async function withMountedApp(fetchImpl, runTest, options = {}) {
       for (const fn of Array.from(windowListeners.get(type) ?? [])) fn(event)
     },
     kioskApi: {
+      recoveryArchive: async () => true,
       getRuntimeInfo: async () => ({
         appName: 'Oral Exam Desktop Kiosk',
         appVersion: '0.3.0',
@@ -1433,6 +1434,8 @@ test('R4 (mounted App): submitExam scope="ticket" flushes pending unsubmitted wr
     if (urlStr.endsWith('/tickets/t-r4-ticket-flush/submission') && init.method === 'GET') {
       const { createHash } = await import('node:crypto'); const hash = text => createHash('sha256').update(text).digest('hex')
       const answers = answerCalls.map(a => ({questionId:a.qId,submissionId:'sub-'+a.qId,sha256:hash(a.writtenAnswerText),answerKind:'WRITING'}))
+      answers.push({ questionId:'q-sec1-already-finalized', submissionId:'sub-fin-2',
+        sha256:hash('Server finalized text'), answerKind:'WRITING' })
       return jsonResponse({ ticketId: 't-r4-ticket-flush', status: 'SUBMITTED', submittedAt: new Date().toISOString(),
         examConfigVersion: 'a'.repeat(32) + '.1', totalSubmissions: answers.length, pendingSubmissions: 0, gradedSubmissions: 0, failedSubmissions: 0,
         requiredAnswers: answers.map(a => ({ ...a, state: 'RECEIVED', followUpIndex: 0 })) })

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -152,7 +153,10 @@ test('P0 R4: loadTicketTurnDrafts fails closed on corrupted encrypted records an
   }
 })
 
-test('P0 R4 & R3: preserve review metadata during capture and replay only an explicitly queued choice', async () => {
+test('P0 R4 & R3: preserve review metadata during capture and replay only an explicitly queued choice', async t => {
+  const originalWindow = globalThis.window
+  t.after(() => { globalThis.window = originalWindow })
+  globalThis.window = { kioskApi: { recoveryArchive: async () => true } }
   const appSource = read('src/App.tsx')
 
   // R4: post-transcribe saveTurnDraft preserves reviewCount
@@ -258,6 +262,7 @@ test('P0 R4 & R3: preserve review metadata during capture and replay only an exp
           submittedBodies.push(body)
           return {
             submissionId: 'sub-voice-1',
+            audioHashSha256: createHash('sha256').update('selected-take-1').digest('hex'),
             ticketId: ticket.id,
             questionId: 'q-voice',
             followUpIndex: 0,
