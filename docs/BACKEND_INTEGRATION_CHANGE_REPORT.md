@@ -1,6 +1,42 @@
 # Báo cáo thay đổi Backend phục vụ Desktop Kiosk
 
-> Cập nhật gần nhất: 07/12/2026
+## 28/12/2026 · Hội thoại Roleplay và biên nhận V3
+
+Hai repo dùng nhánh `feat/roleplay-conversation`. Web/API dựa trên `4c6b6763`, Desktop dựa trên `18dbdb6`. Các thay đổi dưới đây đang ở máy phát triển.
+
+P5 ngày 28/12 đã chạy EXE local với API, PostgreSQL, MinIO và dịch vụ AI thật. Đầu vào dùng file tiếng qua micro mô phỏng. Đã đối soát 11 vé nộp thành công với 16 bản ghi được xác minh và không còn bản chờ trên các vé này. Có một lần thử khôi phục tiếng kèm chữ chưa hoàn tất bước chốt. Xem `docs/AI_ROLEPLAY_P5_NGHIEM_THU.md` trong thư mục tài liệu chung của workspace. Chưa nghiệm thu giọng thật, thiết bị thi và toàn bộ 20 LOSS.
+
+**Đợt A sau lần thử trên.** Chế độ kết hợp tính chung 15 giây cho tải, giải mã và chờ xác nhận phát. Khi chỉ dùng chữ, Desktop ghi `text-only` theo vé và phản hồi trong cache mã hóa, không gửi `COMPLETED` và không tạo bản nộp. Giao thức V3 giữ nguyên. Chạy `node tests/dialogue-browser.mjs --load` để thử ba chế độ và 4.500 lượt với API mô phỏng. Bản portable mới cổng 5147 chỉ được kiểm tra tĩnh. Xem [kế hoạch hai đợt](../../docs/PLAN_AI_ROLEPLAY_HOI_THOAI_TU_DO.md) và [bằng chứng Đợt A](../../docs/AI_ROLEPLAY_P5_NGHIEM_THU.md#dot-a) trong workspace.
+
+### Nhận vé và tương thích
+
+- Desktop gửi `X-Roleplay-Protocol: 1` khi lấy vé hiện tại và Start. Backend kiểm tra khả năng này khi có Slot hội thoại mới. Đề cũ thiếu `responseMode` giữ quy tắc cũ. Không tự chuyển vé đang thi sang chế độ mới.
+- `roleplayResponseMode` nhận `TEXT_ONLY`, `AUDIO_ONLY` hoặc `AUDIO_AND_TEXT`. `roleplayFinished` báo câu đã chốt. Desktop không dùng giới hạn lượt để điều khiển hội thoại mới.
+- Nếu `RequiredVersion` để trống, Backend so sánh với `MinimumSupportedVersion` và trả về số phiên bản của bản đã được duyệt. Nếu cấu hình bản cụ thể, ứng dụng phải khớp chính xác. Quy tắc này độc lập với `examConfigVersion` của vé.
+
+### Hợp đồng trên đường dẫn `/api/v1/official-exams/tickets/{ticketId}`
+
+| POST | Dữ liệu và hành vi |
+| --- | --- |
+| `submissions/{submissionId}/next-followup` | Yêu cầu phản hồi theo đúng lượt đã nộp. Với AUDIO_ONLY, nội dung lời AI được ẩn khỏi phản hồi và dữ liệu vé. |
+| `submissions/{submissionId}/roleplay-audio` | Trả `audioBase64`, `contentType`, `playbackState`. Tải xong và giải mã được mới báo bắt đầu phát. |
+| `submissions/{submissionId}/roleplay-playback` | Gửi `playbackState` bằng `PLAYING` hoặc `COMPLETED`. Không gửi vị trí từng giây. Chỉ khôi phục lượt đang phát dở khi đã được duyệt và dùng quyền thi tiếp. |
+| `questions/{questionId}/finish-roleplay` | Chốt theo vé và câu, gọi lặp an toàn. Lưu quyết định trên máy trước, chờ gửi xong bản ghi của câu rồi mới đồng bộ quyết định chốt. Không dùng thao tác này để xác nhận nộp toàn bài. |
+
+### Đối soát
+
+`totalSubmissions` phải bằng số ID bài nộp trong `requiredAnswers`. Ví dụ, bảy lượt nói của một hội thoại có bảy biên nhận và một kết quả chấm. Lời cuối của AI không tự sinh một lượt bỏ trống. Chỉ đối soát sau khi có `submittedAt`, đúng phiên bản cấu hình và đủ biên nhận, kể cả vé đã hậu kiểm. Không tính lại mốc dọn 10 ngày vì đổi trạng thái chấm.
+
+### Tra cứu mã và kiểm thử
+
+- Desktop dùng `src/services/api.ts`, `src/services/roleplay-journal.ts`, `src/components/TimedRoleplay.tsx`, `src/hooks/useRoleplaySession.ts`, `src/services/submission-receipts.ts`. Kiểm tra bằng `npm test` và `node tests/dialogue-browser.mjs`. Bài chạy Chrome dùng âm thanh và API mô phỏng.
+- Web/API dùng `backend/src/API/Controllers/v1/OfficialExamSubmissionsController.cs` và `backend/src/Application/Features/OfficialExams/` với `Commands/RoleplayAudio/RoleplayActionCommand.cs`, `Common/SessionRecovery.cs`, `Queries/GetOfficialExamSubmissionStatus/GetOfficialExamSubmissionStatusQueryHandler.cs`. Migration là `20261228160000_TimeBasedRoleplay`.
+- Backend giới hạn 14 MiB audio mỗi yêu cầu chấm. Hội thoại dài được phân tích theo lô nguyên lượt, chấm một lần và gắn cờ hậu kiểm. Nếu một bản ghi riêng vượt giới hạn thì chuyển sang Giảng viên xử lý.
+- Đợt B cần kiểm thử giọng thật, mất điện giữa phát và xác nhận, đổi thiết bị, đồng hồ khi dịch vụ gặp lỗi sát hạn, hội thoại dài và toàn bộ LOSS trên EXE kết nối API thật.
+
+## Báo cáo trước đó
+
+> Cập nhật ngày 07/12/2026
 > Phạm vi: các thay đổi Backend được Desktop Kiosk sử dụng trực tiếp cho DK-11 và MF-04 V4.1.  
 > Trạng thái Git: báo cáo từ working tree hiện tại; chưa stage, chưa commit, chưa push.
 
