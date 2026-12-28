@@ -99,7 +99,7 @@ async function storeAnswer(ticketId: string, key: string, hash: string, submissi
 /** Read only the server's assignment. Unanswered generated prompts have no submission id. */
 function requiredReceipts(ticketId: string, version: string, status: SubmissionStatus) {
   if (status.ticketId !== ticketId || status.examConfigVersion !== version ||
-      !['SUBMITTED', 'AI_GRADED', 'PUBLISHED'].includes(status.status) ||
+      !['SUBMITTED', 'AI_GRADED', 'AUDITED', 'LOCKED', 'PUBLISHED'].includes(status.status) ||
       !status.submittedAt || !Number.isFinite(Date.parse(status.submittedAt)) ||
       !Array.isArray(status.requiredAnswers) || !status.requiredAnswers.length) return null
   const ids = new Set<string>()

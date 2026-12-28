@@ -305,8 +305,12 @@ export class VersionUnavailable extends Error {
   constructor() { super('Không thể xác minh phiên bản. Vui lòng thử lại.') }
 }
 
-export function verifyTicketVersion(ticket: Pick<StudentWorkstationTicket, 'id' | 'requiredKioskVersion' | 'examConfigVersion'>,
-  client: string | null, pins: Pick<Storage, 'getItem' | 'setItem'>): string {
+export function verifyTicketVersion(
+  ticket: Pick<StudentWorkstationTicket, 'id' | 'requiredKioskVersion' | 'examConfigVersion'> &
+    Partial<Pick<StudentWorkstationTicket, 'status' | 'examStartedAt'>>,
+  client: string | null,
+  pins: Pick<Storage, 'getItem' | 'setItem'>,
+): string {
   const required = ticket.requiredKioskVersion
   const config = ticket.examConfigVersion
   if (!required || !/^\d+\.\d+\.\d+$/.test(required)) throw new VersionUnavailable()
@@ -314,10 +318,19 @@ export function verifyTicketVersion(ticket: Pick<StudentWorkstationTicket, 'id' 
     throw new ApiProblemError({ status: 426, errorCode: 'KIOSK_UPGRADE_REQUIRED',
       minimumSupportedVersion: required, detail: 'KIOSK_UPGRADE_REQUIRED' }, 426)
   }
-  if (!config || !/^[0-9a-f]{32}\.[1-9]\d*$/.test(config)) throw new VersionUnavailable()
+  const canRefreshPreStartConfig = ticket.status === 'SCHEDULED' && !ticket.examStartedAt
+  if (!config) {
+    if (canRefreshPreStartConfig) return 'precheck-pending'
+    throw new VersionUnavailable()
+  }
+  if (!/^[0-9a-f]{32}\.[1-9]\d*$/.test(config)) throw new VersionUnavailable()
   const key = 'oes.config.' + ticket.id
   const previous = pins.getItem(key)
-  if (previous && previous !== config) throw new VersionUnavailable()
+  if (previous && previous !== config) {
+    if (!canRefreshPreStartConfig) throw new VersionUnavailable()
+    pins.setItem(key, config)
+    return config
+  }
   if (!previous) pins.setItem(key, config)
   return config
 }
@@ -420,6 +433,8 @@ export class ApiClient {
   clearSession(): void {
     this.sessionEpoch += 1
     this.audioAttempts.clear()
+    this.configPins.clear()
+    this.entryConfig = undefined
     this.refreshPromise = null
     this.accessToken = null
     this.refreshTokenValue = null
@@ -537,8 +552,23 @@ export class ApiClient {
   async getCurrentTicket(): Promise<StudentWorkstationTicket> {
     const payload = await this.request<unknown>('/official-exams/tickets/current')
     const ticket = normalizeTicket(unwrap<unknown>(payload))
-    if (this.entryConfig && (ticket.id !== this.entryConfig.id || ticket.examConfigVersion !== this.entryConfig.version))
-      throw new VersionUnavailable()
+    if (this.entryConfig) {
+      if (ticket.id !== this.entryConfig.id) throw new VersionUnavailable()
+      const canRefreshPreStartConfig = ticket.status === 'SCHEDULED' && !ticket.examStartedAt
+      const currentConfig = ticket.examConfigVersion ?? (canRefreshPreStartConfig ? 'precheck-pending' : null)
+      if (currentConfig !== this.entryConfig.version) {
+        if (
+          canRefreshPreStartConfig &&
+          currentConfig &&
+          (currentConfig === 'precheck-pending' || /^[0-9a-f]{32}\.[1-9]\d*$/.test(currentConfig))
+        ) {
+          if (ticket.examConfigVersion) this.configPins.set('oes.config.' + ticket.id, ticket.examConfigVersion)
+          this.entryConfig = { id: ticket.id, version: currentConfig }
+        } else {
+          throw new VersionUnavailable()
+        }
+      }
+    }
     return ticket
   }
 

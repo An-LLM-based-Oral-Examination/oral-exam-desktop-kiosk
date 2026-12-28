@@ -72,7 +72,8 @@ test('archive keeps exactly the selected audio and final Writing through restart
     {...status.requiredAnswers[0], questionId:'additional', submissionId:'added'}] }
   assert.equal(await pruneSubmissionReceipts(expiry,{studentId,getStatus:async()=>changed}),0)
   assert.deepEqual(await readdir(dir),files)
-  assert.equal(await pruneSubmissionReceipts(expiry,session),3)
+  assert.equal(await pruneSubmissionReceipts(expiry-1,{studentId,getStatus:async()=>({...status,status:'LOCKED'})}),0)
+  assert.equal(await pruneSubmissionReceipts(expiry,{studentId,getStatus:async()=>({...status,status:'AUDITED'})}),3)
   await assert.rejects(readdir(dir),{code:'ENOENT'})
   assert.equal(await pruneSubmissionReceipts(expiry+1,session),0)
 })

@@ -1338,6 +1338,18 @@ test('entry rejects missing configuration, exact build mismatch and ticket versi
   assert.equal(verify(ticket), ticket.examConfigVersion)
   assert.throws(() => verify({ ...ticket, examConfigVersion: 'b'.repeat(32) + '.2' }), VersionUnavailable)
   assert.equal(verify({ ...ticket, id: 'another' }), ticket.examConfigVersion)
+
+  // Unstarted SCHEDULED Pre-Check tolerates pre-handover null config and v1 -> v2 blueprint upgrade before exam start
+  const scheduledPending = { id: 'precheck-1', status: 'SCHEDULED', examStartedAt: null, requiredKioskVersion: '0.3.0', examConfigVersion: null }
+  assert.equal(verify(scheduledPending), 'precheck-pending')
+  const v1 = 'c'.repeat(32) + '.1'
+  const v2 = 'c'.repeat(32) + '.2'
+  assert.equal(verify({ ...scheduledPending, examConfigVersion: v1 }), v1)
+  assert.equal(verify({ ...scheduledPending, examConfigVersion: v2 }), v2)
+  assert.throws(
+    () => verify({ ...scheduledPending, status: 'IN_PROGRESS', examConfigVersion: 'd'.repeat(32) + '.3' }),
+    VersionUnavailable,
+  )
 })
 
 test('receipt retry uses send time, separates deadlines and binds each roleplay turn', () => {

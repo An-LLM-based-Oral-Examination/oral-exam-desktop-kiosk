@@ -2255,6 +2255,24 @@ function App() {
       isDisciplinaryOrAuditedStatus(loadedTicket.status) ||
       (loadedTicket.isKioskLocked === true && !submittedStatuses.has(loadedTicket.status))
     ) {
+      if (
+        (loadedTicket.status === 'AUDITED' || loadedTicket.status === 'LOCKED') &&
+        !loadedTicket.isSuspended &&
+        (localDrafts.length > 0 || existingWriting.length > 0 || Boolean(loadedTicket.examStartedAt))
+      ) {
+        void reconcileSubmission(
+          loadedTicket.id,
+          serverNow(),
+          false,
+          loadedTicket.examConfigVersion,
+          () => apiClient.getSubmissionStatus(loadedTicket.id),
+          loadedTicket.studentId,
+        )
+          .then((reconciled) => {
+            if (reconciled) setPendingTurnDraftsCount(0)
+          })
+          .catch(() => undefined)
+      }
       lockWithReason(
         'SERVER_LOCKED',
         loadedTicket.isSuspended || loadedTicket.status === 'AUDITED'
@@ -2319,6 +2337,24 @@ function App() {
         await window.kioskApi?.authorizeExitAfterSubmit()
         apiClient.clearSession()
         return 'submitted'
+      }
+      if (
+        (state.status === 'AUDITED' || state.status === 'LOCKED') &&
+        !state.isSuspended &&
+        Boolean(currentTicket.examStartedAt)
+      ) {
+        void reconcileSubmission(
+          currentTicket.id,
+          serverNow(),
+          false,
+          currentTicket.examConfigVersion,
+          () => apiClient.getSubmissionStatus(currentTicket.id),
+          currentTicket.studentId,
+        )
+          .then((reconciled) => {
+            if (reconciled) setPendingTurnDraftsCount(0)
+          })
+          .catch(() => undefined)
       }
       lockWithReason(
         'SERVER_LOCKED',
