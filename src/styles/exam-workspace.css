@@ -498,6 +498,20 @@
 .exam-cloze-passage { line-height: 2.1; }
 .exam-cloze-chip { display: inline-block; margin: 0 3px; padding: 2px 8px; border: 1px solid #9abce0; border-radius: 6px; background: #eaf4fc; color: #0f2854; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 0.92em; font-weight: 650; letter-spacing: 0.04em; white-space: nowrap; }
 .exam-roleplay-stage { display: grid; gap: 16px; }
+.timed-dialogue { margin: auto; display: grid; gap: 24px; width: min(100%, 640px); color: #143562; line-height: 1.55; }
+.timed-dialogue > strong { font-size: 1.2em; text-align: center; }
+.timed-dialogue > p { margin: 0; padding: 18px; background: white; border: 1px solid #bcd8fa; border-radius: 14px; overflow-wrap: anywhere; }
+.dialogue-actions, .dialogue-level { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; }
+.dialogue-indicator { display: grid; justify-items: center; gap: 6px; color: #1457a9; font-weight: 700; }
+.dialogue-level { height: 52px; gap: 5px; }
+.dialogue-level i { border-radius: 8px; width: 6px; background: #1966c7; transition: height 70ms linear; }
+.dialogue-ring { width: 52px; height: 52px; border-radius: 50%; mask: radial-gradient(circle, transparent 54%, black 56%); }
+.timed-dialogue dialog::backdrop { background: #102b5473; backdrop-filter: blur(5px); }
+.timed-dialogue dialog:not([open]) { display: none; }
+.timed-dialogue dialog[open] { margin: auto; border: 1px solid #bcd8fa; color: inherit; }
+.dialogue-badge { font-weight: 600; margin-inline-start: 5px; }
+.dialogue-badge[data-state=ready], .dialogue-badge[data-state=finished] { color: #00634d; }
+.dialogue-badge[data-state=interrupted] { color: #973e00; }
 .exam-roleplay-cue-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 
 .recording-review { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 18px; }

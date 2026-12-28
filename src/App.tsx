@@ -66,7 +66,7 @@ import { startEvidenceAudioRecorder, recordingAnswerScopeKey, RECORDING_EVIDENCE
 import type { EvidenceAudioRecorder } from './services/evidence-audio-recorder'
 import { awaitResume, latestInterruption, replacementForInterruption, type ResumeView } from './services/session-resume'
 import { RecordingRecoveryPanel } from './components/RecordingRecoveryPanel'
-import { checkRecordingRecovery, type RecoveredAudio } from './services/recording-recovery'
+import { checkRecordingRecovery, decodeRecoveredAudio, type RecoveredAudio } from './services/recording-recovery'
 import { markCaptureDisposition, recordingEvidenceRepository } from './services/recording-journal'
 import type {
   ActiveFollowUpState,
@@ -94,7 +94,9 @@ import {
 import { retryOnce, sha256HexAndBase64 } from './utils/crypto'
 import { errorMessage, isStudentRole, normalizeShiftStatus } from './utils/formatters'
 import { recordingPolicy, type RecordedTake } from './utils/recording-policy'
-import { presentationKind, resolveQuestionPolicy } from './utils/question-policy'
+import { isTimedRoleplay, presentationKind, resolveQuestionPolicy } from './utils/question-policy'
+import { restoredReply } from './utils/roleplay-turn'
+import { flushRoleplayDecisions, roleplayDecision } from './services/roleplay-journal'
 import {
   canRequestFollowUpForActiveScope,
   getFollowUpWaitBudgetMs,
@@ -208,6 +210,11 @@ function resolvePendingFollowUpsFromState(
     if (!policy.hasFollowUp || policy.maxFollowUpQuestions <= 0) continue
     const sorted = [...items].sort((a, b) => a.followUpIndex - b.followUpIndex)
     const latest = sorted[sorted.length - 1]
+    if (isTimedRoleplay(question)) {
+      const reply = restoredReply(question, latest)
+      if (reply) pending.set(questionId, reply)
+      continue
+    }
     if (
       latest &&
       latest.generatedFollowUpPrompt &&
@@ -309,6 +316,7 @@ function App() {
   const [testingMic, setTestingMic] = useState(false)
   const [, setMicTestSeconds] = useState(0)
   const [micLevel, setMicLevel] = useState(0)
+  const noiseFloor = useRef(0.003)
   const [speakerTestSeconds, setSpeakerTestSeconds] = useState(0)
   const [testingSpeaker, setTestingSpeaker] = useState(false)
   const [securitySnapshot, setSecuritySnapshot] = useState<KioskSecuritySnapshot | null>(null)
@@ -410,6 +418,10 @@ function App() {
     setTakes(current => Object.fromEntries(Object.entries(current).filter(([key]) => !keys.has(key.split(':')[1]))))
   }, [ticket?.activeSectionId, ticket?.id])
   const pendingFollowUps = useRef(new Map<string, ActiveFollowUpState>())
+  const finishedRoleplays = useRef(new Set<string>())
+  const fetchingReplies = useRef(new Set<string>())
+  const activeQuestionRef = useRef<string | undefined>(undefined)
+  activeQuestionRef.current = ticket?.questions[questionIndex]?.questionId
   const switchingQuestion = useRef(false)
   const activeQuestionItemIds = ticket?.questions[questionIndex]?.items?.map((item) => item.id).join('|') ?? ''
 
@@ -635,8 +647,11 @@ function App() {
   }, [])
 
   const selectedAudioConstraints = useCallback(
-    (): MediaTrackConstraints | boolean =>
-      selectedAudioDeviceId ? { deviceId: { exact: selectedAudioDeviceId } } : true,
+    (): MediaTrackConstraints | boolean => {
+      const device = selectedAudioDeviceId ? { deviceId: { exact: selectedAudioDeviceId } } : undefined
+      return ticketRef.current?.questions.some(isTimedRoleplay)
+        ? { ...device, noiseSuppression: true, echoCancellation: true } : device ?? true
+    },
     [selectedAudioDeviceId],
   )
 
@@ -1742,20 +1757,27 @@ function App() {
   }
 
   async function fetchQueuedFollowUp(source: StudentWorkstationTicket, key: string, questionId: string, submissionId: string, hasTranscript: boolean, index: number) {
-    const roleplay = source.questions.some(q => q.questionId === questionId && presentationKind(q) === 'AI_ROLEPLAY')
-    let deadline = Date.now() + getFollowUpWaitBudgetMs(source, serverNow(), hasTranscript)
+    const question = source.questions.find(q => q.questionId === questionId)
+    const roleplay = !!question && presentationKind(question) === 'AI_ROLEPLAY'
+    const timed = isTimedRoleplay(question)
+    const audioOnly = timed && question?.roleplayResponseMode === 'AUDIO_ONLY'
+    const budget = () => getFollowUpWaitBudgetMs(ticketRef.current ?? source, serverNow(), hasTranscript, audioOnly)
+    let deadline = Date.now() + budget()
+    const visible = () => timed ? activeQuestionRef.current === questionId : currentTurn.current === key
     const current = () => !conversation.signal.aborted && ticketRef.current?.id === source.id && ticketRef.current.activeSectionId === source.activeSectionId
       && ticketRef.current.activeSlotId === source.activeSlotId
+      && !finishedRoleplays.current.has(source.id + ':' + questionId)
+      && !sectionTransitionInFlightRef.current
       && !submitInFlightRef.current && !examTerminatedRef.current
     let requested = false
-    while (current() && (requested || canRequestFollowUpForActiveScope(source, serverNow()))) {
+    while (current() && budget() > 0 && (timed || requested || canRequestFollowUpForActiveScope(source, serverNow()))) {
       if (roleplay && screenRef.current === 'exam' && (!navigator.onLine || !connectedRef.current)) {
         await new Promise(resolve => window.setTimeout(resolve, FOLLOW_UP_POLL_INTERVAL_MS))
         // Retry the same accepted submission, never submit a second recording.
-        deadline = Date.now() + getFollowUpWaitBudgetMs(source, serverNow(), hasTranscript)
+        deadline = Date.now() + budget()
         continue
       }
-      if (Date.now() >= deadline || !getFollowUpWaitBudgetMs(source, serverNow(), hasTranscript)) break
+      if (Date.now() >= deadline || !budget()) break
       let result
       try {
         requested = true
@@ -1768,31 +1790,49 @@ function App() {
         continue
       }
       if (!current()) return
-      if (!getFollowUpWaitBudgetMs(source, serverNow(), hasTranscript)) break
+      if (!budget()) break
       if (result.isProcessing) {
         await new Promise(resolve => window.setTimeout(resolve, FOLLOW_UP_POLL_INTERVAL_MS))
         continue
       }
       if (roleplay) void refreshFollowUpClock(source)
-      if (result.hasMoreFollowUp && result.followUpPrompt) {
-        const next = { questionId, parentSubmissionId: result.parentSubmissionId, prompt: result.followUpPrompt,
+      if (timed && (result.questionId !== questionId || result.parentSubmissionId !== submissionId ||
+          (result.hasMoreFollowUp && result.followUpIndex !== index + 1))) throw new Error('Wrong reply scope')
+      if (result.hasMoreFollowUp && (result.followUpPrompt || audioOnly)) {
+        const next = { questionId, parentSubmissionId: result.parentSubmissionId, prompt: audioOnly ? '' : (result.followUpPrompt ?? ''),
+          roleplayPlaybackState: result.roleplayPlaybackState,
           followUpIndex: result.followUpIndex, maxFollowUpQuestions: result.maxFollowUpQuestions }
         pendingFollowUps.current.set(questionId, next)
-        conversation.mark(questionId, result.followUpIndex, 'answering')
-        if (currentTurn.current === key) setActiveFollowUp(next)
-        setNotice('Câu hỏi phụ đã sẵn sàng.')
+        conversation.mark(questionId, result.followUpIndex, timed ? 'ready' : 'answering', source)
+        if (visible()) setActiveFollowUp({ ...next, autoPlay: screenRef.current === 'exam' })
+        if (!timed || !visible()) setNotice(timed ? t('Có phản hồi mới trong hội thoại.', 'Your conversation has a new reply.') : 'Câu hỏi phụ đã sẵn sàng.')
       } else {
         pendingFollowUps.current.delete(questionId)
         conversation.mark(questionId, index, result.outcome === 'SYSTEM_ERROR' ? 'review' : 'complete', source)
-        if (currentTurn.current === key) setActiveFollowUp(null)
+        if (visible()) setActiveFollowUp(null)
       }
       return
     }
     if (roleplay && current()) {
       pendingFollowUps.current.delete(questionId)
-      if (currentTurn.current === key) setActiveFollowUp(null)
-      conversation.mark(questionId, index, 'unavailable')
+      if (visible()) setActiveFollowUp(null)
+      conversation.mark(questionId, index, 'unavailable', source)
     }
+  }
+
+  function requestReply(source: StudentWorkstationTicket, key: string, questionId: string, submissionId: string, hasTranscript: boolean, index: number) {
+    if (fetchingReplies.current.has(submissionId) || finishedRoleplays.current.has(source.id + ':' + questionId)) return
+    fetchingReplies.current.add(submissionId)
+    conversation.mark(questionId, index, 'thinking', source)
+    void fetchQueuedFollowUp(source, key, questionId, submissionId, hasTranscript, index)
+      .catch(() => {
+        if (conversation.signal.aborted || ticketRef.current?.id !== source.id ||
+            ticketRef.current.activeSectionId !== source.activeSectionId || ticketRef.current.activeSlotId !== source.activeSlotId ||
+            finishedRoleplays.current.has(source.id + ':' + questionId)) return
+        pendingFollowUps.current.delete(questionId)
+        if (currentTurn.current === key) setActiveFollowUp(null)
+        conversation.mark(questionId, index, 'unavailable', source)
+      }).finally(() => fetchingReplies.current.delete(submissionId))
   }
 
   async function reportUploadFailure(source: StudentWorkstationTicket, question: string, item: string | null | undefined,
@@ -1851,16 +1891,7 @@ function App() {
         setTakes(old => ({ ...old, [draftKey]: { count: metadata.reviewCount ?? 1, isFinalized: true } }))
         if (conversation.signal.aborted || metadata.sectionId !== ticketRef.current.activeSectionId || !requestFollowUp) return
         if (result.canRequestFollowUp && resolveQuestionPolicy(question, currentTicket).hasFollowUp) {
-          conversation.mark(questionId, metadata.followUpIndex, 'thinking', currentTicket)
-          void fetchQueuedFollowUp(currentTicket, draftKey, questionId, result.submissionId, Boolean(metadata.transcriptWhisper?.trim()), metadata.followUpIndex)
-            .catch(() => {
-              if (conversation.signal.aborted || ticketRef.current?.id !== currentTicket.id || ticketRef.current.activeSectionId !== currentTicket.activeSectionId ||
-                  ticketRef.current.activeSlotId !== currentTicket.activeSlotId) return
-              pendingFollowUps.current.delete(questionId)
-              if (currentTurn.current === draftKey) setActiveFollowUp(null)
-              conversation.mark(questionId, metadata.followUpIndex, 'unavailable')
-              if (currentTurn.current === draftKey) setNotice('Dịch vụ câu hỏi phụ đang tạm thời gián đoạn.')
-            })
+          requestReply(currentTicket, draftKey, questionId, result.submissionId, Boolean(metadata.transcriptWhisper?.trim()), metadata.followUpIndex)
         } else {
           conversation.mark(questionId, metadata.followUpIndex, 'complete')
           if (metadata.followUpIndex > 0) {
@@ -1886,6 +1917,9 @@ function App() {
         }
       },
     }))
+    if (currentTicket.questions.some(isTimedRoleplay) && navigator.onLine) {
+      await flushRoleplayDecisions(apiClient, currentTicket)
+    }
   }
 
   const [retryVersion, setRetryVersion] = useState(false)
@@ -2370,7 +2404,7 @@ function App() {
     if (state.ticketId !== currentTicket.id || (state.deviceId && state.deviceId !== apiClient.getDeviceId())) {
       throw new Error('Invalid recording scope')
     }
-    const mergedTicket = { ...mergeSectionRuntime(currentTicket, state), deviceId: state.deviceId }
+    const mergedTicket = { ...mergeSectionRuntime(currentTicket, state), deviceId: state.deviceId, followUps: state.followUps }
     ticketRef.current = mergedTicket
     setTicket(mergedTicket)
 
@@ -2381,6 +2415,29 @@ function App() {
     )
 
     pendingFollowUps.current = resolvePendingFollowUpsFromState(state, mergedTicket)
+    const scoped = mergedTicket.questions.filter(q => isTimedRoleplay(q) &&
+      (!mergedTicket.activeSectionId || q.sectionId === mergedTicket.activeSectionId) &&
+      (!mergedTicket.activeSlotId || q.structureSlotId === mergedTicket.activeSlotId))
+    const local = scoped.length ? await loadTicketTurnDrafts(mergedTicket.id) : []
+    for (const question of scoped) {
+      const id = question.questionId
+      const last = state.followUps.filter(row => row.questionId === id).sort((a, b) => b.followUpIndex - a.followUpIndex)[0]
+      const draft = local.find(d => d.metadata.queued && d.metadata.questionId === id)
+      if (question.roleplayFinished || await roleplayDecision(mergedTicket.id, id)) {
+        finishedRoleplays.current.add(mergedTicket.id + ':' + id)
+        pendingFollowUps.current.delete(id)
+        conversation.mark(id, last?.followUpIndex ?? 0, 'complete', mergedTicket)
+      } else if (draft && (!last || draft.metadata.followUpIndex > last.followUpIndex)) {
+        pendingFollowUps.current.delete(id)
+        conversation.mark(id, draft.metadata.followUpIndex, 'sending', mergedTicket, Date.parse(draft.metadata.createdAt))
+      } else if (last && !pendingFollowUps.current.has(id)) {
+        if (last.followUpGenerationStatus?.startsWith('SKIPPED_')) {
+          conversation.mark(id, last.followUpIndex, 'review', mergedTicket)
+        } else {
+          requestReply(mergedTicket, buildTurnDraftKey(mergedTicket.id, id, last.followUpIndex), id, last.submissionId, false, last.followUpIndex)
+        }
+      }
+    }
     const pendingFollowUp = pendingFollowUps.current.values().next().value
     if (pendingFollowUp) {
       const qIdx = mergedTicket.questions.findIndex((q) => q.questionId === pendingFollowUp.questionId)
@@ -2391,7 +2448,7 @@ function App() {
       )
       setActiveFollowUp(pendingFollowUp)
       for (const restored of pendingFollowUps.current.values()) {
-        conversation.mark(restored.questionId, restored.followUpIndex, 'answering', mergedTicket)
+        conversation.mark(restored.questionId, restored.followUpIndex, scoped.some(q => q.questionId === restored.questionId) ? 'ready' : 'answering', mergedTicket)
       }
       setNotice('Đã khôi phục câu hỏi phụ đang dang dở từ máy chủ. Bạn có thể tiếp tục trả lời.')
     } else {
@@ -2502,6 +2559,7 @@ function App() {
         const decibel = rms > 0 ? Math.max(0, Math.min(100, Math.round(20 * Math.log10(rms) + 100))) : 0
         setMicTestSeconds(elapsed)
         setMicLevel(decibel)
+        if (rms > 0 && rms < 0.012) noiseFloor.current = noiseFloor.current * 0.9 + rms * 0.1
         if (hasEnoughMicrophoneSignal(decibel, performance.now())) {
           finishMicrophoneTest(true)
         } else if (elapsed < MIC_TEST_TIMEOUT_SECONDS) {
@@ -3073,7 +3131,7 @@ function App() {
   const recoveryQuestion = ticket?.questions[questionIndex]
   const recoveryCount = recoveryQuestion ? recordingPolicy(recoveryQuestion, activeQuestionItemId,
     activeFollowUp?.followUpIndex ?? 0, false, activeTake).count : 0
-  const recoveryLimit = 1 + (recoveryQuestion?.maxReRecordings ?? 0)
+  const recoveryLimit = isTimedRoleplay(recoveryQuestion) ? 1 : 1 + (recoveryQuestion?.maxReRecordings ?? 0)
   const reviewEnabled = screen === 'exam' && !busy && !recording && !transcriptReviewPending && !activeTake?.isFinalized &&
     recoveryCount < recoveryLimit && (Boolean(activeFollowUp) || !(activeQuestionItemId ?
       submittedQuestionItemIdsRef.current.includes(activeQuestionItemId) :
@@ -3094,6 +3152,20 @@ function App() {
   const interruptedRecordingReplacement = replacementForInterruption(recordingRecoveryReport, candidate)
   const recoveryCandidate = reviewEnabled && candidate && recordingAnswerScopeKey(candidate.metadata) === scopeForRecovery &&
     candidate.metadata.priorCount === recoveryCount ? candidate : undefined
+  // Only an explicitly stopped capture may be promoted. A prefix left by a crash
+  // stays evidence-only, with replacement authority supplied by V3.
+  const stoppedDialogue = isTimedRoleplay(recoveryQuestion) && recoveryCandidate?.state === 'STOPPED'
+    ? recoveryCandidate : undefined
+  useEffect(() => {
+    if (!stoppedDialogue || conversation.waiting || conversation.phase === 'complete') return
+    let current = true
+    void decodeRecoveredAudio(stoppedDialogue, true).then(audio => {
+      if (!current || !canRecoverNow()) return
+      if (!audio) throw new Error('Unreadable recording')
+      return completeQuestion(true, false, undefined, audio)
+    }).catch(() => { if (current) setError(RECORDING_EVIDENCE_FAILURE_MESSAGE) })
+    return () => { current = false }
+  }, [stoppedDialogue?.metadata.captureId, conversation.waiting, conversation.phase])
   const canRecoverNow = () => {
     if (!ticket) return false
     const deadlineMs = recordingDeadline(ticket, ticket.activeSectionId, ticket.activeSlotId) ?? 0
@@ -3103,7 +3175,7 @@ function App() {
       serverNow() < deadlineMs && (!ticket.activeSectionId || getSectionRemainingSeconds(ticket, serverNow()) > 0)
   }
 
-  async function beginQuestionRecording(replacesCaptureId?: string, replacementIncidentId?: string): Promise<void> {
+  async function beginQuestionRecording(replacesCaptureId?: string, replacementIncidentId?: string, delayed?: MediaStream): Promise<void> {
     if (!microphoneReady || testingMic) {
       document.getElementById('retest-microphone')?.focus()
       return
@@ -3117,6 +3189,7 @@ function App() {
     const question = currentTicket?.questions[questionIndex]
     const deviceId = apiClient.getDeviceId()
     if (!currentTicket || !question || !deviceId) return
+    if (finishedRoleplays.current.has(currentTicket.id + ':' + question.questionId)) return
     recordingStartInFlightRef.current = true
     const epoch = recordingEpochRef.current
     const answerScopeKey = recordingScopeKeyRef.current
@@ -3142,7 +3215,7 @@ function App() {
         if (!review.candidate) setError('Đã dùng hết lượt ghi âm.')
         return
       }
-      const stream = streamRef.current
+      const stream = delayed ?? streamRef.current
       if (!hasLiveAudioTrack(stream)) {
         setMicrophoneReady(false)
         return
@@ -3407,6 +3480,28 @@ function App() {
     setScreen('exam')
   }
 
+  async function finishConversation() {
+    const source = ticketRef.current
+    const question = source?.questions[questionIndex]
+    if (!source || !question || !isTimedRoleplay(question) || recordingRef.current || recordingStartInFlightRef.current ||
+        screenRef.current !== 'exam' || submitInFlightRef.current || sectionTransitionInFlightRef.current ||
+        completeQuestionPromiseRef.current || examTerminatedRef.current) return
+    const id = question.questionId
+    const key = source.id + ':' + id
+    if (finishedRoleplays.current.has(key)) return
+    await roleplayDecision(source.id, id, 'sealed')
+    finishedRoleplays.current.add(key)
+    if (ticketRef.current?.id !== source.id || activeQuestionRef.current !== id || screenRef.current !== 'exam') return
+    pendingFollowUps.current.delete(id)
+    setActiveFollowUp(null)
+    conversation.mark(id, Number.MAX_SAFE_INTEGER, 'complete', source)
+    const updated = { ...ticketRef.current, questions: ticketRef.current.questions.map(q =>
+      q.questionId === id ? { ...q, roleplayFinished: true } : q) }
+    ticketRef.current = updated
+    setTicket(updated)
+    if (navigator.onLine) void flushPendingTurnDrafts(updated, true, true).catch(() => setSyncProblem(true))
+  }
+
   function handleToggleRecording(): void {
     const activeQuestion = ticketRef.current?.questions[questionIndex]
     if (
@@ -3646,7 +3741,7 @@ function App() {
             }))
             recordingStartedAtRef.current = null
             recordingPeakLevelRef.current = null
-            if (!isAutoBufferFinalize) {
+            if (!isAutoBufferFinalize && !isTimedRoleplay(question)) {
               const singleWord = currentFollowUpIndex === 0 && Boolean(activeQuestionItemId) && presentationKind(question) === 'READ_ALOUD_CLOZE'
               const captureFailure = evaluateAudioCapture(
                 recovery?.durationMs ?? captureDurationMs, recovery ? null : capturePeakLevel, singleWord,
@@ -3891,7 +3986,7 @@ function App() {
             setTranscriptBufferRemaining(0)
             return null
           }
-          if (ticket.activeSectionId && !isStrictSlotTimersSection(ticket) && !selectable) {
+          if ((isTimedRoleplay(question) || (ticket.activeSectionId && !isStrictSlotTimersSection(ticket))) && !selectable) {
             if (!sendReview) {
               const local = (await loadTicketTurnDrafts(ticket.id)).find(d => d.metadata.draftKey === activeTakeKey)
               if (!local) throw new Error('Recording unavailable')
@@ -5198,7 +5293,7 @@ function App() {
 
     let audio = pendingTranscriptAudioRef.current
     const stoppingCapture = !audio && recordingRef.current
-    const expiredCapture = stoppingCapture && serverNow() >=
+    const expiredCapture = stoppingCapture && !isTimedRoleplay(question) && serverNow() >=
       (recordingDeadline(currentTicket, question.sectionId, question.structureSlotId) ?? Infinity)
     const captureId = recordingSessionRef.current?.captureId
     if (stoppingCapture) {
@@ -5268,7 +5363,7 @@ function App() {
       }, !expiredCapture, serverNow)
     }
     // Leave an unfinished first take without a selectable backup. Expiry will record NO_VALID_RECORDING.
-    if (expiredCapture || preservedReviewCount) {
+    if (expiredCapture || preservedReviewCount || isTimedRoleplay(question)) {
       pendingTranscriptAudioRef.current = null
       pendingTimestampsRef.current = null
       setTranscriptReviewPending(false)
@@ -6278,7 +6373,23 @@ function App() {
               ticketId={ticket.id} sectionId={ticket.activeSectionId}>
               <PausedPlaybackContext.Provider value={sectionSession.paused}>
                 <ExamScreen
-                  recoveryPanel={ticket && !frozen && recoveryCandidate && <RecordingRecoveryPanel
+                  dialogueApi={apiClient}
+                  noiseFloor={noiseFloor.current}
+                  onFinishConversation={finishConversation}
+                  onVoiceStart={async stream => {
+                    if (!canRecoverNow() || switchingQuestion.current || (recoveryCandidate && !interruptedRecordingReplacement) ||
+                        !isTimedRoleplay(currentQuestion) || conversation.waiting || activeTake?.isFinalized) return false
+                    await beginQuestionRecording(recoveryCandidate?.metadata.captureId, interruptedRecordingReplacement, stream)
+                    return recordingRef.current
+                  }}
+                  onVoiceEnd={() => {
+                    if (recordingRef.current && !sectionTransitionInFlightRef.current && !submitInFlightRef.current) void completeQuestion(false)
+                  }}
+                  recoveryPanel={ticket && !frozen && recoveryCandidate && (isTimedRoleplay(currentQuestion)
+                    ? (!interruptedRecordingReplacement || stoppedDialogue) && <p role="status">{stoppedDialogue
+                      ? t('Đang khôi phục lượt đã lưu.', 'Restoring your saved answer.')
+                      : t('Vui lòng báo Giám thị.', 'Please notify your proctor.')}</p>
+                    : <RecordingRecoveryPanel
                     key={recoveryCandidate.metadata.captureId}
                     summary={recoveryCandidate}
                     singleWord={Boolean(currentQuestion && recoveryCandidate.metadata.questionItemId &&
@@ -6293,7 +6404,7 @@ function App() {
                     onRecord={replacementId => {
                       if (canRecoverNow()) void beginQuestionRecording(recoveryCandidate.metadata.captureId, replacementId)
                     }}
-                  />}
+                  />)}
                   recordedTake={activeTake}
                   attemptsLeft={review ? review.remaining : reviewEnabled && recoveryCount > 0 ? 0 : undefined}
                   isTakeSyncing={(questionId, itemId) => Boolean(takes[buildTurnDraftKey(ticket.id, questionId, 0, itemId ?? null)]?.syncing)}
@@ -6331,7 +6442,7 @@ function App() {
                   pendingTurnDraftsCount={pendingTurnDraftsCount}
                   transcriptReviewPending={transcriptReviewPending}
                   transcriptBufferRemaining={transcriptBufferRemaining}
-                  recordingStream={recording ? streamRef.current : null}
+                  recordingStream={recording || isTimedRoleplay(currentQuestion) ? streamRef.current : null}
                   onToggleRecording={handleToggleRecording}
                   activeQuestionItemId={activeQuestionItemId}
                   submittedQuestionItemIds={submittedQuestionItemIds}

@@ -23,9 +23,10 @@ import { ExamWorkSurfaces } from '../components/ExamWorkSurfaces'
 import { useExamDialogFocus } from '../hooks/useExamDialogFocus'
 import { resolveQuestionImageUrl } from '../utils/question-image'
 import { RoleplayCard } from '../components/RoleplayCard'
+import { TimedRoleplay, type DialogueActions } from '../components/TimedRoleplay'
 import { questionPresentation } from '../utils/question-presentation'
 import { PenPrompt } from '../components/PenPrompt'
-import { presentationKind, resolveQuestionPolicy } from '../utils/question-policy'
+import { isTimedRoleplay, presentationKind, resolveQuestionPolicy } from '../utils/question-policy'
 import { resolveEffectiveSlotMaxAudioPlays } from '../utils/audio-playback'
 import { parseClozeSegments } from '../utils/archetype-formatting'
 import { parseRoleplayCueCardConfig } from '../utils/authoring-config'
@@ -47,7 +48,7 @@ const QUESTION_KIND_LABELS: Record<string, [string, string]> = {
   TEXT_WRITING: ['Bài viết', 'Writing'],
 }
 
-interface ExamScreenProps {
+interface ExamScreenProps extends DialogueActions {
   conversation?: ReturnType<typeof import('../hooks/useRoleplaySession').useRoleplaySession>
   ticket: StudentWorkstationTicket
   studentName?: string
@@ -118,6 +119,7 @@ function formatRecordingTimer(totalSeconds: number): string {
 }
 
 export function ExamScreen({
+  dialogueApi, onVoiceStart, onVoiceEnd, onFinishConversation, noiseFloor,
   conversation,
   ticket,
   studentName = '',
@@ -183,12 +185,13 @@ export function ExamScreen({
   const reading = kind === 'READING_MULTI_ORAL'
   const listening = kind === 'LISTENING_SPEAKING'
   const roleplay = kind === 'AI_ROLEPLAY' || question.archetypeCode === 'AI_ROLEPLAY'
+  const timed = isTimedRoleplay(question)
   const roleCard = useMemo(() => parseRoleplayCueCardConfig(question.authoringConfigJson), [question.authoringConfigJson])
   const turn = (roleplay && conversation?.number) || (activeFollowUp?.followUpIndex ?? 0) + 1
   const finishedConversation = roleplay && (conversation?.phase === 'complete' ||
     conversation?.needsAttention(question.questionId) || (!conversation?.phase && !activeFollowUp && completedMainIds.includes(question.questionId)))
   const turns = 1 + (activeFollowUp?.maxFollowUpQuestions ?? questionPolicy.maxFollowUpQuestions)
-  const history = roleplay ? (ticket.followUps ?? []).filter(f => f.questionId === question.questionId)
+  const history = roleplay && !timed ? (ticket.followUps ?? []).filter(f => f.questionId === question.questionId)
     .sort((a,b) => a.followUpIndex - b.followUpIndex) : []
   const presentation = useMemo(
     () => questionPresentation(question.authoringConfigJson, question.items?.length ?? 0),
@@ -317,7 +320,7 @@ export function ExamScreen({
   const entries = freeNavigation
     ? sectionEntries(activeSectionQuestions, completedMainIds.filter(id => !conversation?.isOpen(id)), submittedItemIds,
         activeSectionDefinition?.slotIds, (id, item) => !!conversation?.isOpen(id) || !!hasPendingTake?.(id, item), isTakeSyncing,
-        conversation?.needsAttention)
+        conversation?.needsAttention, conversation?.status)
     : []
   const currentEntry = entries.find(entry =>
     entry.questionId === question.questionId && entry.itemId === activeSubItem?.id)
@@ -610,6 +613,11 @@ export function ExamScreen({
   const showSlotAdvance = !hasSections && strictSlotId && onAdvanceSlot
   const returnTask = freeNavigation && !conversation?.isOpen(question.questionId)
     ? entries.find(entry => conversation?.isOpen(entry.questionId)) : undefined
+  const backToConversation = () => {
+    setShowAdvanceConfirm(false)
+    setSubmitConfirmMode(null)
+    if (returnTask && conversation?.interrupted) requestJump(returnTask)
+  }
   const nextTask = !returnTask && freeNavigation && taskEntries.length && taskEntries.every(e => e.saved)
     ? entries.find(e => !e.saved && e.slot > (currentEntry?.slot ?? 0)) ?? entries.find(e => !e.saved)
     : undefined
@@ -618,7 +626,8 @@ export function ExamScreen({
       {returnTask ? <button className="section-advance-btn" type="button" disabled={navigationBusy}
         onClick={() => requestJump(returnTask)}>
         {t(`Quay lại hội thoại · Bài ${returnTask.slot}`, `Return to conversation · Task ${returnTask.slot}`)}
-      </button> : <button className="section-advance-btn" type="button" disabled={sectionTransitionBusy}
+      </button> : null}
+      {(!returnTask || conversation?.interrupted) && <button className="section-advance-btn" type="button" disabled={sectionTransitionBusy}
         onClick={showSectionAdvance ? requestSectionAdvance : () => void onAdvanceSlot?.(false)}>
         {strictSlotId || finishesExam ? advanceSlotLabel : freeNavigation ? t('Hoàn thành phần →', 'Finish part →') : t('Hoàn thành và sang phần tiếp →', 'Finish and continue →')}
       </button>}
@@ -653,11 +662,11 @@ export function ExamScreen({
     ? <div className="exam-roleplay-stage">
         <div className="exam-roleplay-cue-header">
           <strong>{t('Thẻ tình huống (Cue Card)', 'Role-play cue card')}</strong>
-          <span>{finishedConversation
+          {!timed && <span>{finishedConversation
             ? t(`Đã trả lời ${turn} lượt`, `Turns answered: ${turn}`)
-            : <>{t('Lượt', 'Turn')} {turn} / {turns}</>}</span>
+            : <>{t('Lượt', 'Turn')} {turn} / {turns}</>}</span>}
         </div>
-        {!finishedConversation && <small role="status">{conversation?.locked
+        {!timed && !finishedConversation && <small role="status">{conversation?.locked
           ? t('Hãy hoàn thành hội thoại trước khi chuyển bài.', 'Finish the conversation before switching tasks.')
           : conversation?.pending
             ? t('Có thể chuyển bài. Quay lại hội thoại khi có mạng.', 'You can switch tasks. Return to the conversation when online.')
@@ -708,22 +717,22 @@ export function ExamScreen({
           workLocation={<>
             {activeSectionState ? <span>{partLabel} {activeSectionState.sectionOrderIndex}</span> : null}
             {slotOrder ? <span>{taskLabel} {slotOrder}</span> : null}
-            <span>{activeFollowUp ? t('Câu hỏi phụ', 'Follow-up question') : currentEntry ? `${questionLabel} ${currentEntry.number}/${taskEntries.length}` : hasSubItems ? `${questionLabel} ${Math.max(0, question.items?.findIndex((item) => item.id === activeQuestionItemId) ?? 0) + 1}/${question.items?.length}` : t('Câu hỏi chính', 'Main question')}</span>
+            <span>{timed ? t('Hội thoại', 'Conversation') : activeFollowUp ? t('Câu hỏi phụ', 'Follow-up question') : currentEntry ? `${questionLabel} ${currentEntry.number}/${taskEntries.length}` : hasSubItems ? `${questionLabel} ${Math.max(0, question.items?.findIndex((item) => item.id === activeQuestionItemId) ?? 0) + 1}/${question.items?.length}` : t('Câu hỏi chính', 'Main question')}</span>
           </>}
           hasSections={hasSections}
           isOnline={isOnline && apiConnected}
           pendingTurnDraftsCount={pendingTurnDraftsCount}
           onEmergencyExit={onEmergencyExit}
         >
-          {hasSections ? <ExamOutline ticket={ticket} question={question} questionIndex={questionIndex}
+          {hasSections ? <ExamOutline ticket={ticket} question={question} questionIndex={questionIndex} dialogueStatus={conversation?.status}
             activeQuestionItemId={activeQuestionItemId} sectionRemainingSeconds={sectionRemainingSeconds} /> : null}
         </ExamSessionInfo>
         <div className="exam-main-column" role="region" aria-label={t('Bài làm', 'Exam workspace')}>
 
       {/* ─── Clean White Main Stage ─── */}
       <div className="practice-exam-body">
-        <ExamWorkSurfaces collapsed={isWriting && collapsed} resizable={isWriting || reading || listening || (question.archetypeCode === 'STIMULUS_MULTI_ORAL' && kind !== 'CUE_CARD_MULTI')}
-          initialShare={isWriting ? 31 : reading ? 58 : listening ? 51 : question.archetypeCode === 'STIMULUS_MULTI_ORAL' && kind !== 'CUE_CARD_MULTI' ? (hasAudioPrompt ? 51 : 58) : 50}>
+        <ExamWorkSurfaces collapsed={(timed || isWriting) && collapsed} resizable={timed || isWriting || reading || listening || (question.archetypeCode === 'STIMULUS_MULTI_ORAL' && kind !== 'CUE_CARD_MULTI')}
+          initialShare={timed ? 40 : isWriting ? 31 : reading ? 58 : listening ? 51 : question.archetypeCode === 'STIMULUS_MULTI_ORAL' && kind !== 'CUE_CARD_MULTI' ? (hasAudioPrompt ? 51 : 58) : 50}>
         {/* Question Block */}
         <article key={question.questionId} id="exam-question-pane" className={`practice-question-section ${hasQuestionImage ? 'has-image' : ''}`}>
           <div className="exam-card-heading">
@@ -733,7 +742,7 @@ export function ExamScreen({
               {wordItems && <span className="word-tally">{question.items?.filter(item => submittedItemIds.has(item.id)).length}/{question.items?.length} {t('đã lưu', 'saved')}</span>}
             </span>
             {annotatable && <HighlightToggle />}
-            {isWriting && !collapsed && <button type="button" className="writing-collapse" aria-expanded="true" aria-label={t('Thu gọn đề bài', 'Collapse prompt')} aria-controls="exam-question-pane" onClick={() => setCollapsed(true)}><ExamIcon name="doubleChevron" size={18} style={{ transform: 'rotate(180deg)' }} /></button>}
+            {(timed || isWriting) && !collapsed && <button type="button" className="writing-collapse" aria-expanded="true" aria-label={t('Thu gọn đề bài', 'Collapse prompt')} aria-controls="exam-question-pane" onClick={() => setCollapsed(true)}><ExamIcon name="doubleChevron" size={18} style={{ transform: 'rotate(180deg)' }} /></button>}
           </div>
           {!audioOnly && hasQuestionImage && resolvedImageUrl ? (
             <QuestionMediaPanel
@@ -836,7 +845,7 @@ export function ExamScreen({
             <strong>{t('Lượt', 'Turn')} {entry.followUpIndex + 1}</strong>
             <p>{entry.transcriptWhisper?.trim() || t('Đã ghi nhận câu trả lời.', 'Answer recorded.')}</p>
           </div>)}
-          {roleplay && activeFollowUp && <div className="role-turn" key={activeFollowUp.followUpIndex}>
+          {roleplay && !timed && activeFollowUp && <div className="role-turn" key={activeFollowUp.followUpIndex}>
             <strong>{presentation.examinerRole ?? roleCard.aiRole ?? t('Giám khảo AI', 'AI examiner')} · {t('Lượt', 'Turn')} {turn} / {turns}</strong>
             <p><TtsFormattedText text={activeFollowUp.prompt} /></p>
           </div>}
@@ -855,7 +864,17 @@ export function ExamScreen({
           {(reading || listening || question.archetypeCode === 'STIMULUS_MULTI_ORAL') && !hasSubItems &&
             <p role="alert" className="missing-items">{t('Đề chưa có câu hỏi con.', 'No questions are available for this task.')}</p>}
           {recoveryPanel}
-          {isWriting ? (
+          {timed && question.roleplayResponseMode ? (
+            <TimedRoleplay key={ticket.id + ':' + question.questionId}
+              dialogueApi={dialogueApi} onVoiceStart={onVoiceStart} onVoiceEnd={onVoiceEnd}
+              onFinishConversation={onFinishConversation} noiseFloor={noiseFloor}
+              ticketId={ticket.id} questionId={question.questionId} mode={question.roleplayResponseMode}
+              role={presentation.examinerRole ?? roleCard.aiRole ?? t('Giám khảo AI', 'AI examiner')}
+              session={conversation} reply={activeFollowUp} stream={recordingStream}
+              finished={question.roleplayFinished} online={isOnline && apiConnected} recording={recording}
+              disabled={busy || !!recoveryPanel || confirmationOpen || !!writingTransition}
+              expired={examRemainingSeconds <= 0 || sectionRemainingSeconds <= 0 || (strictSlotId != null && slotRemainingSeconds === 0)} />
+          ) : isWriting ? (
             <WritingAnswerPanel key={writingRecoveryKey}
               historyManager={writingHistory}
               historyKey={writingRecoveryKey}
@@ -1037,7 +1056,7 @@ export function ExamScreen({
             />
           )}
         </div>
-        {isWriting && collapsed ? (
+        {(timed || isWriting) && collapsed ? (
           <div className="writing-bottom-actions">
             <button type="button" className="writing-collapse writing-expand" aria-expanded="false"
               aria-label={t('Mở rộng đề bài', 'Expand prompt')} aria-controls="exam-question-pane"
@@ -1116,9 +1135,9 @@ export function ExamScreen({
                 className="btn btn-ghost"
                 type="button"
                 disabled={sectionTransitionBusy}
-                onClick={() => setShowAdvanceConfirm(false)}
+                onClick={backToConversation}
               >
-                {t('Tiếp tục làm bài', 'Continue exam')}
+                {conversation?.interrupted ? t('Quay lại hội thoại', 'Return to conversation') : t('Tiếp tục làm bài', 'Continue exam')}
               </button>
               <button
                 className="section-advance-btn"
@@ -1133,7 +1152,7 @@ export function ExamScreen({
                   }
                 }}
               >
-                {strictSlotId && !isLastSlotInSection ? t('Xác nhận sang bài kế tiếp', 'Continue to next task') : t('Xác nhận hoàn thành phần', 'Confirm part completion')}
+                {conversation?.interrupted ? t('Vẫn kết thúc', 'Finish anyway') : strictSlotId && !isLastSlotInSection ? t('Xác nhận sang bài kế tiếp', 'Continue to next task') : t('Xác nhận hoàn thành phần', 'Confirm part completion')}
               </button>
             </div>
           </div>
@@ -1183,8 +1202,8 @@ export function ExamScreen({
             {freeNavigation && <SectionReview entries={reviewEntries} />}
             {pendingTurnDraftsCount > 0 && <p role="status">{pendingTurnDraftsCount} {t('câu đang chờ đồng bộ', pendingTurnDraftsCount === 1 ? 'answer pending sync' : 'answers pending sync')}</p>}
             <div className="section-modal-actions">
-              <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => setSubmitConfirmMode(null)}>
-                {t('Kiểm tra lại', 'Review answers')}
+              <button className="btn btn-ghost" type="button" disabled={busy} onClick={backToConversation}>
+                {conversation?.interrupted ? t('Quay lại hội thoại', 'Return to conversation') : t('Kiểm tra lại', 'Review answers')}
               </button>
               <button
                 className="section-advance-btn"
@@ -1200,7 +1219,7 @@ export function ExamScreen({
                   }
                 }}
               >
-                {t('Xác nhận nộp bài', 'Confirm submission')}
+                {conversation?.interrupted ? t('Vẫn kết thúc', 'Finish anyway') : t('Xác nhận nộp bài', 'Confirm submission')}
               </button>
             </div>
           </div>

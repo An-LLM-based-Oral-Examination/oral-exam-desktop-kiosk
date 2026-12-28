@@ -3,8 +3,11 @@ import { useEffect, useState } from 'react'
 import type { StudentWorkstationTicket } from '../types/official-exam.types'
 import { formatDuration } from '../utils/formatters'
 import { ExamIcon } from './ExamIcon'
+import { isTimedRoleplay } from '../utils/question-policy'
+import { DialogueBadge } from './SectionNavigation'
 
 interface ExamOutlineProps {
+  dialogueStatus?: (id: string) => string
   ticket: StudentWorkstationTicket
   question: StudentWorkstationTicket['questions'][number]
   questionIndex: number
@@ -23,7 +26,7 @@ function formatConfiguredDuration(t: ReturnType<typeof useExamText>, seconds: nu
 }
 
 
-export function ExamOutline({ ticket, question, questionIndex, activeQuestionItemId, sectionRemainingSeconds }: ExamOutlineProps) {
+export function ExamOutline({ ticket, question, questionIndex, activeQuestionItemId, sectionRemainingSeconds, dialogueStatus }: ExamOutlineProps) {
   const t = useExamText()
   const activeSectionState = ticket.sectionStates?.find((state) => state.sectionId === ticket.activeSectionId)
     ?? ticket.sectionStates?.find((state) => state.status === 'IN_PROGRESS')
@@ -65,7 +68,9 @@ export function ExamOutline({ ticket, question, questionIndex, activeQuestionIte
                 0,
               )
               const slotState = ticket.slotStates?.find((candidate) => candidate.slotId === slotId)
+              const timed = questions.find(isTimedRoleplay)
               return {
+                dialogue: timed ? timed.roleplayFinished ? 'finished' : dialogueStatus?.(timed.questionId) ?? 'idle' : undefined,
                 slotId,
                 taskIndex,
                 questionCount,
@@ -78,6 +83,7 @@ export function ExamOutline({ ticket, question, questionIndex, activeQuestionIte
             const ungroupedQuestions = sectionQuestions.filter((candidate) => !candidate.structureSlotId)
             if (ungroupedQuestions.length > 0 || tasks.length === 0) {
               tasks.push({
+                dialogue: undefined,
                 slotId: `section-${section.sectionId}`,
                 taskIndex: tasks.length,
                 questionCount: ungroupedQuestions.reduce(
@@ -146,7 +152,8 @@ export function ExamOutline({ ticket, question, questionIndex, activeQuestionIte
                           <b>{t('Bài', 'Task')} {task.taskIndex + 1}</b>
                           <span>{task.questionCount} {t('câu', task.questionCount === 1 ? 'question' : 'questions')}</span>
                           {task.durationLabel ? <span>{task.durationLabel}</span> : null}
-                          {task.followUpCount > 0 ? <small>{t(`Có thể có ${task.followUpCount} câu hỏi phụ`, `Up to ${task.followUpCount} follow-up ${task.followUpCount === 1 ? 'question' : 'questions'}`)}</small> : null}
+                          <DialogueBadge status={task.dialogue} />
+                          {!task.dialogue && task.followUpCount > 0 ? <small>{t(`Có thể có ${task.followUpCount} câu hỏi phụ`, `Up to ${task.followUpCount} follow-up ${task.followUpCount === 1 ? 'question' : 'questions'}`)}</small> : null}
                           {task.isCurrent && task.currentQuestionNumber ? (
                             <em>{t('Câu', 'Question')} {task.currentQuestionNumber}/{task.questionCount}</em>
                           ) : null}

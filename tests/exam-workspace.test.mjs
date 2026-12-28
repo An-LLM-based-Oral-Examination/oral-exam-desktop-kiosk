@@ -18,6 +18,17 @@ const props = { ticket, question, questionIndex: 0, completedMainCount: 0, activ
   remainingSeconds: 900, examRemainingSeconds: 900, sectionRemainingSeconds: 400, slotRemainingSeconds: null, transcriptReviewPending: false, transcriptBufferRemaining: 0,
   onToggleRecording() {}, onTranscript() {}, onRestoreOriginalTranscript() {}, async onComplete() {}, async onSubmit() {}, async onAdvanceSection() {}, async onAdvanceSlot() {}, onEmergencyExit() {} }
 
+test('timed Roleplay omits recording controls, turn limits and all transcript history', () => {
+  for (const roleplayResponseMode of ['TEXT_ONLY', 'AUDIO_ONLY', 'AUDIO_AND_TEXT']) {
+    const q = { ...question, roleplayResponseMode, archetypeCode: 'AI_ROLEPLAY', maxReRecordings: 2 }
+    const html = renderToStaticMarkup(React.createElement(ExamScreen, { ...props, question: q,
+      ticket: { ...ticket, questions: [q], followUps: [{questionId: q.questionId, transcriptWhisper: 'private-transcript'}] },
+      activeFollowUp: { prompt: 'hidden reply', followUpIndex: 8, parentSubmissionId: 'last' } }))
+    assert.match(html, /timed-dialogue/)
+    assert.doesNotMatch(html, /private-transcript|hidden reply|Infinity|practice-mic-orb|voice-once-notice/)
+  }
+})
+
 test('untimed Bài hides Bài clock box and exposes shared section timing with collapsible context above answers', () => {
   const html = renderToStaticMarkup(React.createElement(ExamScreen, { ...props, ticket: { ...ticket, activeSlotId: null } }))
   assert.match(html, /role="region" aria-label="Bài làm"/)
