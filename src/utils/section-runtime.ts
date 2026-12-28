@@ -38,6 +38,15 @@ export function getExamDeadlineMs(ticket: StudentWorkstationTicket): number | nu
   return Math.min(sessionDeadline, examDeadline)
 }
 
+export function recordingDeadline(ticket: StudentWorkstationTicket, section?: string | null, slot?: string | null) {
+  const sectionEnd = ticket.sectionStates?.find(s => s.sectionId === section)?.deadlineUtc
+  const slotEnd = ticket.slotStates?.find(s => s.slotId === slot)?.deadlineUtc ??
+    (slot && slot === ticket.activeSlotId ? ticket.activeSlotDeadlineUtc : undefined)
+  const end = Math.min(getExamDeadlineMs(ticket) ?? Infinity,
+    sectionEnd ? Date.parse(sectionEnd) : Infinity, slotEnd ? Date.parse(slotEnd) : Infinity)
+  return Number.isFinite(end) ? end : undefined
+}
+
 export function getActiveSectionState(
   ticket: StudentWorkstationTicket,
 ): KioskSectionState | null {

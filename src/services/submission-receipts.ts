@@ -1,13 +1,20 @@
+import type { ArchiveRequest, Proof } from '../../electron/archive-contract'
+import { KeyedQueue } from './loss-prevention'
+import { sha256HexAndBase64 } from '../utils/crypto'
+import { hasDeferredWork } from './section-journal'
 import { cleanHandedOffCaptures } from './recording-journal'
 import type { SubmissionStatus } from '../types/official-exam.types'
 import {
   buildTurnDraftKey, buildWritingDraftKey, cleanReconciledBackups,
-  getReceiptEncryptionKey, loadTicketTurnDrafts, loadTicketWritingDrafts,
+  deleteTurnDraft, deleteWritingDraft, isUnconfirmedTake, getReceiptEncryptionKey, loadTicketTurnDrafts, loadTicketWritingDrafts,
 } from './offline-draft'
 
+const lifecycle = new KeyedQueue()
 const store = 'receipts'
 const ttl = 10 * 86_400_000
-type Receipt = { key: string; hash: string; submissionId: string } | { receivedAt: number; answerIds: string[] }
+type Receipt = (Proof & { archived?: boolean }) | {
+  receivedAt: number; answerIds: string[]; version?: string; studentId?: string; assignment?: string; expiryPrepared?: boolean
+}
 interface Row { id: string; ticketId: string; iv: ArrayBuffer; ciphertext: ArrayBuffer }
 
 async function usingStore<T>(operation: (db: IDBDatabase, key: CryptoKey) => Promise<T>) {
@@ -37,12 +44,19 @@ function aad(id: string, ticketId: string) {
 }
 
 async function append(db: IDBDatabase, key: CryptoKey, ticketId: string, receipt: Receipt) {
-  const id = crypto.randomUUID()
+  // A replay after an interrupted commit must have the same receipt id.
+  const id = 'key' in receipt
+    ? (await sha256HexAndBase64(new Blob([JSON.stringify([ticketId, receipt.key, receipt.hash, receipt.submissionId])]))).hex
+    : crypto.randomUUID()
+  await putReceipt(db, key, ticketId, id, receipt)
+}
+
+async function putReceipt(db: IDBDatabase, key: CryptoKey, ticketId: string, id: string, receipt: Receipt) {
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const ciphertext = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData: aad(id, ticketId) }, key, new TextEncoder().encode(JSON.stringify(receipt)),
   )
-  await commit(db, target => target.add({ id, ticketId, iv: iv.buffer, ciphertext }))
+  await commit(db, target => target.put({ id, ticketId, iv: iv.buffer, ciphertext }))
 }
 
 async function read(db: IDBDatabase, key: CryptoKey, ticketId?: string) {
@@ -60,9 +74,26 @@ async function read(db: IDBDatabase, key: CryptoKey, ticketId?: string) {
   }))
 }
 
-export async function recordAnswerReceipt(ticketId: string, key: string, hash: string, submissionId: string): Promise<void> {
+async function archive(message: ArchiveRequest) {
+  if (!await window.kioskApi?.recoveryArchive?.(message)) {
+    throw new Error('Không thể xác nhận bản sao bài làm. Vui lòng báo Giám thị.')
+  }
+}
+
+// An acknowledged answer must survive independently of the active upload queue.
+// Never remove the draft if either the encrypted file or the IndexedDB receipt failed.
+export async function recordAnswerReceipt(ticketId: string, key: string, hash: string, submissionId: string,
+  content: Blob | string): Promise<void> {
+  return lifecycle.run(ticketId, () => storeAnswer(ticketId, key, hash, submissionId, content))
+}
+
+async function storeAnswer(ticketId: string, key: string, hash: string, submissionId: string,
+  content: Blob | string): Promise<void> {
   if (!ticketId || !key.startsWith(ticketId + ':') || !hash || !submissionId) throw new Error('Invalid answer receipt')
-  await usingStore((db, encryptionKey) => append(db, encryptionKey, ticketId, { key, hash, submissionId }))
+  const proof = { key, hash: hash.toLowerCase(), submissionId }
+  const bytes = typeof content === 'string' ? new TextEncoder().encode(content).buffer : await content.arrayBuffer()
+  await archive({ action: 'save', ticket: ticketId, proof, bytes, kind: typeof content === 'string' ? 'WRITING' : 'AUDIO' })
+  await usingStore((db, encryptionKey) => append(db, encryptionKey, ticketId, { ...proof, archived: true }))
 }
 
 /** Read only the server's assignment. Unanswered generated prompts have no submission id. */
@@ -70,7 +101,7 @@ function requiredReceipts(ticketId: string, version: string, status: SubmissionS
   if (status.ticketId !== ticketId || status.examConfigVersion !== version ||
       !['SUBMITTED', 'AI_GRADED', 'PUBLISHED'].includes(status.status) ||
       !status.submittedAt || !Number.isFinite(Date.parse(status.submittedAt)) ||
-      !Array.isArray(status.requiredAnswers)) return null
+      !Array.isArray(status.requiredAnswers) || !status.requiredAnswers.length) return null
   const ids = new Set<string>()
   const slots = new Set<string>()
   const records = new Map<string, { hash: string; submissionId: string }>()
@@ -89,68 +120,137 @@ function requiredReceipts(ticketId: string, version: string, status: SubmissionS
     if (row.state !== 'RECEIVED' || !row.submissionId || typeof row.sha256 !== 'string' ||
         !/^[a-f0-9]{64}$/i.test(row.sha256) || !['WRITING', 'AUDIO'].includes(row.answerKind)) return null
     const key = row.answerKind === 'WRITING' ? buildWritingDraftKey(ticketId, row.questionId, row.questionItemId) : slot
+    if (records.has(key)) return null
     records.set(key, { hash: row.sha256.toLowerCase(), submissionId: row.submissionId })
   }
   return ids.size === status.totalSubmissions ? records : null
 }
 
-/** Only call after the server acknowledges submission. A submitted ticket alone cannot authorize deletion. */
+type Rows = Awaited<ReturnType<typeof read>>
+type Remote = NonNullable<ReturnType<typeof requiredReceipts>>
+
+async function assignmentDigest(remote: Remote) {
+  const sorted = [...remote].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+  return (await sha256HexAndBase64(new Blob([JSON.stringify(sorted)]))).hex
+}
+
+function inspect(rows: Rows, remote: Remote) {
+  const proofs = new Map<string, Proof>()
+  const covered = new Set<string>()
+  const confirmed = new Set<string>()
+  const answerIds = []
+  let latest = 0
+  for (const { id, receipt } of rows) {
+    if ('answerIds' in receipt) {
+      for (const answerId of receipt.answerIds) covered.add(answerId)
+      latest = Math.max(latest, receipt.receivedAt)
+    } else {
+      const server = remote.get(receipt.key)
+      if (!server || server.hash !== receipt.hash.toLowerCase() || server.submissionId !== receipt.submissionId) return null
+      confirmed.add(receipt.key)
+      if (receipt.archived) proofs.set(receipt.key, { key: receipt.key, ...server })
+      answerIds.push(id)
+    }
+  }
+  return { proofs: [...proofs.values()], confirmed, latest, answerIds, covered }
+}
+
+// Crash after Backend acceptance but before the local receipt committed. Only the exact
+// accepted bytes can leave the queue. Never pick a different take or resubmit here.
+async function recoverAccepted(ticketId: string, remote: Remote) {
+  const recover = async (key: string, body: Blob | string) => {
+    const proof = remote.get(key)
+    if (!proof) return false
+    const hash = await sha256HexAndBase64(typeof body === 'string' ? new Blob([body]) : body)
+    if (hash.hex !== proof.hash) return false
+    await storeAnswer(ticketId, key, proof.hash, proof.submissionId, body)
+    return true
+  }
+  for (const { metadata: m, audio } of await loadTicketTurnDrafts(ticketId)) {
+    if (isUnconfirmedTake(m) || !await recover(m.draftKey, audio)) return false
+    await deleteTurnDraft(m.draftKey, remote.get(m.draftKey)!.hash)
+  }
+  for (const draft of await loadTicketWritingDrafts(ticketId)) {
+    const key = buildWritingDraftKey(ticketId, draft.questionId, draft.questionItemId)
+    if (!await recover(key, draft.writtenAnswerText.trimEnd())) return false
+    await deleteWritingDraft(ticketId, draft.questionId, draft.questionItemId, remote.get(key)!.hash)
+  }
+  return true
+}
+
 export async function reconcileSubmission(ticketId: string, nowMs: number, unresolved: boolean,
-  version: string | undefined, getStatus: () => Promise<SubmissionStatus>): Promise<boolean> {
-  if (unresolved || !ticketId || !Number.isFinite(nowMs) || nowMs <= 0) return false
-  if (!version) return false
-  if ((await loadTicketTurnDrafts(ticketId)).length || (await loadTicketWritingDrafts(ticketId)).length) return false
+  version: string | undefined, getStatus: () => Promise<SubmissionStatus>, studentId?: string): Promise<boolean> {
+  if (unresolved || !ticketId || !Number.isFinite(nowMs) || nowMs <= 0 || !version) return false
   const remote = await getStatus().then(status => requiredReceipts(ticketId, version, status)).catch(() => null)
   if (!remote) return false
+  return lifecycle.run(ticketId, () => finalize(ticketId, nowMs, version, studentId, remote))
+}
+
+async function finalize(ticketId: string, nowMs: number, version: string, studentId: string | undefined, remote: Remote) {
+  if (!await recoverAccepted(ticketId, remote)) return false
   return usingStore(async (db, encryptionKey) => {
     const rows = await read(db, encryptionKey, ticketId)
-    const confirmed = new Set<string>()
-    const covered = new Set<string>()
-    const answerIds = []
-    for (const { id, receipt } of rows) {
-      if ('answerIds' in receipt) {
-        for (const answerId of receipt.answerIds) covered.add(answerId)
-      } else {
-        const server = remote.get(receipt.key)
-        if (!server || server.hash !== receipt.hash.toLowerCase() || server.submissionId !== receipt.submissionId) return false
-        confirmed.add(receipt.key)
-        answerIds.push(id)
-      }
-    }
-    // A blocked cleanup must not start the expiry clock for the proof needed on retry.
-    if (!await cleanReconciledBackups(ticketId, confirmed, false)) return false
+    const info = inspect(rows, remote)
+    if (!info || !await cleanReconciledBackups(ticketId, info.confirmed, false)) return false
+    const { proofs, latest, answerIds, covered } = info
     const uncovered = answerIds.filter(id => !covered.has(id))
-    if (!rows.some(row => 'answerIds' in row.receipt) || uncovered.length) {
-      await append(db, encryptionKey, ticketId, { receivedAt: nowMs, answerIds: uncovered })
-    }
+    const assignment = await assignmentDigest(remote)
+    const bound = rows.map(row => row.receipt).filter(r => 'receivedAt' in r).filter(r => r.assignment)
+    if (bound.some(r => r.assignment !== assignment || r.studentId !== studentId || r.version !== version)) return false
+    const fresh = !bound.length || uncovered.length > 0
+    const receivedAt = fresh ? Math.floor(nowMs) : latest
+    // Persist the same timestamp across a crash between the two stores.
+    if (fresh) await append(db, encryptionKey, ticketId, { receivedAt, version, studentId, assignment, answerIds: uncovered })
+    if (proofs.length) await archive({ action: 'finalize', ticket: ticketId, proofs, version, receivedAt, now: receivedAt })
     return true
   })
 }
 
-/** Expire only receipts linked to a finalized submission. Clock must come from the server. */
-export async function pruneSubmissionReceipts(nowMs: number): Promise<number> {
-  if (!Number.isFinite(nowMs) || nowMs <= 0) return 0
+interface RetentionSession {
+  studentId: string
+  getStatus: (ticket: string) => Promise<SubmissionStatus>
+}
+
+/** A new login supplies server time. Only query this student's own tickets. */
+export async function pruneSubmissionReceipts(nowMs: number, session: RetentionSession): Promise<number> {
+  if (!Number.isSafeInteger(nowMs) || nowMs <= 0 || !session?.studentId) return 0
   return usingStore(async (db, key) => {
-    const expired = new Set<string>()
+    let removed = 0
     const rows = await read(db, key)
     for (const ticketId of new Set(rows.map(row => row.ticketId))) {
       const group = rows.filter(row => row.ticketId === ticketId)
-      const covered = new Set<string>()
-      const confirmed = new Set<string>()
-      let latest = 0
-      for (const { receipt } of group) {
-        if ('receivedAt' in receipt) {
-          latest = Math.max(latest, receipt.receivedAt)
-          for (const id of receipt.answerIds) covered.add(id)
-        } else confirmed.add(receipt.key)
-      }
-      if (!latest || nowMs < latest + ttl ||
-          group.some(row => 'key' in row.receipt && !covered.has(row.id))) continue
-      if (!await cleanReconciledBackups(ticketId, confirmed)) continue
-      await cleanHandedOffCaptures(ticketId, confirmed)
-      for (const row of group) expired.add(row.id)
+      const final = group.map(row => row.receipt).filter(r => 'receivedAt' in r)
+        .sort((a,b) => b.receivedAt - a.receivedAt)[0]
+      if (!final?.version || final.studentId !== session.studentId || nowMs < final.receivedAt + ttl) continue
+      const version = final.version
+      const remote = await session.getStatus(ticketId)
+        .then(status => requiredReceipts(ticketId, version, status)).catch(() => null)
+      if (!remote || !final.assignment || final.assignment !== await assignmentDigest(remote)) continue
+      removed += await lifecycle.run(ticketId, async () => {
+        const current = await read(db, key, ticketId)
+        const info = inspect(current, remote)
+        if (!info || info.latest !== final.receivedAt || info.answerIds.some(id => !info.covered.has(id)) ||
+            await hasDeferredWork(ticketId) || !await cleanReconciledBackups(ticketId, info.confirmed, false)) return 0
+        if (info.proofs.length) {
+          const latest = current.find(row => 'receivedAt' in row.receipt &&
+            row.receipt.receivedAt === final.receivedAt && row.receipt.assignment === final.assignment &&
+            row.receipt.studentId === session.studentId && row.receipt.version === version)
+          if (!latest || !('receivedAt' in latest.receipt)) return 0
+          const request = { ticket: ticketId, proofs: info.proofs, version, receivedAt: final.receivedAt, now: nowMs }
+          // Stage the verified folder, then persist authorization before deleting any file.
+          // After a crash an absent folder alone is never proof of a completed cleanup.
+          if (!latest.receipt.expiryPrepared) {
+            await archive({ ...request, action: 'prepare-expiry' })
+            await putReceipt(db, key, ticketId, latest.id, { ...latest.receipt, expiryPrepared: true })
+          }
+          await archive({ ...request, action: 'expire' })
+        }
+        if (!await cleanReconciledBackups(ticketId, info.confirmed)) return 0
+        await cleanHandedOffCaptures(ticketId, info.confirmed)
+        await commit(db, target => { for (const row of current) target.delete(row.id) })
+        return current.length
+      }).catch(() => 0)
     }
-    if (expired.size) await commit(db, target => { for (const id of expired) target.delete(id) })
-    return expired.size
+    return removed
   })
 }

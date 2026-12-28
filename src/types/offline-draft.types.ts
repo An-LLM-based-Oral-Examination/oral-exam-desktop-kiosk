@@ -10,6 +10,7 @@ export type TurnDraftStage =
 export interface OfflineSeal { key: string; elapsedMs: number; signature: string }
 
 export interface TurnDraftMetadata {
+  deviceId?: string
   seal?: OfflineSeal
   draftKey: string
   ticketId: string
