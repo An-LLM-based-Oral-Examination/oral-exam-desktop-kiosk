@@ -35,6 +35,7 @@ import type {
   KioskSlotState,
   KioskWritingDraftState,
   OfficialExamNextFollowUpResponse,
+  RoleplayResponseMode,
   OfficialExamTicketStateResponse,
   StudentWorkstationTicket,
   TicketCheckInPhotoResponse,
@@ -550,7 +551,7 @@ export class ApiClient {
   }
 
   async getCurrentTicket(): Promise<StudentWorkstationTicket> {
-    const payload = await this.request<unknown>('/official-exams/tickets/current')
+    const payload = await this.request<unknown>('/official-exams/tickets/current', { headers: { 'X-Roleplay-Protocol': '1' } })
     const ticket = normalizeTicket(unwrap<unknown>(payload))
     if (this.entryConfig) {
       if (ticket.id !== this.entryConfig.id) throw new VersionUnavailable()
@@ -597,7 +598,7 @@ export class ApiClient {
   async startExam(ticketId: string): Promise<StartExamTicketResponse> {
     const payload = await this.request<unknown>(`/official-exams/tickets/${encodeURIComponent(ticketId)}/start`, {
       method: 'POST',
-      headers: { 'X-Kiosk-Recovery': '2' },
+      headers: { 'X-Kiosk-Recovery': '2', 'X-Roleplay-Protocol': '1' },
     })
     const record = unwrapRecord(unwrap<unknown>(payload), 'Phản hồi bắt đầu bài thi không hợp lệ.')
     return {
@@ -1027,9 +1028,10 @@ export class ApiClient {
       `/official-exams/tickets/${encodeURIComponent(ticketId)}/submissions/${encodeURIComponent(submissionId)}/next-followup`,
       { method: 'POST', signal },
     )
-      const record = unwrapRecord(payload, 'Phản hồi câu hỏi phụ không hợp lệ.')
-      return {
-        outcome: parseFollowUpOutcome(record.outcome),
+    const record = unwrapRecord(payload, 'Phản hồi câu hỏi phụ không hợp lệ.')
+    return {
+      outcome: parseFollowUpOutcome(record.outcome),
+      roleplayPlaybackState: playbackState(record.roleplayPlaybackState),
       hasMoreFollowUp: record.hasMoreFollowUp === true,
       isProcessing: record.isProcessing === true,
       followUpIndex: typeof record.followUpIndex === 'number' ? record.followUpIndex : 0,
@@ -1038,6 +1040,36 @@ export class ApiClient {
       questionId: requiredString(record, 'questionId', 'Phản hồi thiếu questionId.'),
       followUpPrompt: nullableString(record, 'followUpPrompt'),
     }
+  }
+
+  async roleplayAudio(ticketId: string, submissionId: string, signal?: AbortSignal) {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/submissions/${encodeURIComponent(submissionId)}/roleplay-audio`,
+      { method: 'POST', signal },
+    )
+    const record = unwrapRecord(payload, 'Phản hồi âm thanh không hợp lệ.')
+    const state = playbackState(record.playbackState)
+    if (!state) throw new Error('Trạng thái phát không hợp lệ.')
+    return {
+      audioBase64: requiredString(record, 'audioBase64', 'Thiếu âm thanh.'),
+      contentType: requiredString(record, 'contentType', 'Thiếu định dạng âm thanh.'),
+      playbackState: state,
+    }
+  }
+
+  async roleplayPlayback(ticketId: string, submissionId: string, state: 'PLAYING' | 'COMPLETED', signal?: AbortSignal): Promise<void> {
+    const timeout = AbortSignal.timeout(5000)
+    await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/submissions/${encodeURIComponent(submissionId)}/roleplay-playback`,
+      { method: 'POST', body: { playbackState: state }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout },
+    )
+  }
+
+  async finishRoleplay(ticketId: string, questionId: string): Promise<void> {
+    await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/questions/${encodeURIComponent(questionId)}/finish-roleplay`,
+      { method: 'POST', signal: AbortSignal.timeout(5000) },
+    )
   }
 
   async submitExam(
@@ -1402,6 +1434,14 @@ function normalizeAudioUploadAuthorization(payload: unknown): AudioUploadAuthori
   }
 }
 
+function playbackState(value: unknown): WorkstationFollowUpItem['roleplayPlaybackState'] {
+  return value === 'NOT_PLAYED' || value === 'PLAYING' || value === 'COMPLETED' ? value : undefined
+}
+
+function roleplayMode(value: unknown): RoleplayResponseMode | undefined {
+  return value === 'AUDIO_ONLY' || value === 'AUDIO_AND_TEXT' || value === 'TEXT_ONLY' ? value : undefined
+}
+
 function normalizeFollowUps(rawFollowUps: unknown): WorkstationFollowUpItem[] {
   if (!Array.isArray(rawFollowUps)) return []
   return rawFollowUps
@@ -1411,8 +1451,11 @@ function normalizeFollowUps(rawFollowUps: unknown): WorkstationFollowUpItem[] {
       parentSubmissionId: nullableString(item, 'parentSubmissionId'),
       questionId: requiredAnyString(item, ['examQuestionId', 'questionId'], 'Follow-up thiếu examQuestionId.'),
       followUpIndex: typeof item.followUpIndex === 'number' ? item.followUpIndex : 0,
-      followUpPrompt: nullableString(item, 'followUpPrompt'),
-      generatedFollowUpPrompt: nullableString(item, 'generatedFollowUpPrompt'),
+      roleplayResponseMode: roleplayMode(item.roleplayResponseMode),
+      roleplayPlaybackState: playbackState(item.roleplayPlaybackState),
+      followUpGenerationStatus: nullableString(item, 'followUpGenerationStatus'),
+      followUpPrompt: item.roleplayResponseMode === 'AUDIO_ONLY' ? null : nullableString(item, 'followUpPrompt'),
+      generatedFollowUpPrompt: item.roleplayResponseMode === 'AUDIO_ONLY' ? null : nullableString(item, 'generatedFollowUpPrompt'),
       transcriptWhisper: nullableString(item, 'transcriptWhisper'),
       audioObjectKey: nullableString(item, 'audioObjectKey'),
       audioHashSha256: nullableString(item, 'audioHashSha256'),
@@ -1585,6 +1628,8 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
           inputMode: nullableString(question, 'inputMode'),
           transcriptBufferSeconds: optionalNumber(question, 'transcriptBufferSeconds') ?? null,
           hasFollowUp: typeof question.hasFollowUp === 'boolean' ? question.hasFollowUp : undefined,
+          roleplayResponseMode: roleplayMode(question.roleplayResponseMode),
+          roleplayFinished: question.roleplayFinished === true,
           maxFollowUpQuestions: optionalNumber(question, 'maxFollowUpQuestions'),
           archetypeCode: (archetypeCode ?? undefined) as WorkstationExamQuestion['archetypeCode'],
           gradingMode: (nullableString(question, 'gradingMode') ?? undefined) as WorkstationExamQuestion['gradingMode'],

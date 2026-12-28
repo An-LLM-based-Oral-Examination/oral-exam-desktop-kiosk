@@ -8,6 +8,8 @@ export type ScreenId =
   | 'blocked'
 
 export interface ActiveFollowUpState {
+  roleplayPlaybackState?: import('./official-exam.types').RoleplayPlaybackState
+  autoPlay?: boolean
   questionId: string
   parentSubmissionId: string
   followUpIndex: number

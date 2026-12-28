@@ -35,6 +35,8 @@ export interface WorkstationExamQuestion {
   inputMode?: ExamInputMode | null
   transcriptBufferSeconds?: number | null
   hasFollowUp?: boolean
+  roleplayResponseMode?: RoleplayResponseMode
+  roleplayFinished?: boolean
   maxFollowUpQuestions?: number
   archetypeCode?: QuestionArchetype
   gradingMode?: SlotGradingMode
@@ -313,7 +315,13 @@ export interface DirectCheckInVerificationResponse {
   note: string | null
 }
 
+export type RoleplayResponseMode = 'TEXT_ONLY' | 'AUDIO_ONLY' | 'AUDIO_AND_TEXT'
+export type RoleplayPlaybackState = 'NOT_PLAYED' | 'PLAYING' | 'COMPLETED'
+
 export interface WorkstationFollowUpItem {
+  roleplayResponseMode?: RoleplayResponseMode
+  roleplayPlaybackState?: RoleplayPlaybackState
+  followUpGenerationStatus?: string | null
   submissionId: string
   parentSubmissionId: string | null
   questionId: string
@@ -544,6 +552,7 @@ export interface SubmitQuestionAnswerResponse {
 export type FollowUpOutcome = 'PROCESSING' | 'GENERATED' | 'NOT_REQUIRED' | 'SYSTEM_ERROR' | 'TIME_EXPIRED'
 
 export interface OfficialExamNextFollowUpResponse {
+  roleplayPlaybackState?: RoleplayPlaybackState
   outcome?: FollowUpOutcome | null
   hasMoreFollowUp: boolean
   isProcessing: boolean
