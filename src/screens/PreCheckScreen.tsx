@@ -223,7 +223,7 @@ export function PreCheckScreen({
   }
   if (windowsAgentMissing) {
     envIssues.push(
-      t('Không kết nối được tác nhân giám sát Windows (Oes.WindowsAgent). Không thể xác minh môi trường thi an toàn.', 'Cannot connect to Oes.WindowsAgent. The exam environment could not be verified.'),
+      t('Không thể xác minh an toàn máy thi. Vui lòng báo Giám thị để kiểm tra hoặc thử lại.', 'The exam environment could not be verified. Contact the proctor or try again.'),
     )
   }
   if (agent?.remoteControlDetected && agent.remoteControlProcesses.length > 0) {

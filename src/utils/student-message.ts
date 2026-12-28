@@ -14,6 +14,9 @@ const TECHNICAL_CODE_PATTERN = /\s*\([A-Z][A-Z0-9_]{2,}\)\.?/g
 export function toStudentMessage(message: string): string {
   const normalized = message.trim()
   if (!normalized) return ''
+  if (/audio receipt|audio draft integrity|empty recording|recording unavailable|recording confirmation required|draft changed during|pending review|invalid (draft|recording) scope/i.test(normalized)) {
+    return 'Chưa thể xác nhận bản ghi. Vui lòng báo Giám thị để được hỗ trợ.'
+  }
   if (/UNRESOLVED_EXAM_INCIDENT/i.test(normalized)) return 'Sự cố đang chờ xử lý. Hãy báo Giám thị và đợi xác nhận nộp bài.'
   if (/PENDING_ANSWER_SYNC/i.test(normalized)) return 'Đang gửi các câu trả lời còn lại. Hãy giữ nguyên màn hình.'
   if (/INCIDENT_NOT_OPEN/i.test(normalized)) return 'Yêu cầu hỗ trợ đã được xử lý hoặc không còn mở. Hãy làm mới trạng thái.'
