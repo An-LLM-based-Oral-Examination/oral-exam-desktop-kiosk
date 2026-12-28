@@ -147,4 +147,8 @@ export async function readFinal(ticket: StudentWorkstationTicket, deviceId: stri
   return { sectionId: new TextDecoder().decode(data), revision: row.revision }
 }
 
+export function hasDeferredWork(ticketId: string) {
+  return database(async db => Boolean(await read(db, ticketId) || await read(db, 'final:' + ticketId)))
+}
+
 export const clearFinal = (ticketId: string, revision: string) => commit('final:' + ticketId, revision)

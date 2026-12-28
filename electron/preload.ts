@@ -86,6 +86,9 @@ async function newClock() {
 let clock: { ticket: string; value: ReturnType<typeof newClock> } | undefined
 const inputs = new Map<string, { text: string; at: number }>()
 contextBridge.exposeInMainWorld('kioskApi', {
+  async recoveryArchive(message: import('./archive-contract').ArchiveRequest) {
+    return (await ipcRenderer.invoke('recovery-archive', message)) === true
+  },
   async beginSealClock(ticket: string) {
     if (clock?.ticket !== ticket) {
       inputs.clear()

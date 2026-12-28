@@ -3,7 +3,7 @@ import type { RecordingEvidenceSummary } from '../types/recording-evidence.types
 
 class ResumeProtocolError extends Error {}
 
-export type ResumeView = 'reporting' | 'waiting' | 'forwarded' | 'blocked' | 'offline' | 'restoring'
+export type ResumeView = 'retry' | 'ready' | 'reporting' | 'waiting' | 'forwarded' | 'blocked' | 'offline' | 'restoring'
 
 export function latestInterruption(entries: RecordingEvidenceSummary[]) {
   const replaced = new Set(entries.map(e => e.metadata.replacesCaptureId))
@@ -25,6 +25,7 @@ export async function awaitResume(
   client: Pick<ApiClient, 'reportRecovery' | 'resumeTicket'>, ticketId: string, pending: number,
   incident: RecoveryIncident | undefined, current: () => boolean, show: (state: ResumeView) => void,
   delay = () => new Promise<void>(resolve => setTimeout(resolve, 3000)),
+  accept?: (incidentId: string) => boolean,
 ): Promise<RecoveryReport | undefined> {
   let sent = false
   let requested: string | undefined
@@ -42,6 +43,11 @@ export async function awaitResume(
       }
       if (report.resumeState === 'ACTIVE' || report.resumeState === 'SYNC_ONLY' || report.resumeState === 'SEALED_SYNC') return report
       if (report.resumeState === 'RESUME_READY' && report.resumeIncidentId && !requested) {
+        if (accept && !accept(report.resumeIncidentId)) {
+          show('ready')
+          await delay()
+          continue
+        }
         requested = report.resumeIncidentId
         show('restoring')
         continue

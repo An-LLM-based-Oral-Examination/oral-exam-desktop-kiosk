@@ -38,7 +38,7 @@ function makeTicket(overrides = {}) {
     startTime: '2026-12-06T08:00:00Z',
     endTime: '2026-12-06T09:00:00Z',
     shiftStatus: 'in_progress',
-    sessionTitle: 'SWP391 Final',
+    requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'SWP391 Final',
     studentId: 'student-1',
     seatNumber: 12,
     status: 'IN_PROGRESS',
@@ -407,7 +407,7 @@ test('DK-3: ApiClient parses examCode while LobbyScreen hides exam identifiers f
         startTime: '2026-12-06T08:00:00Z',
         endTime: '2026-12-06T09:00:00Z',
         shiftStatus: 'in_progress',
-        sessionTitle: 'PRN231',
+        requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'PRN231',
         studentId: 'sv-1',
         seatNumber: 8,
         status: 'IN_PROGRESS',
@@ -866,6 +866,7 @@ test('Red-Team fix: early-opened shift before startTime enters ExamScreen and su
     addEventListener: () => {},
     removeEventListener: () => {},
     kioskApi: {
+      recoveryArchive: async () => true,
       getRuntimeInfo: async () => ({
         appName: 'Oral Exam Desktop Kiosk',
         appVersion: '0.1.1',
@@ -988,7 +989,7 @@ test('Red-Team fix: early-opened shift before startTime enters ExamScreen and su
         endTime: endIso,
         shiftStatus: 'in_progress',
         isExamPublished: true,
-        sessionTitle: 'SWD392 Final',
+        requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'SWD392 Final',
         studentId: 'u-early',
         seatNumber: 3,
         status: 'IN_PROGRESS',
@@ -1098,6 +1099,14 @@ test('Red-Team fix: early-opened shift before startTime enters ExamScreen and su
         status: 'RECORDED',
         canRequestFollowUp: false,
       })
+    }
+    if (urlStr.endsWith('/tickets/t-early/recovery')) return jsonResponse({ ticketId: 't-early', incidents: [], pendingCount: 0 })
+    if (urlStr.endsWith('/tickets/t-early/submission') && init.method === 'GET') {
+      const { createHash } = await import('node:crypto'); const hash = text => createHash('sha256').update(text).digest('hex')
+      const answers = [{questionId:'q-writing-early',submissionId:'sub-w-1',sha256:hash(capturedAnswerBody.writtenAnswerText),answerKind:'WRITING'}]
+      return jsonResponse({ ticketId: 't-early', status: 'SUBMITTED', submittedAt: new Date().toISOString(),
+        examConfigVersion: 'a'.repeat(32) + '.1', totalSubmissions: answers.length, pendingSubmissions: 0, gradedSubmissions: 0, failedSubmissions: 0,
+        requiredAnswers: answers.map(a => ({ ...a, state: 'RECEIVED', followUpIndex: 0 })) })
     }
     if (urlStr.endsWith('/tickets/t-early/submission')) {
       callSequence.push('submission')
@@ -1414,7 +1423,7 @@ test('AUDITED and LOCKED ticket statuses route to BlockedScreen (not SubmittedSc
           endTime: endIso,
           shiftStatus: 'in_progress',
           isExamPublished: true,
-          sessionTitle: 'PRN231',
+          requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'PRN231',
           studentId: 'u-aud',
           seatNumber: 1,
           status: terminalStatus,
@@ -1523,6 +1532,7 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
     addEventListener: () => {},
     removeEventListener: () => {},
     kioskApi: {
+      recoveryArchive: async () => true,
       getRuntimeInfo: async () => ({
         appName: 'Oral Exam Desktop Kiosk',
         appVersion: '0.1.1',
@@ -1733,7 +1743,7 @@ test('VoiceWithTranscriptEdit manual completeActiveSlot(MANUAL_NEXT) and complet
         endTime: endIso,
         shiftStatus: 'in_progress',
         isExamPublished: true,
-        sessionTitle: 'PRN231',
+        requiredKioskVersion: '0.1.1', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'PRN231',
         studentId: 'u-mn',
         seatNumber: 1,
         status: 'IN_PROGRESS',

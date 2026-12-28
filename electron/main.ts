@@ -1,4 +1,6 @@
-import { app, BrowserWindow, ipcMain, Menu, net, powerMonitor, session } from 'electron/main'
+import { app, BrowserWindow, ipcMain, Menu, net, powerMonitor, session, safeStorage } from 'electron/main'
+import { RecoveryArchive } from './recovery-archive'
+import type { ArchiveRequest } from './archive-contract'
 import { InterruptionEvidence } from './interruption-evidence'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
@@ -33,6 +35,8 @@ const electronDirectory = __dirname
 const MAX_R2_UPLOAD_BYTES = 26 * 1024 * 1024
 const MAX_R2_DOWNLOAD_BYTES = 26 * 1024 * 1024
 const ALLOWED_UPLOAD_HEADER_NAMES = new Set(['content-type', 'if-none-match'])
+// A renderer-supplied date alone must never authorize physical deletion in a packaged kiosk.
+const receiptDates = new Map<string, number>()
 let mainWindow: BrowserWindow | null = null
 let evidence: InterruptionEvidence
 let authenticatedWindowMode = false
@@ -138,6 +142,23 @@ function toUploadUint8Array(raw: unknown): Uint8Array | null {
 }
 
 function configureIpc(): void {
+  const archive = new RecoveryArchive(path.join(app.getPath('userData'), 'exam-recovery'), safeStorage)
+  ipcMain.handle('recovery-archive', async (event, message: ArchiveRequest) => {
+    if (!isTrustedSender(event.sender, event.senderFrame)) return false
+    try {
+      if (app.isPackaged && (message?.action === 'prepare-expiry' || message?.action === 'expire')) {
+        const serverDate = receiptDates.get(message.ticket)
+        if (message.action === 'expire') receiptDates.delete(message.ticket)
+        if (!serverDate) return false
+        message = { ...message, now: Math.min(serverDate, message.now) }
+      }
+      await archive.request(message)
+      return true
+    } catch {
+      localLogger?.warn('recovery-archive-unavailable')
+      return false
+    }
+  })
   ipcMain.handle('interruption-evidence', (event, ticket: unknown, action: unknown) => {
     if (!isTrustedSender(event.sender, event.senderFrame)) return 'UNKNOWN'
     return evidence.request(getOrCreatePersistentDeviceId(), ticket, action)
@@ -626,6 +647,13 @@ function configureApiCorsAndSecurityHeaders(): void {
       isMainWindowRequest(details.webContentsId) &&
       (details.url === normalizedApiPrefix || details.url.startsWith(`${normalizedApiPrefix}/`))
     ) {
+      const receipt = /^\/official-exams\/tickets\/([a-z0-9_-]+)\/submission$/i.exec(details.url.slice(normalizedApiPrefix.length))
+      if (receipt && details.method === 'GET') {
+        const date = Object.entries(responseHeaders).find(([k]) => k.toLowerCase() === 'date')?.[1]
+        const time = Date.parse((Array.isArray(date) ? date[0] : date) ?? '')
+        receiptDates.delete(receipt[1])
+        if (details.statusCode === 200 && Number.isFinite(time)) receiptDates.set(receipt[1], time)
+      }
       deleteHeaderIgnoreCaseArray(responseHeaders, 'access-control-allow-origin')
       responseHeaders['Access-Control-Allow-Origin'] = [allowedRendererOrigin]
       if (!hasHeaderIgnoreCase(responseHeaders, 'access-control-allow-headers')) {

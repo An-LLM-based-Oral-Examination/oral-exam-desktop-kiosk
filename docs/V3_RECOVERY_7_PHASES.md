@@ -8,8 +8,19 @@ Chủ trì xuyên suốt Desktop, Windows Agent, API và Web. Giữ migration đ
 - 3A, 7A, 9A. Chỉ bù thời gian mất do lỗi hệ thống có bằng chứng, đến khi quay lại, tổng 300 giây/vé. Chặn trước lịch tiếp theo cùng phòng, người coi hoặc sinh viên, dành 15 phút điểm danh và 120 giây gửi. Không kéo dài lịch chung. Không thêm vòng duyệt chỉ vì quay lại muộn.
 - 4A, 8A. Máy còn hoạt động tiếp tục offline trên Part đủ điều kiện. Duyệt nhóm vẫn phải kiểm từng vé, không tự cấp giờ cho cả phòng. Ngoại lệ diện rộng vượt trần xử lý riêng.
 - 5A, 6A. Vào làm tiếp sau khi thoát cần HOLD → FORWARDED → APPROVED/RESUME_READY → RESUMED. Hết hạn hiệu lực chỉ được gửi bản đã khóa trên đúng vé, máy. SYNC_ONLY và SEALED_SYNC không mở editor. Quá 120 giây cần ALLOW_LATE.
-- 10A. Roleplay thử lại có giới hạn, không tạo câu trả lời trùng. Chỉ ghi nhận gián đoạn thực khi không thể tiếp tục. TBM đặt MaxReRecordings 0..2 riêng cho mỗi lượt, mặc định 0. Chỉ bản chốt được gửi. LOSS-06 giữ bản chưa chốt làm bằng chứng.
+- 10A. Roleplay thử lại có giới hạn, không tạo câu trả lời trùng. Chỉ ghi nhận gián đoạn thực khi không thể tiếp tục. TBM đặt MaxReRecordings 0..2 riêng cho mỗi lượt, mặc định 0. Chỉ bản chốt được gửi. Quy tắc mới bên dưới bổ sung điều kiện tự chốt khi hết giờ.
 - Giữ API /tickets/{ticketId}/recovery, thêm incident.evidenceCode tùy chọn (mã thiết bị, không tin để cấp thời gian). API giám sát trả cause (SYSTEM, PERSONAL, UNKNOWN) và evidenceCode. Backend tự đối chiếu bằng chứng nội bộ, không nhận cause hay số giây từ người dùng. Lưu audit theo vé và sự cố. DENY_RESUME yêu cầu reason. Giữ hợp đồng duyệt nhóm.
+
+## Quy tắc chốt bản ghi khi hết giờ
+
+Desktop đã triển khai quy tắc dưới đây. Xem [các ca còn cần nghiệm thu](PHASE_ACCEPTANCE_PENDING.md), bao gồm từng lượt AI Roleplay.
+
+- Nếu sinh viên đã Confirm, gửi đúng bản đã chọn.
+- Nếu hết giờ mà chưa Confirm, tự chốt bản hợp lệ mới nhất đã lưu hoàn chỉnh trước hạn của câu, Task, Part hoặc toàn bài đang áp dụng. Ví dụ lượt 2 đã lưu trước hạn và lượt 3 còn ghi dở thì dùng lượt 2.
+- Nếu không có bản hợp lệ đã lưu trước hạn, giữ dữ liệu phục vụ đối soát theo V3. Dạng chỉ ghi một lần giữ quy tắc hiện hành.
+- Quy tắc mới thay thế cách chỉ lưu bằng chứng đối với trường hợp hết giờ có bản hợp lệ đủ điều kiện. Xử lý khi chủ động nộp bài hoặc gặp sự cố giữ theo các quy tắc riêng đã chốt.
+
+Khi hết giờ, [App.tsx](../src/App.tsx) gọi `queueExpiredTakes` với hạn tương ứng trước khi gọi `archiveUnconfirmedTakes`. [offline-draft.ts](../src/services/offline-draft.ts) tách dữ liệu chỉ dùng đối soát khỏi hàng đợi gửi. Khi nghiệm thu, đối chiếu bản ghi máy chủ nhận cho từng câu hoặc lượt Roleplay sau khi mất mạng và thử gửi lại.
 
 ## Chờ kết thúc kiểm thử thủ công để triển khai chung Desktop và Backend
 

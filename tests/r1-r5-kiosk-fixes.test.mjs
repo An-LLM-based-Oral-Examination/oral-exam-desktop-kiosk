@@ -50,7 +50,7 @@ function makeTicketPayload(overrides = {}) {
     startTime: '2026-12-17T08:00:00Z',
     endTime: '2026-12-17T09:00:00Z',
     shiftStatus: 'in_progress',
-    sessionTitle: 'SWD392 Final',
+    requiredKioskVersion: '0.3.0', examConfigVersion: 'a'.repeat(32) + '.1', sessionTitle: 'SWD392 Final',
     courseCode: 'SWD392',
     courseName: 'Software Architecture',
     studentId: 'sv-1',
@@ -363,6 +363,7 @@ async function withMountedApp(fetchImpl, runTest, options = {}) {
       for (const fn of Array.from(windowListeners.get(type) ?? [])) fn(event)
     },
     kioskApi: {
+      recoveryArchive: async () => true,
       getRuntimeInfo: async () => ({
         appName: 'Oral Exam Desktop Kiosk',
         appVersion: '0.3.0',
@@ -1429,7 +1430,17 @@ test('R4 (mounted App): submitExam scope="ticket" flushes pending unsubmitted wr
           slotStates: [],
         })
       }
-      if (urlStr.endsWith('/tickets/t-r4-ticket-flush/submission')) {
+      if (urlStr.endsWith('/tickets/t-r4-ticket-flush/recovery')) return jsonResponse({ ticketId: 't-r4-ticket-flush', incidents: [], pendingCount: 0 })
+    if (urlStr.endsWith('/tickets/t-r4-ticket-flush/submission') && init.method === 'GET') {
+      const { createHash } = await import('node:crypto'); const hash = text => createHash('sha256').update(text).digest('hex')
+      const answers = answerCalls.map(a => ({questionId:a.qId,submissionId:'sub-'+a.qId,sha256:hash(a.writtenAnswerText),answerKind:'WRITING'}))
+      answers.push({ questionId:'q-sec1-already-finalized', submissionId:'sub-fin-2',
+        sha256:hash('Server finalized text'), answerKind:'WRITING' })
+      return jsonResponse({ ticketId: 't-r4-ticket-flush', status: 'SUBMITTED', submittedAt: new Date().toISOString(),
+        examConfigVersion: 'a'.repeat(32) + '.1', totalSubmissions: answers.length, pendingSubmissions: 0, gradedSubmissions: 0, failedSubmissions: 0,
+        requiredAnswers: answers.map(a => ({ ...a, state: 'RECEIVED', followUpIndex: 0 })) })
+    }
+    if (urlStr.endsWith('/tickets/t-r4-ticket-flush/submission')) {
         submitCalls.push(urlStr)
         return jsonResponse({ ticketId: 't-r4-ticket-flush', status: 'SUBMITTED', submittedAt: nowIso, submissionCount: 1, isKioskLocked: true })
       }

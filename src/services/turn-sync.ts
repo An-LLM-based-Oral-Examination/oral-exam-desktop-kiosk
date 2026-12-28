@@ -66,6 +66,9 @@ export interface ExecuteTurnUploadAndSubmitParams {
     Pick<
       TurnDraftMetadata,
       | 'seal'
+      | 'deviceId'
+      | 'sectionId'
+      | 'structureSlotId'
       | 'queued'
       | 'reviewCount'
       | 'selectedTakeNumber'
@@ -77,6 +80,7 @@ export interface ExecuteTurnUploadAndSubmitParams {
       | 'sha256Base64'
       | 'uploadAuthorization'
       | 'recordingLeaseToken'
+      | 'deliveryStartedAt'
       | 'createdAt'
       | 'timestampsWhisper'
     >
@@ -95,6 +99,8 @@ export interface FlushPendingTurnDraftsParams {
   ticket: StudentWorkstationTicket
   queuedOnly?: boolean
   onlySectionId?: string
+  canSend?: (draft: TurnDraft) => boolean
+  onRejected?: (draft: TurnDraft, error: unknown) => Promise<void>
   onAccepted?: (draft: TurnDraft, answer: SubmitQuestionAnswerResponse) => void
   onTakeAccepted?: (key: string, count: number, audio: Blob) => void
   requestFollowUp: boolean
@@ -222,6 +228,7 @@ export async function executeTurnUploadAndSubmit({
   resume,
 }: ExecuteTurnUploadAndSubmitParams): Promise<SubmitQuestionAnswerResponse> {
   if (resume && isUnconfirmedTake(resume)) throw new Error('Recording confirmation required')
+  if (resume?.deviceId && resume.deviceId !== ticket.deviceId) throw new Error('Invalid recording scope')
   await waitForDevelopmentDelay(
     developmentMode,
     developmentTurnSyncDelayMs,
@@ -245,6 +252,9 @@ export async function executeTurnUploadAndSubmit({
     (sha256Base64 && sha256Base64 !== digestPair.base64),
   )
   if (resumeDigestMismatch) {
+    if (resume?.queued || resume?.seal || resume?.reviewCount) {
+      throw new Error('Audio draft integrity verification failed.')
+    }
     if (stage === 'AUDIO_UPLOADED') {
       throw new Error('Audio draft integrity verification failed after upload.')
     }
@@ -276,14 +286,14 @@ export async function executeTurnUploadAndSubmit({
     const nowIso = new Date(Date.now()).toISOString()
     await saveTurnDraft({
       metadata: {
-        draftKey: key, seal,
+        draftKey: key, seal, deviceId: resume?.deviceId ?? ticket.deviceId ?? undefined,
         ticketId: ticket.id,
         shiftId: ticket.shiftId,
         studentId: ticket.studentId,
         questionId,
         questionItemId,
-        sectionId: question?.sectionId ?? null,
-        structureSlotId: question?.structureSlotId ?? null,
+        sectionId: question?.sectionId ?? resume?.sectionId ?? null,
+        structureSlotId: question?.structureSlotId ?? resume?.structureSlotId ?? null,
         followUpIndex,
         parentSubmissionId,
         followUpPrompt,
@@ -298,6 +308,7 @@ export async function executeTurnUploadAndSubmit({
         uploadAuthorization,
         recordingLeaseToken,
         stage,
+        deliveryStartedAt: resume?.deliveryStartedAt ?? new Date(nowMs).toISOString(),
         queued: resume?.queued,
         reviewCount: localCount,
         selectedTakeNumber: resume?.selectedTakeNumber ?? localCount,
@@ -382,17 +393,17 @@ export async function executeTurnUploadAndSubmit({
       legacySelection ? 4000 : 600,
     )
 
-    if (response.audioHashSha256 && response.audioHashSha256.toLowerCase() !== sha256) {
+    if (response.audioHashSha256?.toLowerCase() !== digestPair.hex) {
       throw new Error('Audio receipt mismatch')
     }
     if (response.ticketId !== ticket.id || response.questionId !== questionId || response.followUpIndex !== followUpIndex ||
         (response.questionItemId ?? null) !== (questionItemId ?? null)) throw new Error('Unexpected audio receipt')
-    await recordAnswerReceipt(ticket.id, draftKey, digestPair.hex, response.submissionId)
+    await recordAnswerReceipt(ticket.id, draftKey, digestPair.hex, response.submissionId, audio)
     stage = 'ANSWER_SUBMITTED'
     if (legacySelection && response.recordingCount) {
       await saveStage(takeBackupKey(draftKey, response.recordingCount)).catch(() => undefined)
     }
-    await deleteTurnDraft(draftKey)
+    await deleteTurnDraft(draftKey, digestPair.hex)
     return response
   } catch (turnError) {
     // Draft từng đánh dấu AUDIO_UPLOADED nhưng backend không xác minh được object trên R2 (thiếu file,
@@ -413,7 +424,7 @@ export async function flushPendingTurnDraftsQueue({
   ticket,
   requestFollowUp,
   onTakeAccepted,
-  onAccepted,
+  onAccepted, canSend, onRejected,
   queuedOnly,
   onlySectionId,
   nowMs = Date.now(),
@@ -431,6 +442,10 @@ export async function flushPendingTurnDraftsQueue({
     if (onlySectionId && (metadata.sectionId ?? ticket.questions.find(q => q.questionId === metadata.questionId)?.sectionId) !== onlySectionId) continue
     if (queuedOnly && !metadata.queued) continue
     if (isUnconfirmedTake(metadata)) continue
+    if (canSend && !canSend(draft)) {
+      if (queuedOnly) continue
+      throw new Error('Pending review')
+    }
     if (audio.size === 0) {
       throw new Error('Empty recording · Vui lòng báo Giám thị.')
     }
@@ -454,6 +469,9 @@ export async function flushPendingTurnDraftsQueue({
         nowMs,
         resume: {
           seal: metadata.seal,
+          deviceId: metadata.deviceId,
+          sectionId: metadata.sectionId,
+          structureSlotId: metadata.structureSlotId,
           queued: metadata.queued,
           reviewCount: metadata.reviewCount,
           selectedTakeNumber: metadata.selectedTakeNumber,
@@ -465,6 +483,7 @@ export async function flushPendingTurnDraftsQueue({
           sha256Base64: metadata.sha256Base64 ?? null,
           uploadAuthorization: metadata.uploadAuthorization ?? null,
           recordingLeaseToken: metadata.recordingLeaseToken ?? null,
+          deliveryStartedAt: metadata.deliveryStartedAt,
           createdAt: metadata.createdAt,
           timestampsWhisper: metadata.timestampsWhisper ?? null,
         },
@@ -472,22 +491,25 @@ export async function flushPendingTurnDraftsQueue({
     } catch (turnError) {
       if (isSubmissionAlreadyExistsError(turnError)) {
         const state = await apiClient.getTicketState(ticket.id)
-        const wasAccepted = state.followUps.find(
+        // The original draft metadata can predate hashing or a change of selected take.
+        const { hex } = await sha256HexAndBase64(audio)
+        const wasAccepted = state.ticketId === ticket.id && state.followUps.find(
           (submission) =>
-            metadata.sha256 && submission.audioHashSha256 === metadata.sha256 &&
+            submission.audioHashSha256?.toLowerCase() === hex &&
             submission.questionId === metadata.questionId &&
             submission.followUpIndex === metadata.followUpIndex &&
             (submission.questionItemId ?? null) === (metadata.questionItemId ?? null),
         )
         if (wasAccepted) {
-          await recordAnswerReceipt(ticket.id, metadata.draftKey, metadata.sha256!, wasAccepted.submissionId)
+          await recordAnswerReceipt(ticket.id, metadata.draftKey, hex, wasAccepted.submissionId, audio)
           onAccepted?.(draft, { ...wasAccepted, ticketId: ticket.id, status: "RECORDED", canRequestFollowUp: false } as SubmitQuestionAnswerResponse)
-          await deleteTurnDraft(metadata.draftKey)
+          await deleteTurnDraft(metadata.draftKey, hex)
           const remainingAfterReplay = await loadTicketTurnDrafts(ticket.id)
           onDraftsCountChange?.(remainingAfterReplay.filter(d => !isUnconfirmedTake(d.metadata)).length)
           continue
         }
       }
+      await onRejected?.(draft, turnError)
       if (isSectionLockedError(turnError)) {
         await onSectionLocked?.(metadata.sectionId ?? null, turnError)
         const remainingAfterLockedSection = await loadTicketTurnDrafts(ticket.id)

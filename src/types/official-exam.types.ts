@@ -176,6 +176,8 @@ export interface KioskMediaPreCacheItem {
 }
 
 export interface StudentWorkstationTicket {
+  requiredKioskVersion?: string
+  examConfigVersion?: string
   resumeState?: string | null
   id: string
   shiftId: string
@@ -561,6 +563,8 @@ export interface SubmitResponse {
 }
 
 export interface SubmissionStatus {
+  examConfigVersion: string | null
+  requiredAnswers: unknown
   ticketId: string
   status: string
   submittedAt: string | null

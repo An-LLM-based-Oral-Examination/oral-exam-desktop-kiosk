@@ -59,13 +59,28 @@ test('LOSS-08/18/19 keep unsent empty revisions and incidents, expire only ackno
   await saveWritingDraft({...draft,writtenAnswerText:'',draftVersion:2})
   assert.equal((await loadWritingDraft('t','q')).writtenAnswerText, '')
   assert.equal(await loadWritingDraft('t2','q'), null)
-  await recordAnswerReceipt('t','t:x:root','abc','submission')
-  assert.equal(await reconcileSubmission('t',100,false),false)
+  const sha256 = 'a'.repeat(64)
+  globalThis.window = { kioskApi: { recoveryArchive: async () => true } }
+  await recordAnswerReceipt('t','t:x:root',sha256,'submission','essay')
+  const answer = { questionId:'x', questionItemId:null, followUpIndex:0, submissionId:'submission',
+    state:'RECEIVED', sha256, answerKind:'WRITING' }
+  const status = { ticketId:'t', examConfigVersion:'v1', submittedAt:new Date(99).toISOString(),
+    status:'SUBMITTED', totalSubmissions:1, requiredAnswers:[answer] }
+  const reconcile = (changes = {}, pending = false) =>
+    reconcileSubmission('t', 100, pending, 'v1', async () => ({ ...status, ...changes }), 's')
+  assert.equal(await reconcile(),false)
   await deleteWritingDraft('t','q')
-  assert.equal(await reconcileSubmission('t',100,true),false)
-  assert.equal(await reconcileSubmission('t',100,false),true)
-  assert.equal(await pruneSubmissionReceipts(100+7*86400000-1),0)
-  assert.equal(await pruneSubmissionReceipts(100+7*86400000),2)
+  assert.equal(await reconcile({},true),false)
+  for (const changes of [
+    { requiredAnswers:null }, { requiredAnswers:[] }, { requiredAnswers:[answer,answer] },
+    { examConfigVersion:'v2' }, { ticketId:'other' }, { status:'IN_PROGRESS' },
+    { requiredAnswers:[{...answer, submissionId:'other'}] },
+    { requiredAnswers:[{...answer, sha256:'b'.repeat(64)}] }
+  ]) assert.equal(await reconcile(changes),false)
+  assert.equal(await reconcile(),true)
+  const owner = { studentId:'s', getStatus:async () => status }
+  assert.equal(await pruneSubmissionReceipts(100+10*86400000-1,owner),0)
+  assert.equal(await pruneSubmissionReceipts(100+10*86400000,owner),2)
 })
 
 test('LOSS-16 rejects conflicting drafts and retains the latest deletion', () => {

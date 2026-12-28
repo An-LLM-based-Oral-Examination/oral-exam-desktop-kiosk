@@ -1,3 +1,4 @@
+import { sha256HexAndBase64 } from '../utils/crypto'
 import type {
   PendingAntiCheatLogRecord,
   TurnDraft,
@@ -7,6 +8,7 @@ import type {
   LocalMediaCacheEntry,
 } from '../types/offline-draft.types'
 import type { AntiCheatLogRequest } from '../types/anti-cheat.types'
+import type { StudentWorkstationTicket } from '../types/official-exam.types'
 
 const databaseName = 'oral-exam-desktop-kiosk'
 const databaseVersion = 4
@@ -20,6 +22,8 @@ const keyId = 'kiosk-journal-key'
 let pendingEncryptionKeyPromise: Promise<CryptoKey> | null = null
 
 interface EncryptedTurnRecord {
+  invalidIncidentId?: string
+  invalidAtExpiry?: string
   evidenceOnly?: boolean
   id: string
   ticketId: string
@@ -150,16 +154,40 @@ function isTurnDraftStage(value: unknown): value is TurnDraftStage {
   )
 }
 
-export async function saveTurnDraft(draft: TurnDraft, archiveReview = true): Promise<void> {
+const revisions = new WeakMap<TurnDraftMetadata, ArrayBuffer>()
+
+type DraftWrite = { record: EncryptedTurnRecord; expected?: ArrayBuffer }
+
+async function putIfUnchanged(db: IDBDatabase, ...writes: DraftWrite[]) {
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(turnDraftStoreName, 'readwrite', { durability: 'strict' })
+    const store = tx.objectStore(turnDraftStoreName)
+    tx.onabort = () => reject(tx.error ?? new Error('Draft changed during expiry'))
+    tx.oncomplete = () => resolve()
+    for (const { record, expected } of writes) {
+      const current = store.get(record.id)
+      current.onsuccess = () => {
+        const row = current.result as EncryptedTurnRecord | undefined
+        const iv = expected && new Uint8Array(expected)
+        const matches = iv ? row && !row.evidenceOnly && row.metadataIv.byteLength === iv.length &&
+          new Uint8Array(row.metadataIv).every((byte, i) => byte === iv[i]) : !row
+        if (!matches) {
+          tx.abort()
+          return
+        }
+        store.put(record)
+      }
+    }
+  })
+}
+
+export async function saveTurnDraft(draft: TurnDraft, archiveReview = true, clock = Date.now, expected?: ArrayBuffer): Promise<void> {
   const m = draft.metadata
   if (!m.seal && m.sha256 && !isUnconfirmedTake(m) && typeof window !== 'undefined') {
     const seal = await window.kioskApi?.sealAnswer?.(m.ticketId, m.questionId, m.questionItemId ?? null, m.sha256).catch(() => undefined)
     if (seal) draft = { ...draft, metadata: { ...m, seal } }
   }
   const { draftKey, reviewCount } = draft.metadata
-  if (archiveReview && reviewCount && !draft.metadata.selectedTakeNumber) {
-    await saveTurnDraft({ ...draft, metadata: { ...draft.metadata, draftKey: takeBackupKey(draftKey, reviewCount) } }, false)
-  }
   if (!crypto?.subtle || typeof indexedDB === 'undefined') {
     throw new Error('Môi trường không hỗ trợ nhật ký mã hóa cục bộ.')
   }
@@ -179,7 +207,47 @@ export async function saveTurnDraft(draft: TurnDraft, archiveReview = true): Pro
       audioCiphertext: encryptedAudio.ciphertext,
       updatedAt: Date.now(),
     }
-    await idbPut(database, turnDraftStoreName, record)
+    if (archiveReview && reviewCount && !m.selectedTakeNumber && isUnconfirmedTake(m)) {
+      const id = takeBackupKey(draftKey, reviewCount)
+      const encode = async (metadata: TurnDraftMetadata) => {
+        const stamp = await encryptBytes(key, new TextEncoder().encode(JSON.stringify({ metadata })))
+        return { ...record, id: metadata.draftKey, metadataIv: stamp.iv, metadataCiphertext: stamp.ciphertext }
+      }
+      // Persist bytes first. Publish the completion stamp and the review head together.
+      // Later transcription/authorization updates must not move the capture past its deadline.
+      const head = await idbGet<EncryptedTurnRecord>(database, turnDraftStoreName, draftKey)
+      if (head) {
+        const bytes = await decryptBytes(key, head.metadataIv, head.metadataCiphertext)
+        const { metadata: current } = JSON.parse(new TextDecoder().decode(bytes)) as TurnDraftPayload
+        if (head.evidenceOnly || !isUnconfirmedTake(current) || current.draftKey !== draftKey ||
+            current.reviewCount! > reviewCount || (current.reviewCount === reviewCount &&
+            (current.selectedTakeNumber || current.sha256 !== m.sha256))) throw new Error('Draft changed during review')
+      }
+      const publish = async (stamped: TurnDraftMetadata, previous: EncryptedTurnRecord) =>
+        putIfUnchanged(database,
+          { record: await encode({ ...stamped, draftKey: id }), expected: previous.metadataIv },
+          { record: await encode(stamped), expected: head?.metadataIv })
+      const old = await idbGet<EncryptedTurnRecord>(database, turnDraftStoreName, id)
+      if (old && !old.evidenceOnly && m.sha256) {
+        const bytes = await decryptBytes(key, old.metadataIv, old.metadataCiphertext)
+        const { metadata: prior } = JSON.parse(new TextDecoder().decode(bytes)) as TurnDraftPayload
+        if (prior.savedAtMs !== undefined) {
+          if (!head || prior.draftKey !== id || prior.sha256 !== m.sha256) throw new Error('Draft changed during review')
+          const stamped = { ...m, savedAtMs: prior.savedAtMs, seal: prior.seal }
+          await publish(stamped, old)
+          return
+        }
+      }
+      const backup = await encode({ ...m, draftKey: id, savedAtMs: undefined, seal: undefined })
+      await putIfUnchanged(database, { record: backup, expected: old?.metadataIv })
+      const savedAtMs = clock()
+      const seal = m.sha256 && typeof window !== 'undefined'
+        ? await window.kioskApi?.sealAnswer?.(m.ticketId, m.questionId, m.questionItemId ?? null, m.sha256).catch(() => undefined)
+        : undefined
+      const stamped = { ...m, savedAtMs, seal }
+      await publish(stamped, backup)
+    } else if (expected) await putIfUnchanged(database, { record, expected })
+    else await idbPut(database, turnDraftStoreName, record)
   } finally {
     database.close()
   }
@@ -233,10 +301,91 @@ export function isUnconfirmedTake(metadata: Pick<TurnDraftMetadata, 'reviewCount
   return Boolean(metadata.reviewCount && !metadata.queued)
 }
 
+type RecordingOwner = Pick<StudentWorkstationTicket, 'id' | 'studentId' | 'shiftId' | 'deviceId'>
+type DeadlineFor = (m: TurnDraftMetadata) => number | undefined
+type SealedRecovery = { ticket: RecordingOwner; deviceId: string }
+
+export function ownsRecording(ticket: RecordingOwner, m: TurnDraftMetadata) {
+  return m.ticketId === ticket.id && m.studentId === ticket.studentId && m.shiftId === ticket.shiftId &&
+    (!m.deviceId || m.deviceId === ticket.deviceId)
+}
+
+function sameTurn(head: TurnDraftMetadata, m: TurnDraftMetadata) {
+  return !!m.reviewCount && m.reviewCount <= (head.reviewCount ?? 0) &&
+    m.draftKey === takeBackupKey(head.draftKey, m.reviewCount) &&
+    m.questionId === head.questionId && m.questionItemId === head.questionItemId &&
+    m.followUpIndex === head.followUpIndex && m.parentSubmissionId === head.parentSubmissionId &&
+    m.studentId === head.studentId && m.shiftId === head.shiftId && m.deviceId === head.deviceId &&
+    m.sectionId === head.sectionId && m.structureSlotId === head.structureSlotId
+}
+
+// Read the selected bytes from disk. A delayed UI action cannot replace a confirmed or expired turn.
+export async function chooseLocalTake(ticket: RecordingOwner, draftKey: string, number: number, confirm: boolean, now: number) {
+  const head = (await loadTicketTurnDrafts(ticket.id)).find(d => d.metadata.draftKey === draftKey)?.metadata
+  if (!head || !ownsRecording(ticket, head) || !isUnconfirmedTake(head) ||
+      (confirm && (head.selectedTakeNumber ?? head.reviewCount) !== number)) throw new Error('Recording unavailable')
+  const chosen = (await loadTicketTurnDrafts(ticket.id, true)).find(({ metadata: m }) =>
+    sameTurn(head, m) && m.reviewCount === number && Number.isFinite(m.savedAtMs))
+  if (!chosen || !chosen.audio.size || (await sha256HexAndBase64(chosen.audio)).hex !== chosen.metadata.sha256) {
+    throw new Error('Recording unavailable')
+  }
+  const metadata = { ...chosen.metadata, draftKey, reviewCount: head.reviewCount, selectedTakeNumber: number,
+    queued: confirm, deliveryStartedAt: confirm ? new Date(now).toISOString() : undefined }
+  const draft = { audio: chosen.audio, metadata }
+  await saveTurnDraft(draft, false, Date.now, revisions.get(head))
+  return draft
+}
+
+async function* expiredChoices(ticketId: string, deadlineFor: DeadlineFor) {
+  const pending = (await loadTicketTurnDrafts(ticketId)).filter(d =>
+    isUnconfirmedTake(d.metadata) && deadlineFor(d.metadata) !== undefined)
+  if (!pending.length) return
+  const backups = await loadTicketTurnDrafts(ticketId, true)
+  for (const { metadata: head } of pending) {
+    const deadline = deadlineFor(head)!
+    const candidates = backups.filter(({ metadata: m, audio }) =>
+      sameTurn(head, m) &&
+      m.savedAtMs !== undefined && Number.isFinite(m.savedAtMs) && m.savedAtMs < deadline &&
+      audio.size && m.sha256)
+      .sort((a, b) => b.metadata.savedAtMs! - a.metadata.savedAtMs! || b.metadata.reviewCount! - a.metadata.reviewCount!)
+    for (const { audio, metadata } of candidates) {
+      const hash = await sha256HexAndBase64(audio)
+      if (hash.hex !== metadata.sha256) continue
+      yield { head, metadata, audio, deadline, hash }
+      break
+    }
+  }
+}
+
+// Before check-in, only inspect the sealed choice. Backend still decides whether delivery is allowed.
+export async function hasSealedExpiredTake(ticket: RecordingOwner, deviceId: string, deadlineFor: DeadlineFor) {
+  if (!deviceId || ticket.deviceId !== deviceId) return false
+  for await (const { metadata } of expiredChoices(ticket.id, deadlineFor)) {
+    if (metadata.seal && ownsRecording(ticket, metadata)) return true
+  }
+  return false
+}
+
+/** Automatic expiry only. Preview selection is not confirmation. */
+export async function queueExpiredTakes(ticketId: string, deadlineFor: DeadlineFor, recovery?: SealedRecovery) {
+  let queued = 0
+  for await (const { head, metadata, audio, deadline, hash } of expiredChoices(ticketId, deadlineFor)) {
+    if (recovery && (!metadata.seal || !recovery.deviceId || recovery.deviceId !== recovery.ticket.deviceId ||
+        !ownsRecording(recovery.ticket, metadata))) throw new Error('Invalid recording scope')
+    await saveTurnDraft({ audio, metadata: { ...metadata, draftKey: head.draftKey,
+      selectedTakeNumber: metadata.reviewCount, reviewCount: head.reviewCount, queued: true,
+      deliveryStartedAt: new Date(deadline).toISOString(),
+      sha256Base64: hash.base64 } }, false, Date.now, revisions.get(head))
+    queued++
+  }
+  return queued
+}
+
 /** Closing a scope is not confirmation. Keep encrypted evidence, never create a receipt for it. */
 export async function archiveUnconfirmedTakes(
   ticketId: string,
   scope: (metadata: TurnDraftMetadata) => boolean = () => true,
+  expiredAt?: number,
 ): Promise<void> {
   if (typeof indexedDB === 'undefined') return
   const db = await openDatabase()
@@ -272,10 +421,30 @@ export async function archiveUnconfirmedTakes(
           }
         }
         for (const row of rows) {
-          if (targets.has(row.id.split(':take:')[0])) store.put({ ...row, evidenceOnly: true })
+          if (targets.has(row.id.split(':take:')[0])) store.put({ ...row, evidenceOnly: true,
+            invalidIncidentId: expiredAt && targets.has(row.id) ? crypto.randomUUID() : undefined,
+            invalidAtExpiry: expiredAt && targets.has(row.id) ? new Date(expiredAt).toISOString() : undefined })
         }
       }
     })
+  } finally { db.close() }
+}
+
+// The marker is committed atomically with archival and survives an offline restart.
+export async function invalidExpiredTakes(ticketId: string) {
+  const db = await openDatabase()
+  try {
+    const rows = await idbGetAllByTicket<EncryptedTurnRecord>(db, turnDraftStoreName, ticketId)
+    const result = []
+    for (const row of rows) {
+      if (!row.evidenceOnly || !row.invalidAtExpiry) continue
+      const bytes = await decryptBytes(await getEncryptionKey(db), row.metadataIv, row.metadataCiphertext)
+      const { metadata: m } = JSON.parse(new TextDecoder().decode(bytes)) as TurnDraftPayload
+      if (m.ticketId !== ticketId || m.draftKey !== row.id) throw new Error('Invalid recording scope')
+      result.push({ id: row.invalidIncidentId, captureId: 'turn-' + m.followUpIndex, kind: 'NO_VALID_RECORDING' as const, questionId: m.questionId, questionItemId: m.questionItemId,
+        followUpIndex: m.followUpIndex, detectedAt: row.invalidAtExpiry })
+    }
+    return result
   } finally { db.close() }
 }
 
@@ -294,12 +463,15 @@ export async function loadTicketTurnDrafts(ticketId: string, backups = false): P
         const metadataBytes = await decryptBytes(key, record.metadataIv, record.metadataCiphertext)
         const audioBytes = await decryptBytes(key, record.audioIv, record.audioCiphertext)
         const payload = JSON.parse(new TextDecoder().decode(metadataBytes)) as TurnDraftPayload
-        if (!payload.metadata || payload.metadata.ticketId !== ticketId) {
+        if (!payload.metadata || payload.metadata.ticketId !== ticketId || payload.metadata.draftKey !== record.id) {
           throw new Error('Bản ghi âm dự phòng trên máy không khớp mã vé thi.')
         }
         const stage = isTurnDraftStage(payload.metadata.stage) ? payload.metadata.stage : 'RECORDED'
+        const metadata = { ...payload.metadata, stage }
+        if (backups && isUnconfirmedTake(metadata) && !Number.isFinite(metadata.savedAtMs)) continue
+        revisions.set(metadata, record.metadataIv)
         drafts.push({
-          metadata: { ...payload.metadata, stage },
+          metadata,
           audio: new Blob([audioBytes], { type: 'audio/webm' }),
         })
       } catch {
@@ -315,11 +487,39 @@ export async function loadTicketTurnDrafts(ticketId: string, backups = false): P
   }
 }
 
-export async function deleteTurnDraft(draftKey: string): Promise<void> {
+// Do not delete a newer draft written while the server or archive was acknowledging an older one.
+async function deleteAcknowledged(db: IDBDatabase, storeName: string, id: string, expectedHash: string) {
+  const row = await idbGet<EncryptedTurnRecord | EncryptedPayloadRecord>(db, storeName, id)
+  if (!row) return
+  const key = await getEncryptionKey(db)
+  const audio = 'audioIv' in row
+  if (audio && row.evidenceOnly) throw new Error('VERSION_CONFLICT')
+  const bytes = audio ? await decryptBytes(key, row.audioIv, row.audioCiphertext)
+    : await decryptBytes(key, row.iv, row.ciphertext)
+  const content = audio ? bytes : (JSON.parse(new TextDecoder().decode(bytes)) as LocalWritingDraft).writtenAnswerText.trimEnd()
+  if ((await sha256HexAndBase64(new Blob([content]))).hex !== expectedHash.toLowerCase()) throw new Error('VERSION_CONFLICT')
+  const revision = new Uint8Array(audio ? row.metadataIv : row.iv)
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite', { durability: 'strict' })
+    const store = tx.objectStore(storeName)
+    const current = store.get(id)
+    current.onsuccess = () => {
+      if (!current.result) return
+      const iv = new Uint8Array(audio ? current.result.metadataIv : current.result.iv)
+      if (iv.length !== revision.length || iv.some((byte, i) => byte !== revision[i])) return tx.abort()
+      store.delete(id)
+    }
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(new Error('VERSION_CONFLICT'))
+  })
+}
+
+export async function deleteTurnDraft(draftKey: string, expectedHash?: string): Promise<void> {
   if (typeof indexedDB === 'undefined') return
   const database = await openDatabase()
   try {
-    await idbDelete(database, turnDraftStoreName, draftKey)
+    if (expectedHash) await deleteAcknowledged(database, turnDraftStoreName, draftKey, expectedHash)
+    else await idbDelete(database, turnDraftStoreName, draftKey)
   } finally {
     database.close()
   }
@@ -411,11 +611,14 @@ export async function deleteWritingDraft(
   ticketId: string,
   questionId: string,
   questionItemId: string | null = null,
+  expectedHash?: string,
 ): Promise<void> {
   if (typeof indexedDB === 'undefined') return
   const database = await openDatabase()
   try {
-    await idbDelete(database, writingDraftStoreName, buildWritingDraftKey(ticketId, questionId, questionItemId))
+    const id = buildWritingDraftKey(ticketId, questionId, questionItemId)
+    if (expectedHash) await deleteAcknowledged(database, writingDraftStoreName, id, expectedHash)
+    else await idbDelete(database, writingDraftStoreName, id)
   } finally {
     database.close()
   }
@@ -696,7 +899,7 @@ export async function getReceiptEncryptionKey(): Promise<CryptoKey> {
 }
 
 /** Only prune secondary copies. Recheck the live queues under the same write lock. */
-export async function cleanReconciledBackups(ticketId: string, confirmedKeys: ReadonlySet<string>): Promise<boolean> {
+export async function cleanReconciledBackups(ticketId: string, confirmedKeys: ReadonlySet<string>, prune = true): Promise<boolean> {
   const database = await openDatabase()
   try {
     return await new Promise<boolean>((resolve, reject) => {
@@ -716,7 +919,7 @@ export async function cleanReconciledBackups(ticketId: string, confirmedKeys: Re
           const match = /^(.+):take:[1-9]\d*$/.exec(id)
           return !match || !confirmedKeys.has(match[1])
         })) return
-        for (const { id } of active) tx.objectStore(turnDraftStoreName).delete(id)
+        if (prune) for (const { id } of active) tx.objectStore(turnDraftStoreName).delete(id)
         for (const { id } of media.result) tx.objectStore(mediaCacheStoreName).delete(id)
         safe = true
       }

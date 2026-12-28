@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { latestInterruption, replacementForInterruption, awaitResume } from '../node_modules/.tmp/test-dist/services/session-resume.js'
 import { ApiClient } from '../node_modules/.tmp/test-dist/services/api.js'
-import { getExamDeadlineMs } from '../node_modules/.tmp/test-dist/utils/section-runtime.js'
+import { getExamDeadlineMs, recordingDeadline } from '../node_modules/.tmp/test-dist/utils/section-runtime.js'
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -87,8 +87,16 @@ test('DK-03: canRecoverNow respects getExamDeadlineMs(ticket) when examDeadlineU
 
   const appSource = readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8')
   const canRecoverStart = appSource.indexOf('const canRecoverNow =')
-  const canRecoverBlock = appSource.slice(canRecoverStart, canRecoverStart + 500)
-  assert.match(canRecoverBlock, /const deadlineMs = getExamDeadlineMs\(ticket\) \?\? Date\.parse\(ticket\.endTime\)/)
+  const canRecoverBlock = appSource.slice(canRecoverStart, appSource.indexOf('async function beginQuestionRecording', canRecoverStart))
+  assert.match(canRecoverBlock, /recordingDeadline\(ticket, ticket.activeSectionId, ticket.activeSlotId\)/)
+  assert.equal(recordingDeadline(ticket), deadlineMs)
+  ticket.sectionStates = [{ sectionId: 'part', deadlineUtc: '2026-12-20T08:20:00Z' }]
+  ticket.activeSlotId = 'task'
+  ticket.activeSlotDeadlineUtc = '2026-12-20T08:10:00Z'
+  assert.equal(recordingDeadline(ticket, 'part', 'task'), Date.parse(ticket.activeSlotDeadlineUtc))
+  assert.equal(recordingDeadline(ticket, 'part', 'other'), Date.parse(ticket.sectionStates[0].deadlineUtc))
+  ticket.slotStates = [{ slotId: 'task', deadlineUtc: '2026-12-20T08:05:00Z' }]
+  assert.equal(recordingDeadline(ticket, 'part', 'task'), Date.parse(ticket.slotStates[0].deadlineUtc))
   assert.match(canRecoverBlock, /serverNow\(\) < deadlineMs/)
   assert.doesNotMatch(canRecoverBlock, /serverNow\(\) < Date\.parse\(ticket\.endTime\)/)
 })
@@ -236,4 +244,17 @@ test('submitExam accepts ticketOverride, resolves activeTicket without stale clo
     catchHeader,
     /if \(sessionRevokedRef\.current\) return\s+if \(screenRef\.current === 'pre-check'\) setWaitingSince\(null\)/,
   )
+})
+
+test('approval waits for a student click and uses the same incident', async () => {
+  let polls = 0
+  let resumes = 0
+  const views = []
+  await awaitResume({
+    reportRecovery: async () => { polls++; return snapshot('RESUME_READY','APPROVED') },
+    resumeTicket: async () => { resumes++; return snapshot('ACTIVE','RESUMED') },
+  }, snapshot('ACTIVE','RESUMED').ticketId, 0, undefined, () => polls < 5,
+  state => views.push(state), async () => {}, () => polls === 2)
+  assert.equal(resumes,1)
+  assert.deepEqual(views,['reporting','ready','restoring'])
 })

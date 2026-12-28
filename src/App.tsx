@@ -35,6 +35,7 @@ import {
   isSlotLockedError,
   isSubmissionAlreadyExistsError,
   isKioskUpgradeRequiredError,
+  VersionUnavailable, deliveryDecision, deliveryIssue,
   isTicketLockedError,
   isTicketNotInProgressError,
   isValidKioskDeviceId,
@@ -49,8 +50,8 @@ import {
   loadWritingDraft,
   loadTicketWritingDrafts,
   loadPendingAntiCheatLogs,
-  loadTicketTurnDrafts, archiveUnconfirmedTakes, isUnconfirmedTake, pendingRecoveryData,
-  takeBackupKey,
+  loadTicketTurnDrafts, queueExpiredTakes, archiveUnconfirmedTakes, invalidExpiredTakes, isUnconfirmedTake, pendingRecoveryData,
+  chooseLocalTake, hasSealedExpiredTake, ownsRecording,
   savePendingAntiCheatLog,
   saveTurnDraft,
   saveWritingDraft,
@@ -101,6 +102,7 @@ import {
   firstQuestionIndexForSection,
   getActiveSectionState,
   getExamDeadlineMs,
+  recordingDeadline,
   getExamRemainingSeconds,
   getSectionRemainingSeconds,
   hasSectionRuntime,
@@ -116,6 +118,7 @@ import { createMonotonicServerClock } from './utils/server-clock'
 import { canCheckInAt, needsLateApproval } from './utils/exam-window'
 
 const DEFAULT_WINDOW_BLUR_LOCK_THRESHOLD = 4
+
 const submittedStatuses = new Set(['SUBMITTED', 'AI_GRADED', 'PUBLISHED'])
 const isDisciplinaryOrAuditedStatus = (status: string): boolean => status === 'LOCKED' || status === 'AUDITED'
 const isTerminalTicketStatus = (status: string): boolean =>
@@ -464,6 +467,7 @@ function App() {
   const autoSubmitTriggeredRef = useRef(false)
   const lastAutoSubmitAttemptRef = useRef(0)
   const submitExamRef = useRef<(allowIncomplete?: boolean, ticketOverride?: StudentWorkstationTicket) => Promise<void>>(async () => undefined)
+  const completeActiveSlotRef = useRef(completeActiveSlot)
   const completeActiveSectionRef = useRef<
     (reason: 'MANUAL_NEXT' | 'SECTION_TIMEOUT', confirmUnanswered: boolean) => Promise<void>
   >(async () => undefined)
@@ -770,6 +774,9 @@ function App() {
     setPendingStart(null)
     setTakes({})
     setRecordingRecoveryReport(undefined)
+    resumeAccepted.current = null
+    resumeOffer.current = null
+    resumeCheckIn.current = undefined
     setResumeView(undefined)
     autoEnter.current = undefined
     setTicket(null)
@@ -879,9 +886,10 @@ function App() {
     ) => {
       if (ticketRef.current && ticketRef.current.id !== ticketId) return
       const unresolved = syncReport.current?.ticketId === ticketId &&
-        syncReport.current.incidents.some(i => i.status === 'OPEN' || (i.status === 'LATE_ALLOWED' && i.questionId != null))
+        syncReport.current.incidents.some(i => ['OPEN', 'FORWARDED', 'UPLOAD_REJECTED'].includes(i.status) || (i.status === 'LATE_ALLOWED' && i.questionId != null))
       await localWrites.current.drain()
-      if (!await reconcileSubmission(ticketId, serverNow(), unresolved).catch(() => false)) {
+      if (!await reconcileSubmission(ticketId, serverNow(), unresolved, ticketRef.current?.examConfigVersion,
+        () => apiClient.getSubmissionStatus(ticketId), ticketRef.current?.studentId).catch(() => false)) {
         setWaitingSince(previous => previous ?? serverNow())
         setError('Còn dữ liệu chưa đối soát trên máy. Vui lòng báo Giám thị.')
         return
@@ -1141,9 +1149,10 @@ function App() {
       if (examTerminatedRef.current || screenRef.current !== 'exam') return
       lockWithReason('ANTI_CHEAT', message)
     },
-    onAgentDisconnect: (message) => {
+    onAgentDisconnect: (_message) => {
       if (examTerminatedRef.current || screenRef.current !== 'exam') return
-      lockWithReason('ANTI_CHEAT', message)
+      // Keep the detailed agent diagnostic in the anti-cheat event. Students get an actionable summary.
+      lockWithReason('ANTI_CHEAT', 'Không thể xác minh an toàn máy thi. Vui lòng báo Giám thị để kiểm tra.')
     },
   })
 
@@ -1405,6 +1414,7 @@ function App() {
 
   useEffect(() => {
     submitExamRef.current = submitExam
+    completeActiveSlotRef.current = completeActiveSlot
     completeActiveSectionRef.current = completeActiveSection
     flushPendingTurnDraftsRef.current = flushPendingTurnDrafts
     syncTicketStateFromServerRef.current = syncTicketStateFromServer
@@ -1420,6 +1430,7 @@ function App() {
       if (
         now >= deadline &&
         !autoSubmitTriggeredRef.current && !waitingSince &&
+        !sectionTransitionInFlightRef.current &&
         !busyRef.current &&
         !submitInFlightRef.current &&
         !completeQuestionPromiseRef.current &&
@@ -1453,17 +1464,20 @@ function App() {
   }, [screen, ticket, waitingSince])
 
   useEffect(() => {
-    if (screen !== 'exam' || !ticket?.activeSlotId || !isStrictSlotTimersSection(ticket)) return
-    const slot = ticket.slotStates?.find((item) => item.slotId === ticket.activeSlotId || item.status === 'IN_PROGRESS')
-    if (!slot?.deadlineUtc) return
+    if (screen !== 'exam' || waitingSince || !ticket?.activeSlotId || !isStrictSlotTimersSection(ticket)) return
+    const slot = ticket.slotStates?.find(item => item.slotId === ticket.activeSlotId)
+    const slotDeadline = slot?.deadlineUtc ?? ticket.activeSlotDeadlineUtc
+    if (!slotDeadline) return
     const intervalId = window.setInterval(() => {
-      if (Date.parse(slot.deadlineUtc as string) <= serverNow() && !sectionTransitionInFlightRef.current) {
+      const now = serverNow()
+      if (Date.parse(slotDeadline) <= now && now < (getExamDeadlineMs(ticket) ?? Infinity) &&
+          !submitInFlightRef.current && !sectionTransitionInFlightRef.current) {
         window.clearInterval(intervalId)
-        void completeActiveSlot('SLOT_TIMEOUT', true)
+        void completeActiveSlotRef.current('SLOT_TIMEOUT', true)
       }
     }, 250)
     return () => window.clearInterval(intervalId)
-  }, [screen, ticket])
+  }, [screen, ticket, waitingSince])
 
   async function uploadAndSubmitTurn(
     currentTicket: StudentWorkstationTicket,
@@ -1498,21 +1512,7 @@ function App() {
         isManuallyEdited,
         timeSpentSeconds,
         nowMs: serverNow(),
-        resume: existingDraft
-          ? {
-              reviewCount: existingDraft.metadata.reviewCount, queued: existingDraft.metadata.queued,
-              selectedTakeNumber: existingDraft.metadata.selectedTakeNumber,
-              expectedRecordingCount: existingDraft.metadata.expectedRecordingCount,
-              stage: existingDraft.metadata.stage,
-              objectKey: existingDraft.metadata.objectKey,
-              sha256: existingDraft.metadata.sha256,
-              sha256Base64: existingDraft.metadata.sha256Base64 ?? null,
-              uploadAuthorization: existingDraft.metadata.uploadAuthorization ?? null,
-              recordingLeaseToken: existingDraft.metadata.recordingLeaseToken ?? null,
-              createdAt: existingDraft.metadata.createdAt,
-              timestampsWhisper: existingDraft.metadata.timestampsWhisper ?? null,
-            }
-          : undefined,
+        resume: existingDraft?.metadata,
       })
       const remainingDrafts = await loadTicketTurnDrafts(currentTicket.id)
       setPendingTurnDraftsCount(remainingDrafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
@@ -1590,27 +1590,33 @@ function App() {
         const end = source.sectionStates?.find(s => s.sectionId === sectionId)?.deadlineUtc
         return needsLateApproval(Math.min(end ? Date.parse(end) : Infinity, getExamDeadlineMs(source) ?? Infinity), now)
       }
-      const proofs: Omit<RecoveryIncident, 'id' | 'detectedAt'>[] = []
+      type Proof = Omit<RecoveryIncident, 'id' | 'detectedAt'> & { id?: string; detectedAt?: string }
+      const proofs: Proof[] = await invalidExpiredTakes(source.id)
       for (const { metadata: m } of audio) {
-        if (m.sha256 && late(m.questionId)) proofs.push({ kind: 'SYNC_TIMEOUT', questionId: m.questionId,
-          questionItemId: m.questionItemId, captureId: m.sha256 })
+        const started = m.deliveryStartedAt ?? (waitingSince ? new Date(waitingSince).toISOString() : undefined)
+        const kind = deliveryIssue(started, now, late(m.questionId))
+        if (m.sha256 && kind && !deliveryDecision(report, source.id, m.questionId, m.questionItemId, m.followUpIndex, m.sha256))
+          proofs.push({ kind, questionId: m.questionId, followUpIndex: m.followUpIndex,
+            questionItemId: m.questionItemId, captureId: m.sha256, detectedAt: started })
       }
       for (const w of writing) {
-        if (late(w.questionId)) proofs.push({ kind: 'SYNC_TIMEOUT', questionId: w.questionId,
-          questionItemId: w.questionItemId, captureId: w.contentHash })
+        const kind = deliveryIssue(w.sealedAt, now, late(w.questionId))
+        if (kind && !deliveryDecision(report, source.id, w.questionId, w.questionItemId, 0, w.contentHash))
+          proofs.push({ kind, questionId: w.questionId, questionItemId: w.questionItemId,
+            captureId: w.contentHash, detectedAt: w.sealedAt })
       }
       if (!pending && waitingSince && needsLateApproval(getExamDeadlineMs(source) ?? Infinity, now) &&
           !report.incidents.some(i => i.kind === 'SYNC_TIMEOUT')) proofs.push({ kind: 'SYNC_TIMEOUT' })
       for (const proof of proofs) {
-        const key = JSON.stringify([source.id, proof.kind, proof.questionId, proof.questionItemId, proof.captureId])
+        const key = JSON.stringify([source.id, proof.kind, proof.questionId, proof.questionItemId, proof.captureId, proof.followUpIndex])
         if (!incidents.current.has(key)) incidents.current.set(key, {
-          ...proof, id: crypto.randomUUID(), detectedAt: new Date(now).toISOString(),
+          ...proof, id: proof.id ?? crypto.randomUUID(), detectedAt: proof.detectedAt ?? new Date(now).toISOString(),
         })
       }
       for (const [key, incident] of incidents.current) {
         if (ticketRef.current?.id !== source.id) return
         if (!report.incidents.some(i => i.kind === incident.kind && i.questionId == incident.questionId &&
-            i.questionItemId == incident.questionItemId && i.captureId == incident.captureId)) {
+            i.questionItemId == incident.questionItemId && i.captureId == incident.captureId && (incident.kind === 'NO_VALID_RECORDING' || (i.followUpIndex ?? 0) === (incident.followUpIndex ?? 0)))) {
           try {
             syncReport.current = await apiClient.reportRecovery(source.id, pending, incident)
           } catch (reportError) {
@@ -1789,6 +1795,18 @@ function App() {
     }
   }
 
+  async function reportUploadFailure(source: StudentWorkstationTicket, question: string, item: string | null | undefined,
+    turn: number, hash: string | null, error: unknown) {
+    if (!(error instanceof ApiProblemError) || ![400, 409, 422].includes(error.status) ||
+        isSubmissionAlreadyExistsError(error) || classifyByodConflict(error) || isTicketLockedError(error)) return
+    const approved = deliveryDecision(syncReport.current, source.id, question, item, turn, hash)
+    if (approved?.status !== 'LATE_ALLOWED') return
+    const { id, kind, questionId, questionItemId, captureId, detectedAt } = approved
+    const result = await apiClient.reportRecovery(source.id, (await readPendingRecovery(source.id)).pending,
+      { id, kind, questionId, questionItemId, captureId, detectedAt, followUpIndex: turn, evidenceCode: 'UPLOAD_REJECTED' })
+    if (ticketRef.current?.id === result.ticketId) syncReport.current = result
+  }
+
   async function flushPendingTurnDrafts(
     currentTicket: StudentWorkstationTicket,
     requestFollowUp = false,
@@ -1804,6 +1822,15 @@ function App() {
       onDraftsCountChange: setPendingTurnDraftsCount,
       queuedOnly,
       onlySectionId,
+      canSend: ({ metadata: m }) => {
+        if (!ownsRecording(currentTicket, m) || (m.deviceId && m.deviceId !== apiClient.getDeviceId())) {
+          throw new Error('Invalid recording scope')
+        }
+        const decision = deliveryDecision(syncReport.current, currentTicket.id, m.questionId, m.questionItemId, m.followUpIndex, m.sha256)
+        return !decision || ['LATE_ALLOWED', 'RESOLVED'].includes(decision.status)
+      },
+      onRejected: ({ metadata: m }, error) => reportUploadFailure(currentTicket, m.questionId, m.questionItemId,
+        m.followUpIndex, m.sha256, error),
       onAccepted: ({ metadata }, result) => {
         if (!metadata.queued || ticketRef.current?.id !== currentTicket.id) return
         const { questionId, questionItemId, draftKey } = metadata
@@ -1861,6 +1888,8 @@ function App() {
     }))
   }
 
+  const [retryVersion, setRetryVersion] = useState(false)
+  const [versionError, setVersionError] = useState('')
   async function handleLogin(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
     if (!runtimeReady) {
@@ -1908,9 +1937,10 @@ function App() {
       }
       apiClient.clearSession()
       await window.kioskApi?.enterSignInMode?.().catch(() => undefined)
-      setError(isKioskUpgradeRequiredError(loginError)
-        ? describeKioskUpgradeRequired(loginError, runtimeInfo.kioskVersion)
-        : errorMessage(loginError))
+      if (isKioskUpgradeRequiredError(loginError)) {
+        setPassword('')
+        setVersionError(describeKioskUpgradeRequired(loginError, runtimeInfo.kioskVersion))
+      } else setError(errorMessage(loginError))
     } finally {
       setBusy(false)
     }
@@ -1967,10 +1997,29 @@ function App() {
 
   async function continueAfterAuthentication(): Promise<void> {
     try {
+      setRetryVersion(false)
       const nextScreen = await loadTicket()
       screenRef.current = nextScreen
       setScreen(nextScreen)
     } catch (ticketError) {
+      if (isKioskUpgradeRequiredError(ticketError)) {
+        apiClient.clearSession()
+        await window.kioskApi?.enterSignInMode?.()
+        setPassword('')
+        setVersionError(describeKioskUpgradeRequired(ticketError, runtimeInfo.kioskVersion))
+        screenRef.current = 'sign-in'
+        setScreen('sign-in')
+        return
+      }
+      if (ticketError instanceof VersionUnavailable || ticketError instanceof TypeError ||
+          (ticketError instanceof ApiProblemError && (ticketError.status >= 500 || ticketError.status === 0 ||
+            ticketError.message.includes('KIOSK_VERSION_UNAVAILABLE') || ticketError.problem.detail?.includes('KIOSK_VERSION_UNAVAILABLE')))) {
+        setRetryVersion(true)
+        setVersionError(new VersionUnavailable().message)
+        screenRef.current = 'sign-in'
+        setScreen('sign-in')
+        return
+      }
       const conflict = classifyByodConflict(ticketError)
       if (conflict) {
         handleByodConflict(conflict, describeByodConflict(conflict))
@@ -1993,6 +2042,7 @@ function App() {
     setBusy(true)
     setError('')
     setNotice('')
+    setVersionError('')
     updateSecurityWarning('', null)
     try {
       await continueAfterAuthentication()
@@ -2045,7 +2095,7 @@ function App() {
   }
 
   async function loadTicket(): Promise<'pre-check' | 'submitted' | 'blocked'> {
-    const loadedTicket = await apiClient.getCurrentTicket()
+    const loadedTicket = await apiClient.verifyEntry()
     const environmentPolicy = await apiClient
       .getKioskEnvironmentPolicy(loadedTicket.shiftId)
       .catch(() => ({
@@ -2069,7 +2119,10 @@ function App() {
       enableKeyboardLockdown: enableKeyboardLockdownRef.current,
       enableFocusMonitoring: enableFocusMonitoringRef.current,
     })
-    void pruneSubmissionReceipts(Date.parse(loadedTicket.serverTimeUtc)).catch(() => undefined)
+    void pruneSubmissionReceipts(Date.parse(loadedTicket.serverTimeUtc), {
+      studentId: loadedTicket.studentId,
+      getStatus: id => apiClient.getSubmissionStatus(id),
+    }).catch(() => undefined)
     setWaitingSince(null)
     pendingFinal.current = null
     syncReport.current = undefined
@@ -2161,6 +2214,10 @@ function App() {
       try {
         localDrafts = await loadTicketTurnDrafts(loadedTicket.id)
         const archived = await loadTicketTurnDrafts(loadedTicket.id, true)
+        if (localDrafts.some(d => !ownsRecording(loadedTicket, d.metadata)) ||
+            (localDrafts.length && loadedTicket.deviceId && loadedTicket.deviceId !== apiClient.getDeviceId())) {
+          throw new Error('Invalid recording scope')
+        }
         const restored: Record<string, RecordedTake> = {}
         for (const { metadata, audio } of localDrafts) {
           const { draftKey, reviewCount } = metadata
@@ -2169,13 +2226,14 @@ function App() {
             continue
           }
           if (!reviewCount) continue
-          const options = archived.filter(d => d.metadata.draftKey.startsWith(draftKey + ':take:'))
+          const options = archived.filter(d => ownsRecording(loadedTicket, d.metadata) &&
+            d.metadata.draftKey.startsWith(draftKey + ':take:') && (d.metadata.reviewCount ?? Infinity) <= reviewCount)
             .map(d => ({ takeNumber: d.metadata.reviewCount!, audio: d.audio }))
           restored[draftKey] = { count: reviewCount, audio, reviewing: true,
             selectedTakeNumber: metadata.selectedTakeNumber ?? reviewCount, takes: options }
         }
         for (const { metadata, audio } of archived) {
-          if (metadata.reviewCount || metadata.sectionId !== loadedTicket.activeSectionId) continue
+          if (metadata.reviewCount || !ownsRecording(loadedTicket, metadata) || metadata.sectionId !== loadedTicket.activeSectionId) continue
           const [key, number] = metadata.draftKey.split(':take:')
           const state = loadedTicket.questions.find(q => q.questionId === metadata.questionId)
             ?.recordingStates?.find(r => r.questionItemId === (metadata.questionItemId ?? null))
@@ -2188,7 +2246,7 @@ function App() {
       } catch (draftError) {
         setTakes({})
         setPendingTurnDraftsCount((current) => Math.max(current, 1))
-        setError(errorMessage(draftError))
+        throw draftError
       }
     }
 
@@ -2208,8 +2266,8 @@ function App() {
 
     if (submittedStatuses.has(loadedTicket.status)) {
       examTerminatedRef.current = true
-      await apiClient.getSubmissionStatus(loadedTicket.id)
-      if (!await reconcileSubmission(loadedTicket.id, serverNow(), false)) {
+      if (!await reconcileSubmission(loadedTicket.id, serverNow(), false, loadedTicket.examConfigVersion,
+        () => apiClient.getSubmissionStatus(loadedTicket.id), loadedTicket.studentId)) {
         lockWithReason('SERVER_LOCKED', 'Còn dữ liệu chưa đối soát trên máy. Vui lòng báo Giám thị.')
         return 'blocked'
       }
@@ -2224,6 +2282,10 @@ function App() {
       setNotice(`Đã khôi phục ${localDrafts.length} lượt trả lời đang làm.`)
     }
 
+    if (loadedTicket.examStartedAt && loadedTicket.deviceId && loadedTicket.deviceId === apiClient.getDeviceId()) {
+      setResumeView('restoring')
+      resumeCheckIn.current = loadedTicket.id
+    }
     return 'pre-check'
   }
 
@@ -2248,7 +2310,8 @@ function App() {
     if (state.isKioskLocked || isTerminalTicketStatus(state.status)) {
       if (submittedStatuses.has(state.status)) {
         examTerminatedRef.current = true
-        if (!await reconcileSubmission(currentTicket.id, serverNow(), false)) {
+        if (!await reconcileSubmission(currentTicket.id, serverNow(), false, currentTicket.examConfigVersion,
+          () => apiClient.getSubmissionStatus(currentTicket.id), currentTicket.studentId)) {
           lockWithReason('SERVER_LOCKED', 'Còn dữ liệu chưa đối soát trên máy. Vui lòng báo Giám thị.')
           return 'blocked'
         }
@@ -2267,7 +2330,11 @@ function App() {
     }
 
     examTerminatedRef.current = false
-    const mergedTicket = mergeSectionRuntime(currentTicket, state)
+    // The pre-check ticket can predate device binding. Use the server's post-check-in state.
+    if (state.ticketId !== currentTicket.id || (state.deviceId && state.deviceId !== apiClient.getDeviceId())) {
+      throw new Error('Invalid recording scope')
+    }
+    const mergedTicket = { ...mergeSectionRuntime(currentTicket, state), deviceId: state.deviceId }
     ticketRef.current = mergedTicket
     setTicket(mergedTicket)
 
@@ -2530,6 +2597,14 @@ function App() {
     setNotice('Đã gửi yêu cầu. Vui lòng chờ Giám thị xác nhận đối chiếu trực tiếp.')
   }
 
+  const resumeOffer = useRef<string | null>(null)
+  const resumeAccepted = useRef<string | null>(null)
+  const acceptResume = useCallback((id: string) => {
+    resumeOffer.current = id
+    if (resumeAccepted.current !== id) return false
+    resumeAccepted.current = null
+    return true
+  }, [])
   const [resumeView, setResumeView] = useState<ResumeView>()
   useEffect(() => {
     onResumeRequired.current = id => {
@@ -2571,7 +2646,7 @@ function App() {
             applyServerTime(state.serverUtcNow)
             const { pending } = await readPendingRecovery(id)
             // The proctor already opened the incident. Never create a second interruption.
-            const report = await awaitResume(apiClient, id, pending, undefined, current, setResumeView)
+            const report = await awaitResume(apiClient, id, pending, undefined, current, setResumeView, undefined, acceptResume)
             if (!current() || !report) return
             syncReport.current = report
             setRecordingRecoveryReport(report)
@@ -2587,7 +2662,10 @@ function App() {
             ticketRef.current = refreshed
             setTicket(refreshed)
             setError('')
-            setResumeView(undefined)
+            if (refreshed.examStartedAt && refreshed.deviceId && refreshed.deviceId === apiClient.getDeviceId()) {
+              resumeCheckIn.current = id
+              setResumeView('restoring')
+            } else setResumeView(undefined)
             return
           } catch (error) {
             if (!current()) return
@@ -2602,6 +2680,13 @@ function App() {
       })
     }
   })
+  const resumeCheckIn = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (screen !== 'pre-check' || busy || !ticket || resumeView !== 'restoring' ||
+        resumeCheckIn.current !== ticket.id) return
+    resumeCheckIn.current = undefined
+    void handleCheckIn()
+  })
   const autoEnter = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (screen !== 'lobby' || !ticket || busy || !microphoneReady || autoEnter.current !== ticket.id) return
@@ -2614,12 +2699,14 @@ function App() {
       setError('Chưa đến giờ điểm danh.')
       return
     }
-    if (!ticket || !microphoneReady) {
+    const sameDeviceResume = !!ticket?.examStartedAt && !!ticket.deviceId &&
+      ticket.deviceId === apiClient.getDeviceId() && resumeView === 'restoring'
+    if (!ticket || (!microphoneReady && !sameDeviceResume)) {
       setError('Cần hoàn tất kiểm tra micro trước khi vào phòng chờ.')
       return
     }
     if (
-      ticket.requireCheckInPhoto &&
+      !sameDeviceResume && ticket.requireCheckInPhoto &&
       !ticket.hasCheckInPhoto &&
       ticket.directCheckInVerificationStatus !== 'CONFIRMED'
     ) {
@@ -2643,8 +2730,10 @@ function App() {
       let requestSealedSync = Boolean(sealed)
       if (!requestSealedSync && ticket.examStartedAt && serverNow() >= (getExamDeadlineMs(ticket) ?? Infinity)) {
         const [audio, writing] = await Promise.all([loadTicketTurnDrafts(ticket.id), readWritingForRecovery(ticket.id)])
-        requestSealedSync = audio.some(({ metadata }) => !!metadata.seal && !isUnconfirmedTake(metadata)) ||
-          writing.some(draft => !!draft.seal)
+        requestSealedSync = !!device && device === ticket.deviceId && (
+          audio.some(({ metadata }) => ownsRecording(ticket, metadata) && !!metadata.seal && !isUnconfirmedTake(metadata)) ||
+          writing.some(draft => !!draft.seal) ||
+          await hasSealedExpiredTake(ticket, device, m => recordingDeadline(ticket, m.sectionId, m.structureSlotId)))
       }
       if (ticketRef.current?.id !== ticket.id || screenRef.current !== 'pre-check') return
       const checkedIn = await apiClient.checkIn(ticket.id, requestSealedSync)
@@ -2674,7 +2763,7 @@ function App() {
           captureId: interrupted?.metadata.captureId, questionId: interrupted?.metadata.questionId,
           questionItemId: interrupted?.metadata.questionItemId,
           detectedAt: interrupted?.lastChunkAtUtc ?? new Date(serverNow()).toISOString(),
-        }, isCurrent, setResumeView)
+        }, isCurrent, setResumeView, undefined, acceptResume)
         if (!response || !isCurrent()) return
         syncReport.current = response
         setRecordingRecoveryReport(response)
@@ -2761,6 +2850,18 @@ function App() {
 
       const targetScreen = await syncTicketStateFromServer(updatedTicket)
       if (targetScreen === 'lobby' && (needsResume || sealed || (ticket.examStartedAt && updatedTicket.resumeState === 'ACTIVE'))) {
+        if (sameDeviceResume && !sealed && !hasLiveAudioTrack(streamRef.current) &&
+            serverNow() < (getExamDeadlineMs(updatedTicket) ?? Infinity)) {
+          // Reacquire the recording stream without repeating the student's microphone test.
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: selectedAudioConstraints() })
+          if (!isCurrent() || !hasLiveAudioTrack(stream)) {
+            stream.getTracks().forEach(track => track.stop())
+            if (!isCurrent()) return
+            throw new Error('Không thể kết nối micro. Vui lòng báo Giám thị.')
+          }
+          streamRef.current = stream
+          setMicrophoneReady(true)
+        }
         autoEnter.current = updatedTicket.id
         if (sealed) {
           pendingFinal.current = { ...sealed, ticketId: ticket.id }
@@ -2793,7 +2894,7 @@ function App() {
       screenRef.current = targetScreen
       setScreen(targetScreen)
     } catch (checkInError) {
-      setResumeView(undefined)
+      setResumeView(sameDeviceResume ? 'retry' : undefined)
       if (sessionRevokedRef.current) return
       const conflict = classifyByodConflict(checkInError)
       if (conflict) {
@@ -2959,7 +3060,7 @@ function App() {
     candidate.metadata.priorCount === recoveryCount ? candidate : undefined
   const canRecoverNow = () => {
     if (!ticket) return false
-    const deadlineMs = getExamDeadlineMs(ticket) ?? Date.parse(ticket.endTime)
+    const deadlineMs = recordingDeadline(ticket, ticket.activeSectionId, ticket.activeSlotId) ?? 0
     return screenRef.current === 'exam' && ticketRef.current?.id === ticket.id &&
       recordingScopeKeyRef.current === scopeForRecovery && !recordingRef.current && !examTerminatedRef.current &&
       !busyRef.current && !sectionTransitionInFlightRef.current && !submitInFlightRef.current &&
@@ -3127,7 +3228,7 @@ function App() {
               return
             }
             if (runtimeInfo.platform === 'win32' && !agent) {
-              setError('Không kết nối được tác nhân giám sát Windows (Oes.WindowsAgent). Không thể xác minh môi trường thi an toàn.')
+              setError('Không thể xác minh an toàn máy thi. Vui lòng báo Giám thị để kiểm tra hoặc thử lại.')
               return
             }
             if (agent?.remoteControlDetected && agent.remoteControlProcesses.length > 0) {
@@ -3410,12 +3511,9 @@ function App() {
       let audio = activeTake?.takes?.find(t => t.takeNumber === takeNumber)?.audio
       let submissionId: string | undefined
       if (policy.reviewing) {
-        const backups = await loadTicketTurnDrafts(ticket.id, true)
-        const draft = backups.find(d => d.metadata.draftKey === takeBackupKey(activeTakeKey, takeNumber))
-        if (!draft || finalize) throw new Error('Recording unavailable')
+        if (finalize || serverNow() >= (recordingDeadline(ticket, question.sectionId, question.structureSlotId) ?? Infinity)) return
+        const draft = await chooseLocalTake(ticket, activeTakeKey, takeNumber, false, serverNow())
         audio = draft.audio
-        await saveTurnDraft({ audio, metadata: { ...draft.metadata, draftKey: activeTakeKey,
-          reviewCount: policy.count, selectedTakeNumber: takeNumber } })
       } else if (policy.legacySelection) {
         submissionId = await apiClient.selectRecording(ticket.id, {
           questionId: question.questionId, questionItemId: activeQuestionItemId,
@@ -3428,7 +3526,7 @@ function App() {
         takes: finalize ? [{ takeNumber, audio }] : activeTake?.takes,
       } }))
       if (finalize && submissionId) {
-        await Promise.all(policy.takes.map(t => deleteTurnDraft(takeBackupKey(activeTakeKey, t.takeNumber)).catch(() => undefined)))
+
         await completeQuestion(false, false, submissionId)
       }
     } catch (error) {
@@ -3556,15 +3654,20 @@ function App() {
                   sha256Base64: digestPair.base64,
                   uploadAuthorization: null,
                   recordingLeaseToken: null,
+                  deviceId: apiClient.getDeviceId() ?? undefined,
+                  queued: isVoiceOnly && !capturedCount && !selectable,
                   expectedRecordingCount, reviewCount: capturedCount,
                   stage: 'RECORDED',
                   createdAt: nowIso,
                   updatedAt: nowIso,
                 },
                 audio,
-              })
+              }, true, serverNow)
               if (captureId) await markCaptureDisposition(captureId, 'HANDED_OFF')
                 .catch(() => setRecordingEvidenceNotice(RECORDING_EVIDENCE_FAILURE_MESSAGE))
+              if (isVoiceOnly && !reviewCount && !selectable && answerScopeIsCurrent()) {
+                setTakes(current => ({ ...current, [draftKey]: { count: 1, syncing: true, isFinalized: true } }))
+              }
               if (reviewCount && isVoiceOnly && answerScopeIsCurrent()) {
                 const preview = { count: reviewCount, audio, reviewing: true, selectedTakeNumber: reviewCount,
                   takes: [...(activeTake?.takes ?? []), { takeNumber: reviewCount, audio }] }
@@ -3578,7 +3681,8 @@ function App() {
               throw error
             }
 
-            if (!isVoiceOnly || !ticket.activeSectionId || isStrictSlotTimersSection(ticket) || selectable) {
+            // Voice-only turns reuse the original local seal when turn-sync authorizes the upload.
+            if (!isVoiceOnly) {
             uploadAuthorization = await apiClient.createQuestionAudioUploadAuthorization(
               ticket.id,
               question.questionId,
@@ -3610,6 +3714,7 @@ function App() {
                 sha256Base64: digestPair.base64,
                 uploadAuthorization,
                 recordingLeaseToken: uploadAuthorization.recordingLeaseToken ?? null,
+                deviceId: apiClient.getDeviceId() ?? undefined,
                 expectedRecordingCount, reviewCount: capturedCount,
                 stage: 'UPLOAD_AUTHORIZED',
                 createdAt: nowIso,
@@ -3663,6 +3768,7 @@ function App() {
                   sha256Base64: digestPair.base64,
                   uploadAuthorization,
                   recordingLeaseToken: uploadAuthorization.recordingLeaseToken ?? null,
+                  deviceId: apiClient.getDeviceId() ?? undefined,
                   expectedRecordingCount, reviewCount: capturedCount,
                   stage: 'UPLOAD_AUTHORIZED',
                   createdAt: nowIso,
@@ -3697,12 +3803,18 @@ function App() {
             }
           }
 
-          if (sendReview && !isVoiceOnly) {
-            const chosen = (await loadTicketTurnDrafts(ticket.id)).find(d => d.metadata.draftKey === activeTakeKey)
-            if (!chosen) throw new Error('Recording unavailable')
+          if (sendReview) {
+            const confirmedAt = serverNow()
+            if (confirmedAt >= (recordingDeadline(ticket, question.sectionId, question.structureSlotId) ?? Infinity)) return null
+            const chosen = await chooseLocalTake(ticket, activeTakeKey, policy.selectedTakeNumber, true, confirmedAt)
+            audio = chosen.audio
             rawVoiceTranscript = chosen.metadata.initialVoiceTranscript ?? ''
             finalTranscript = chosen.metadata.transcriptWhisper
             timestampsWhisper = chosen.metadata.timestampsWhisper ?? null
+            if (answerScopeIsCurrent()) {
+              setTakes(old => ({ ...old, [activeTakeKey]: { count: policy.count, selectedTakeNumber: policy.selectedTakeNumber,
+                syncing: true, isFinalized: true } }))
+            }
           }
           let isManuallyEdited = false
           if (isVoiceOnly) {
@@ -3744,15 +3856,16 @@ function App() {
             return null
           }
           if (ticket.activeSectionId && !isStrictSlotTimersSection(ticket) && !selectable) {
-            const local = (await loadTicketTurnDrafts(ticket.id)).find(d => d.metadata.draftKey === activeTakeKey)
-            if (!local) throw new Error('Recording unavailable')
-            await saveTurnDraft({ audio, metadata: { ...local.metadata, queued: true,
-              selectedTakeNumber: sendReview ? policy.selectedTakeNumber : undefined,
-              initialVoiceTranscript: rawVoiceTranscript, transcriptWhisper: finalTranscript,
-              timestampsWhisper, isManuallyEdited } }, false)
+            if (!sendReview) {
+              const local = (await loadTicketTurnDrafts(ticket.id)).find(d => d.metadata.draftKey === activeTakeKey)
+              if (!local) throw new Error('Recording unavailable')
+              await saveTurnDraft({ audio, metadata: { ...local.metadata, queued: true, deliveryStartedAt: new Date(serverNow()).toISOString(),
+                initialVoiceTranscript: rawVoiceTranscript, transcriptWhisper: finalTranscript,
+                timestampsWhisper, isManuallyEdited } }, false)
+            }
             if (answerScopeIsCurrent()) {
               conversation.mark(question.questionId, currentFollowUpIndex, 'sending')
-              setTakes(old => ({ ...old, [activeTakeKey]: { count: policy.count || 1, syncing: true, isFinalized: true } }))
+              if (!sendReview) setTakes(old => ({ ...old, [activeTakeKey]: { count: policy.count || 1, syncing: true, isFinalized: true } }))
               pendingTranscriptAudioRef.current = null
               pendingTimestampsRef.current = null
               setTranscriptReviewPending(false)
@@ -3770,13 +3883,6 @@ function App() {
             })
             return { questionId: question.questionId, followUpIndex: currentFollowUpIndex, rawVoiceTranscript, finalTranscript }
           }
-          if (sendReview) {
-            const chosen = (await loadTicketTurnDrafts(ticket.id)).find(d => d.metadata.draftKey === activeTakeKey)
-            if (!chosen) throw new Error('Recording unavailable')
-            await saveTurnDraft({ audio, metadata: { ...chosen.metadata, queued: true,
-              selectedTakeNumber: policy.selectedTakeNumber, initialVoiceTranscript: rawVoiceTranscript,
-              transcriptWhisper: finalTranscript, timestampsWhisper, isManuallyEdited } }, false)
-          }
           answerResult = await uploadAndSubmitTurn(
             ticket,
             question.questionId,
@@ -3793,9 +3899,6 @@ function App() {
           )
 
           if (answerScopeIsCurrent()) {
-            if (sendReview) {
-              await Promise.all(policy.takes.map(t => deleteTurnDraft(takeBackupKey(activeTakeKey, t.takeNumber)).catch(() => undefined)))
-            }
             const count = answerResult.recordingCount ?? policy.serverCount + 1
             const playback = question.allowRecordingPlayback === false ? undefined : audio
             const take = { count, audio: playback, selectedTakeNumber: sendReview ? policy.selectedTakeNumber : count, isFinalized: !selectable,
@@ -4081,13 +4184,7 @@ function App() {
           try {
             const replayFollowUpIndex = activeFollowUp?.followUpIndex ?? 0
             const latestState = await apiClient.getTicketState(ticket.id)
-            const accepted = latestState.followUps.some(
-              (submission) =>
-                submission.questionId === question.questionId &&
-                submission.followUpIndex === replayFollowUpIndex &&
-                (submission.questionItemId ?? null) === (activeQuestionItemId ?? null),
-            )
-            if (accepted) {
+            if (latestState.ticketId === ticket.id) {
               const draftKey = buildTurnDraftKey(
                 ticket.id,
                 question.questionId,
@@ -4095,17 +4192,18 @@ function App() {
                 activeQuestionItemId,
               )
               const local = (await loadTicketTurnDrafts(ticket.id)).find(d => d.metadata.draftKey === draftKey)
-              if (!local?.metadata.sha256 || !latestState.followUps.some(s => s.questionId === question.questionId &&
-                  s.followUpIndex === replayFollowUpIndex && (s.questionItemId ?? null) === (activeQuestionItemId ?? null) &&
-                  s.audioHashSha256 === local.metadata.sha256)) throw questionError
+              if (!local?.metadata.sha256 || (await sha256HexAndBase64(local.audio)).hex !== local.metadata.sha256) throw questionError
               const receipt = latestState.followUps.find(s => s.questionId === question.questionId &&
-                s.followUpIndex === replayFollowUpIndex && (s.questionItemId ?? null) === (activeQuestionItemId ?? null))
+                s.followUpIndex === replayFollowUpIndex && (s.questionItemId ?? null) === (activeQuestionItemId ?? null) &&
+                s.audioHashSha256?.toLowerCase() === local.metadata.sha256)
               if (!receipt) throw questionError
-              await recordAnswerReceipt(ticket.id, draftKey, local.metadata.sha256, receipt.submissionId)
-              await deleteTurnDraft(draftKey)
+              await recordAnswerReceipt(ticket.id, draftKey, local.metadata.sha256, receipt.submissionId, local.audio)
+              await deleteTurnDraft(draftKey, local.metadata.sha256)
               const remainingDrafts = await loadTicketTurnDrafts(ticket.id)
               setPendingTurnDraftsCount(remainingDrafts.filter(d => !isUnconfirmedTake(d.metadata)).length)
               if (answerScopeIsCurrent()) {
+                setTakes(old => ({ ...old, [draftKey]: { count: local.metadata.reviewCount ?? 1,
+                  selectedTakeNumber: local.metadata.selectedTakeNumber, isFinalized: true } }))
                 pendingTranscriptAudioRef.current = null
                 pendingTimestampsRef.current = null
                 setTranscriptReviewPending(false)
@@ -4757,7 +4855,9 @@ function App() {
         return false
       }
       let effectiveDraftVersion = lastSyncedWritingVersionByKeyRef.current.get(draftKey) ?? draftVersion
-      const late = syncReport.current?.incidents.some(i => i.status === 'LATE_ALLOWED' && i.captureId === digest.hex && i.questionId === question.questionId && (i.questionItemId ?? null) === targetItemId)
+      const decision = deliveryDecision(syncReport.current, currentTicket.id, question.questionId, targetItemId, 0, digest.hex)
+      if (decision && !['LATE_ALLOWED', 'RESOLVED'].includes(decision.status)) return false
+      const late = decision?.status === 'LATE_ALLOWED'
       const sealedDraft = await loadWritingDraft(currentTicket.id, question.questionId, targetItemId)
       const seal = sealedDraft?.contentHash === digest.hex ? sealedDraft.seal : undefined
       const partEnd = currentTicket.sectionStates?.find(s => s.sectionId === question.sectionId)?.deadlineUtc
@@ -4779,8 +4879,12 @@ function App() {
         isManuallyEdited: false, writtenAnswerText: text, draftVersion: effectiveDraftVersion, seal,
       })
       if (ticketRef.current?.id !== currentTicket.id) return false
-      await recordAnswerReceipt(currentTicket.id, draftKey, digest.hex, submitRes.submissionId)
-      await deleteWritingDraft(currentTicket.id, question.questionId, targetItemId)
+      if (submitRes.ticketId !== currentTicket.id || submitRes.questionId !== question.questionId ||
+          (submitRes.questionItemId ?? null) !== targetItemId || submitRes.followUpIndex !== 0) {
+        throw new Error('VERSION_CONFLICT · Chưa xác nhận được bài viết. Vui lòng báo Giám thị.')
+      }
+      await recordAnswerReceipt(currentTicket.id, draftKey, digest.hex, submitRes.submissionId, text)
+      await deleteWritingDraft(currentTicket.id, question.questionId, targetItemId, digest.hex)
       lastSyncedWritingHashByKeyRef.current.delete(draftKey)
       lastSyncedWritingVersionByKeyRef.current.delete(draftKey)
       latestWritingTextByKeyRef.current.delete(draftKey)
@@ -4862,8 +4966,8 @@ function App() {
           ? latestQ.items?.find(item => item.id === targetItemId)?.savedWritingDraft : latestQ.savedWritingDraft)
         if (finalizedDraftFromServer && isWritingDraftFinalized(finalizedDraftFromServer) &&
             finalizedDraftFromServer.writtenAnswerText === text) {
-          await recordAnswerReceipt(currentTicket.id, draftKey, digest.hex, finalizedDraftFromServer.submissionId)
-          await deleteWritingDraft(currentTicket.id, question.questionId, targetItemId)
+          await recordAnswerReceipt(currentTicket.id, draftKey, digest.hex, finalizedDraftFromServer.submissionId, text)
+          await deleteWritingDraft(currentTicket.id, question.questionId, targetItemId, digest.hex)
           lastSyncedWritingHashByKeyRef.current.delete(draftKey)
           lastSyncedWritingVersionByKeyRef.current.delete(draftKey)
           latestWritingTextByKeyRef.current.delete(draftKey)
@@ -4919,6 +5023,7 @@ function App() {
           return true
         }
       }
+      await reportUploadFailure(currentTicket, question.questionId, targetItemId, 0, digest.hex, writingError)
       setError(errorMessage(writingError))
       throw writingError
     } finally {
@@ -4984,7 +5089,15 @@ function App() {
             throw new Error('VERSION_CONFLICT · Bài viết trên máy khác bản đã nộp. Vui lòng báo Giám thị.')
           }
           if (local || latestWritingTextByKeyRef.current.has(draftKey)) {
-            await deleteWritingDraft(latestTicket.id, q.questionId, itemId).catch(() => undefined)
+            if (!targetDraft || !isWritingDraftFinalized(targetDraft) || !targetDraft.submissionId) {
+              throw new Error('VERSION_CONFLICT · Chưa xác nhận được bài viết. Vui lòng báo Giám thị.')
+            }
+            const submitted = targetDraft.writtenAnswerText.trimEnd()
+            const digest = await sha256HexAndBase64(new Blob([submitted]))
+            await recordAnswerReceipt(latestTicket.id, draftKey, digest.hex, targetDraft.submissionId, submitted)
+            // The local draft can be older than the submitted server revision. Only remove that snapshot.
+            const localHash = local ? (await sha256HexAndBase64(new Blob([local.writtenAnswerText.trimEnd()]))).hex : digest.hex
+            await deleteWritingDraft(latestTicket.id, q.questionId, itemId, localHash)
             lastSyncedWritingHashByKeyRef.current.delete(draftKey)
             lastSyncedWritingVersionByKeyRef.current.delete(draftKey)
             latestWritingTextByKeyRef.current.delete(draftKey)
@@ -5016,8 +5129,8 @@ function App() {
             if (ack.ticketId !== latestTicket.id || ack.questionId !== q.questionId ||
                 (ack.questionItemId ?? null) !== itemId || ack.draftVersion !== version || ack.wordCount !== 0 ||
                 !ack.submissionId) throw new Error('VERSION_CONFLICT')
-            await recordAnswerReceipt(latestTicket.id, draftKey, digest.hex, ack.submissionId)
-            await deleteWritingDraft(latestTicket.id, q.questionId, itemId).catch(() => undefined)
+            // This acknowledges clearing a draft, not a final answer. Do not freeze an empty take.
+            await deleteWritingDraft(latestTicket.id, q.questionId, itemId, digest.hex)
           }
           continue
         }
@@ -5049,10 +5162,15 @@ function App() {
 
     let audio = pendingTranscriptAudioRef.current
     const stoppingCapture = !audio && recordingRef.current
+    const expiredCapture = stoppingCapture && serverNow() >=
+      (recordingDeadline(currentTicket, question.sectionId, question.structureSlotId) ?? Infinity)
+    const captureId = recordingSessionRef.current?.captureId
     if (stoppingCapture) {
       audio = await stopQuestionRecording()
+      if (expiredCapture && captureId) await markCaptureDisposition(captureId, 'INVALID')
+        .catch(() => setRecordingEvidenceNotice(RECORDING_EVIDENCE_FAILURE_MESSAGE))
     }
-    if (!audio || audio.size === 0) return
+    if (!audio || (!expiredCapture && audio.size === 0)) return
 
     const followUpIndex = activeFollowUp?.followUpIndex ?? 0
     const parentSubmissionId = activeFollowUp?.parentSubmissionId ?? null
@@ -5067,20 +5185,16 @@ function App() {
       followUpIndex,
       activeQuestionItemId,
     )
-    let existingDraft: Awaited<ReturnType<typeof loadTicketTurnDrafts>>[number] | undefined
-    try {
-      existingDraft = (await loadTicketTurnDrafts(currentTicket.id))
-        .find((draft) => draft.metadata.draftKey === draftKey)
-    } catch {
-      existingDraft = undefined
-    }
+    let existingDraft = (await loadTicketTurnDrafts(currentTicket.id)).find(d => d.metadata.draftKey === draftKey)
+    // A capture still in progress at expiry is evidence only. Keep any earlier completed take intact.
+    if (existingDraft && (expiredCapture || existingDraft.metadata.queued)) return
     const nowIso = new Date(serverNow()).toISOString()
     // Never attach the previous choice, transcript or upload lease to a new capture.
     const policy = recordingPolicy(question, activeQuestionItemId, followUpIndex, false, takes[draftKey])
     if (stoppingCapture) existingDraft = undefined
     const expectedRecordingCount = existingDraft?.metadata.expectedRecordingCount ??
       (policy.nextLocalCount ? 0 : policy.serverCount)
-    const preservedReviewCount = existingDraft?.metadata.reviewCount ?? policy.nextLocalCount
+    const preservedReviewCount = existingDraft?.metadata.reviewCount ?? policy.nextLocalCount ?? (expiredCapture ? 1 : undefined)
     const preservedSelectedTakeNumber = existingDraft?.metadata.selectedTakeNumber
     if (!existingDraft) {
       await saveTurnDraft({
@@ -5104,6 +5218,7 @@ function App() {
           objectKey: null,
           expectedRecordingCount,
           reviewCount: preservedReviewCount,
+          deviceId: apiClient.getDeviceId() ?? undefined,
           selectedTakeNumber: preservedSelectedTakeNumber,
           sha256: digest.hex,
           sha256Base64: digest.base64,
@@ -5114,7 +5229,15 @@ function App() {
           updatedAt: nowIso,
         },
         audio,
-      })
+      }, !expiredCapture, serverNow)
+    }
+    // Leave an unfinished first take without a selectable backup. Expiry will record NO_VALID_RECORDING.
+    if (expiredCapture || preservedReviewCount) {
+      pendingTranscriptAudioRef.current = null
+      pendingTimestampsRef.current = null
+      setTranscriptReviewPending(false)
+      setTranscriptBufferRemaining(0)
+      return
     }
     const uploadAuthorization = existingDraft?.metadata.uploadAuthorization ??
       await apiClient.createQuestionAudioUploadAuthorization(
@@ -5149,6 +5272,7 @@ function App() {
         uploadAuthorization,
         expectedRecordingCount,
         reviewCount: preservedReviewCount,
+        deviceId: apiClient.getDeviceId() ?? undefined,
         selectedTakeNumber: preservedSelectedTakeNumber,
         recordingLeaseToken: existingDraft?.metadata.recordingLeaseToken ?? uploadAuthorization.recordingLeaseToken ?? null,
         stage: existingDraft?.metadata.stage ?? 'UPLOAD_AUTHORIZED',
@@ -5171,7 +5295,8 @@ function App() {
 
   async function finalizeClosingCapture(source: StudentWorkstationTicket) {
     const question = source.questions[questionIndex]
-    if (question && recordingPolicy(question, activeQuestionItemId, activeFollowUp?.followUpIndex ?? 0, false, takes[activeTakeKey]).nextLocalCount) {
+    if (question && (serverNow() >= (recordingDeadline(source, question.sectionId, question.structureSlotId) ?? Infinity) ||
+        recordingPolicy(question, activeQuestionItemId, activeFollowUp?.followUpIndex ?? 0, false, takes[activeTakeKey]).nextLocalCount)) {
       await sealActiveVoiceDraftForSlotTimeout(source)
       return true
     }
@@ -5183,11 +5308,10 @@ function App() {
     confirmUnanswered: boolean,
   ): Promise<void> {
     const currentTicket = ticketRef.current
-    if (!currentTicket || !isStrictSlotTimersSection(currentTicket)) return
+    if (!currentTicket || submitInFlightRef.current || !isStrictSlotTimersSection(currentTicket)) return
     if (reason === 'MANUAL_NEXT' && conversation.pending) return
-    const activeSlot = currentTicket.slotStates?.find(
-      (slot) => slot.slotId === currentTicket.activeSlotId || slot.status === 'IN_PROGRESS',
-    )
+    const activeSlot = currentTicket.activeSlotId ? { slotId: currentTicket.activeSlotId } :
+      currentTicket.slotStates?.find(slot => slot.status === 'IN_PROGRESS')
     if (!activeSlot || sectionTransitionInFlightRef.current) return
     recordingEpochRef.current += 1
     followUpAbortControllerRef.current?.abort()
@@ -5248,7 +5372,12 @@ function App() {
           throw new Error('Chưa thể lưu câu trả lời hiện tại. Hãy thử lại hoặc báo Giám thị.')
         }
       }
-      await archiveUnconfirmedTakes(currentTicket.id, m => m.structureSlotId === activeSlot.slotId)
+      if (reason === 'SLOT_TIMEOUT') {
+        const promoted = await queueExpiredTakes(currentTicket.id, m => m.structureSlotId === activeSlot.slotId
+          ? recordingDeadline(currentTicket, m.sectionId, m.structureSlotId) : undefined)
+        if (promoted) await flushPendingTurnDrafts(currentTicket, false)
+      }
+      await archiveUnconfirmedTakes(currentTicket.id, m => m.structureSlotId === activeSlot.slotId, reason === 'SLOT_TIMEOUT' ? serverNow() : undefined)
       if (reason !== 'SLOT_TIMEOUT' && activeTake?.reviewing) await flushPendingTurnDrafts(currentTicket, false)
       const response = await apiClient.completeSlot(currentTicket.id, activeSlot.slotId, { reason, confirmUnanswered })
       applyServerTime(response.serverUtcNow)
@@ -5384,7 +5513,11 @@ function App() {
       const finalConfirmed = reason === 'MANUAL_NEXT' &&
         currentTicket.sections?.length && activeSection.sectionOrderIndex ===
           Math.max(...currentTicket.sections.map(section => section.orderIndex))
-      await archiveUnconfirmedTakes(currentTicket.id, m => m.sectionId === activeSection.sectionId)
+      if (reason === 'SECTION_TIMEOUT') {
+        await queueExpiredTakes(currentTicket.id, m => m.sectionId === activeSection.sectionId
+          ? recordingDeadline(currentTicket, m.sectionId, m.structureSlotId) : undefined)
+      }
+      await archiveUnconfirmedTakes(currentTicket.id, m => m.sectionId === activeSection.sectionId, reason === 'SECTION_TIMEOUT' ? serverNow() : undefined)
       if (reason === 'SECTION_TIMEOUT' || finalConfirmed) await sealSectionWriting(currentTicket)
       if (finalConfirmed && !pendingFinal.current && apiClient.getDeviceId() && currentTicket.examStartedAt) {
         const intent = await rememberFinal(currentTicket, apiClient.getDeviceId()!, activeSection.sectionId)
@@ -5533,7 +5666,12 @@ function App() {
       }
       if (isExamTerminated()) return
       if (allowIncomplete) {
-        await archiveUnconfirmedTakes(activeTicket.id)
+        if (serverNow() >= (getExamDeadlineMs(activeTicket) ?? Infinity)) {
+          const syncOnly = activeTicket.resumeState === 'SEALED_SYNC' || activeTicket.resumeState === 'SYNC_ONLY'
+          await queueExpiredTakes(activeTicket.id, m => recordingDeadline(activeTicket, m.sectionId, m.structureSlotId),
+            syncOnly ? { ticket: activeTicket, deviceId: apiClient.getDeviceId() ?? '' } : undefined)
+        }
+        await archiveUnconfirmedTakes(activeTicket.id, undefined, serverNow() >= (getExamDeadlineMs(activeTicket) ?? Infinity) ? serverNow() : undefined)
         if (activeTicket.resumeState !== 'SEALED_SYNC' && activeTicket.resumeState !== 'SYNC_ONLY') {
           await sealSectionWriting(activeTicket)
           if (!pendingFinal.current && activeTicket.activeSectionId && apiClient.getDeviceId() && activeTicket.examStartedAt &&
@@ -5543,7 +5681,7 @@ function App() {
           }
         }
       }
-      if (waitingSince && isOnline) await reportPending(activeTicket).catch(() => undefined)
+      if (isOnline && (waitingSince || allowIncomplete)) await reportPending(activeTicket)
       if (deferredSections.current.size) await replayParts(activeTicket)
       await flushActiveWritingDraftBeforeTransition(activeTicket, allowIncomplete, 'ticket')
       if (isExamTerminated()) {
@@ -5867,11 +6005,13 @@ function App() {
     <ExamLanguageContext.Provider value={language}>
     <div className="kiosk-app" lang={language}>
       {resumeView && screen === 'pre-check' && <div className="section-modal-backdrop resume-modal-backdrop">
-        <section className="section-modal" role="alertdialog" aria-modal="true" aria-labelledby="resume-modal-title" aria-busy={resumeView !== 'blocked'}>
+        <section className="section-modal" role="alertdialog" aria-modal="true" aria-labelledby="resume-modal-title" aria-busy={resumeView !== 'blocked' && resumeView !== 'ready' && resumeView !== 'retry'}>
           <h2 id="resume-modal-title">{t('Phiên thi bị gián đoạn', 'Exam session interrupted')}</h2>
           <div className="resume-modal-status">
-            {resumeView !== 'blocked' && <span className="practice-status-spinner" aria-hidden="true" />}
+            {resumeView !== 'blocked' && resumeView !== 'ready' && resumeView !== 'retry' && <span className="practice-status-spinner" aria-hidden="true" />}
             <p role="status">{{
+              retry: t('Chưa thể khôi phục bài thi.', 'Unable to restore your exam.'),
+              ready: t('Bạn đã được phép tiếp tục thi.', 'You can resume your exam.'),
               reporting: t('Đang ghi nhận sự cố…', 'Reporting interruption…'),
               waiting: t('Vui lòng báo Giám thị để chuyển yêu cầu đến Khảo thí.', 'Contact your proctor to forward your request.'),
               forwarded: t('Đang chờ Khảo thí xét duyệt.', 'Awaiting examination officer approval.'),
@@ -5880,6 +6020,16 @@ function App() {
               restoring: t('Đang khôi phục phiên thi…', 'Restoring your exam…'),
             }[resumeView]}</p>
           </div>
+          {resumeView === 'retry' && <button type="button" className="btn btn-primary" onClick={() => {
+            resumeCheckIn.current = ticket?.id
+            setResumeView('restoring')
+          }}>{t('Thử lại', 'Try again')}</button>}
+          {resumeView === 'ready' && <div className="section-modal-actions">
+            <button type="button" className="btn btn-primary" onClick={() => {
+              resumeAccepted.current = resumeOffer.current
+              setResumeView('restoring')
+            }}>{t('Tiếp tục thi', 'Resume exam')}</button>
+          </div>}
           {resumeView === 'blocked' && <div className="section-modal-actions">
             <button type="button" className="btn btn-secondary"
               onClick={handleReturnToSignInFromBlocked}>{t('Về đăng nhập', 'Back to sign-in')}</button>
@@ -5893,7 +6043,9 @@ function App() {
           <p role="status">{changingPart && isOnline && !connectionError ? t('Đang chuẩn bị phần tiếp theo…', 'Preparing the next part…')
             : !isOnline || connectionError ? t('Mất kết nối. Bài sẽ tự gửi lại.', 'Offline. We’ll retry automatically when you reconnect.')
             : t('Đang đối soát bài làm. Vui lòng giữ màn hình này.', 'Checking your answers. Please keep this screen open.')}</p>
-          {studentError && !connectionError && <p role="alert">{studentError}</p>}
+          {!changingPart && <button type="button" className="btn btn-secondary"
+            onClick={() => setShowEmergencyExit(true)}>{t('Thoát khẩn cấp', 'Emergency exit')}</button>}
+          {studentError && !connectionError && <p role="alert">{t('Vui lòng báo Giám thị để được hỗ trợ.', 'Please contact your proctor for help.')}</p>}
           {(ticket?.resumeState === 'SEALED_SYNC' || ticket?.resumeState === 'SYNC_ONLY') && isOnline && (
             <p>{needsLateApproval(getExamDeadlineMs(ticket) ?? Infinity, clockNow)
               ? t('Bài đã khóa. Vui lòng báo Giám thị để Khảo thí kiểm tra việc gửi trễ.', 'Answers locked. Notify your proctor so the exam office can review late delivery.')
@@ -5986,7 +6138,13 @@ function App() {
             </div>
           ) : null}
 
-          {screen === 'sign-in' ? (
+          {screen === 'sign-in' && versionError && <section role="alert" className="section-modal">
+            <p>{versionError}</p>
+            {retryVersion ? <button className="btn btn-primary" disabled={busy} onClick={() => void retryTicketLoad()}>Thử lại</button> : <button type="button" className="btn btn-primary" onClick={() => void window.kioskApi?.requestExit()}>
+              Đóng ứng dụng
+            </button>}
+          </section>}
+          {screen === 'sign-in' && !versionError ? (
             <SignInScreen
               username={username}
               password={password}
@@ -6252,6 +6410,10 @@ function App() {
             <p>
               {t('Hệ thống ghi nhận mọi lần cấp và sử dụng mã xác thực.', 'All code requests and uses are logged.')}
             </p>
+            {waitingSince !== null && <p role="alert">{t(
+              'Bài thi chưa được xác nhận đã nộp. Thoát ứng dụng sẽ dừng gửi bài cho đến khi bạn mở lại.',
+              'Submission is not confirmed. Sending will pause until you reopen the app.',
+            )}</p>}
             <label htmlFor="emergency-exit-challenge">{t('Mã xác thực một lần', 'One-time verification code')}</label>
             <input
               id="emergency-exit-challenge"

@@ -91,6 +91,7 @@ declare global {
       Promise<'APP_CRASH' | 'EMERGENCY_EXIT' | 'DEVICE_POWER' | 'NETWORK_LOSS' | 'UNKNOWN'>
     beginSealClock?(ticket: string): Promise<string>
     markWriting?(id: string, text: string): void
+    recoveryArchive(message: import('../electron/archive-contract').ArchiveRequest): Promise<boolean>
     sealAnswer?(ticket: string, question: string, item: string | null, hash: string, text?: string): Promise<import('./types/offline-draft.types').OfflineSeal | undefined>
     getRuntimeInfo: () => Promise<KioskRuntimeInfo | null>
     getSecuritySnapshot: (fresh?: boolean) => Promise<KioskSecuritySnapshot | null>

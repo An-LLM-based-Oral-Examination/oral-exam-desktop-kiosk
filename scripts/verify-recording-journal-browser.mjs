@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
+import { verifyWordAudio, verifyRestartedChoices } from './verify-word-audio.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const executablePath = process.env.RECORDING_TEST_CHROMIUM_PATH ??
@@ -340,8 +341,9 @@ try {
   const receiptTime = Date.parse('2026-12-20T10:00:00Z')
   const reconciled = await page.evaluate(async now => {
     const receipts = await import('/src/services/submission-receipts.ts')
+    window.kioskApi = { recoveryArchive: async () => true }
     for (const id of ['final', 'blocked', 'pending']) {
-      await receipts.recordAnswerReceipt(id, id + ':q:root:0', 'test-hash', 'submission-' + id)
+      await receipts.recordAnswerReceipt(id, id + ':q:root:0', 'b'.repeat(64), 'submission-' + id, new Blob(['audio']))
     }
     await new Promise((resolve, reject) => {
       const req = indexedDB.open('oral-exam-desktop-kiosk')
@@ -353,23 +355,40 @@ try {
         tx.onabort = () => reject(tx.error)
       }
     })
-    return [
-      await receipts.reconcileSubmission('final', now, false),
-      await receipts.reconcileSubmission('blocked', now, false),
-      await receipts.reconcileSubmission('pending', now, true),
-    ]
+    const reconcile = id => receipts.reconcileSubmission(id, now, id === 'pending', 'v1', async () => ({
+      ticketId: id, status: 'SUBMITTED', submittedAt: new Date(now).toISOString(), totalSubmissions: 1,
+      examConfigVersion: 'v1', requiredAnswers: [{ questionId: 'q', questionItemId: null, followUpIndex: 0,
+        state: 'RECEIVED', answerKind: 'AUDIO', submissionId: 'submission-' + id, sha256: 'b'.repeat(64) }],
+    }), 'owner')
+    return [await reconcile('final'), await reconcile('blocked'), await reconcile('pending')]
   }, receiptTime)
   assert.deepEqual(reconciled, [true, false, false])
   await context.close()
   page = await launch()
   const pruned = await page.evaluate(async now => {
     const { pruneSubmissionReceipts } = await import('/src/services/submission-receipts.ts')
-    const deadline = now + 7 * 86_400_000
-    return [await pruneSubmissionReceipts(deadline - 1), await pruneSubmissionReceipts(deadline),
-      await pruneSubmissionReceipts(deadline + 1)]
+    const deadline = now + 10 * 86_400_000
+    window.kioskApi = { recoveryArchive: async () => true }
+    const session = { studentId: 'owner', getStatus: async id => ({
+      ticketId: id, status: 'SUBMITTED', submittedAt: new Date(now).toISOString(), totalSubmissions: 1,
+      examConfigVersion: 'v1', requiredAnswers: [{ questionId: 'q', questionItemId: null, followUpIndex: 0,
+        state: 'RECEIVED', answerKind: 'AUDIO', submissionId: 'submission-' + id, sha256: 'b'.repeat(64) }],
+    }) }
+    return [await pruneSubmissionReceipts(deadline - 1, session), await pruneSubmissionReceipts(deadline, session),
+      await pruneSubmissionReceipts(deadline + 1, session)]
   }, receiptTime)
   assert.deepEqual(pruned, [0, 2, 0])
-  check('only reconciled receipts expire at seven days across a Chromium restart')
+  check('only reconciled receipts expire at ten days across a Chromium restart')
+  const choices = await verifyWordAudio(page)
+  check('single take, offline preview, confirmed take 1/2, retry and cross-word receipt')
+  const kill = await context.newCDPSession(page)
+  const died = page.waitForEvent('crash', { timeout: 5000 })
+  void kill.send('Page.crash').catch(() => undefined)
+  await died
+  await context.close()
+  page = await launch()
+  await verifyRestartedChoices(page, choices)
+  check('after renderer crash and restart, sealed recovery keeps confirmed take 1 and promotes unconfirmed take 2')
   assert.deepEqual(errors, [])
   console.log(`${passed}/${passed} browser recording journal checks passed. Disposable profile: ${profilePath}`)
 } finally {
