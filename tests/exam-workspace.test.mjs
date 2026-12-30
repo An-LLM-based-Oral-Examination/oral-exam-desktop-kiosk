@@ -110,6 +110,7 @@ test('listening has notes and an audio budget, audio-only tasks conceal written 
     ...props, ticket: { ...ticket, slotStates: [{ ...ticket.slotStates[0], remainingAudioPlays: 0, maxAudioPlays: 2 }] },
     question: { ...question, archetypeCode: code, allowNotepad: true, audioObjectKey: 'clip',
       items: [{ id: 'item-1', orderIndex: 1, promptText: 'Spoken question', promptTtsAudioKey: 'voice' }] },
+    onPlayItemAudio: async () => {},
     onPlayMedia: async () => 'blob:demo'
   }))
   const listening = render('LISTENING_SPEAKING')
@@ -117,6 +118,7 @@ test('listening has notes and an audio budget, audio-only tasks conceal written 
   assert.match(listening, /Còn 0\/2 lượt nghe/)
   assert.match(listening, /class="exam-audio-toggle"[^>]*disabled/)
   assert.match(listening, /Spoken question/)
+  assert.match(listening, /<button[^>]*disabled[^>]*>Nghe câu hỏi<\/button>/)
   const audio = render('AUDIO_QA')
   assert.match(audio, /exam-audio-player/)
   assert.doesNotMatch(audio, /Spoken question|Daily life|Describe your daily routine|Ghi chú cá nhân/)

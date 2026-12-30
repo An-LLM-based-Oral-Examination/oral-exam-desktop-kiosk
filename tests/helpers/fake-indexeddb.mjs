@@ -85,6 +85,7 @@ export function createFakeIndexedDb() {
       },
       add: (value) => write(value, true),
       put: (value) => write(value, false),
+      getKey: (key) => enqueue(() => store.records.has(key) ? key : undefined),
       get: (key) => enqueue(() => clone(store.records.get(key))),
       getAll: () => enqueue(() => Array.from(store.records.values(), clone)),
       delete: (key) => enqueue(() => { store.records.delete(key) }, store),
@@ -92,6 +93,7 @@ export function createFakeIndexedDb() {
         if (!store.indexes.has(name)) throw new Error(`Missing index: ${name}`)
         const keyPath = store.indexes.get(name)
         return {
+          getKey: (filter) => enqueue(() => Array.from(store.records.values()).find(row => row[keyPath] === filter)?.[store.keyPath]),
           getAll: (filter) => enqueue(() => Array.from(store.records.values())
             .filter((item) => filter === undefined || item[keyPath] === filter).map(clone)),
         }
@@ -100,6 +102,7 @@ export function createFakeIndexedDb() {
   }
 
   return {
+    databases: async () => Array.from(databases, ([name, db]) => ({ name, version: db.version })),
     open(name, version) {
       const req = { ...request(), onupgradeneeded: null, transaction: null }
       queueMicrotask(() => {
@@ -116,6 +119,7 @@ export function createFakeIndexedDb() {
           databases.set(name, state)
         }
         req.result = {
+          name,
           get version() { return state.version },
           objectStoreNames: { contains: (storeName) => state.stores.has(storeName) },
           createObjectStore(storeName, { keyPath }) {

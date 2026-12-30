@@ -237,3 +237,28 @@ test('LOSS-05 manual offline finish starts next part now, with no carry or skipp
   assert.equal(manualAdvance(second,grant,3000).sectionStates[2].deadlineUtc,iso(43))
   assert.equal(manualAdvance({...second,examDeadlineUtc:iso(29)},grant,3000).sectionStates[2].deadlineUtc,iso(29))
 })
+
+test('RP-48: sealed Writing retry keeps the newer version, proof and bytes, even after the slot expired', async () => {
+  const { writingDelivery } = await import('../node_modules/.tmp/test-dist/services/loss-prevention.js')
+  const old = { draftVersion: 1, writtenAnswerText: 'one '.repeat(120).trim() }
+  const text = 'two '.repeat(200).trim()
+  const local = { writtenAnswerText: text, draftVersion: 2, contentHash: 'hash', seal: { key: 'original' } }
+  const ticket = { endTime: '2026-12-30T10:00:00Z', examDeadlineUtc: '2026-12-30T10:15:00Z',
+    compensatedSeconds: 300, slotStates: [{ slotId: 'slot', deadlineUtc: '2026-12-30T09:59:30Z' }] }
+  for (const now of ['09:59:30', '10:00:05', '10:02:00', '10:02:01']) {
+    const plan = writingDelivery(ticket, {structureSlotId:'slot'}, Date.parse('2026-12-30T' + now + 'Z'), local, old, text, 'hash', 1)
+    assert.equal(plan.draftVersion, 2)
+    assert.equal(plan.sendDirect, true)
+    assert.equal(plan.reuseLocal, true)
+  }
+  assert.throws(() => writingDelivery(ticket, {}, Date.parse(ticket.endTime), local, old, 'other', 'otherhash', 1), /VERSION_CONFLICT/)
+  const sealed = {...local, sealedAt: '2026-12-30T09:59:00Z'}
+  for (const pending of [local, sealed]) {
+    assert.throws(() => writingDelivery(ticket, {}, Date.parse(ticket.endTime), pending, old,
+      old.writtenAnswerText, 'old', 1), /VERSION_CONFLICT/)
+  }
+  assert.throws(() => resolveWritingSnapshot(sealed, {...old, draftVersion:3}), /VERSION_CONFLICT/)
+  const plan = writingDelivery(ticket, {}, Date.parse(ticket.endTime), old, old, old.writtenAnswerText, 'old', 1)
+  assert.equal(plan.draftVersion, 1)
+  assert.equal(plan.sendDirect, true)
+})

@@ -218,7 +218,7 @@ test('MF-04 v4.1 keeps writing audio nullable and classifies new 409 business co
   globalThis.fetch = async () => jsonResponse({
     submissionId: 'submission-1', ticketId: 'ticket-1', questionId: 'question-1',
     questionItemId: null, followUpIndex: 0, audioObjectKey: null, audioHashSha256: null,
-    status: 'PENDING', canRequestFollowUp: false,
+    status: 'RECORDED', writtenAnswerText: 'Essay', canRequestFollowUp: false,
   })
 
   try {

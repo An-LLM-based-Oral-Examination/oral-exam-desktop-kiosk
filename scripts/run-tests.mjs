@@ -64,6 +64,7 @@ const compile = spawnSync(
     'src/utils/formatters.ts',
     'src/services/api.ts',
     'src/services/media-cache.ts',
+    'src/services/storage-scope.ts',
     'src/services/offline-draft.ts',
     'src/services/recording-journal.ts',
     'src/services/evidence-audio-recorder.ts',
@@ -153,7 +154,7 @@ if (compileElectron.status !== 0) {
 
 writeFileSync(path.join(testElectronDistDir, 'package.json'), JSON.stringify({ type: 'commonjs' }), 'utf8')
 
-const testRun = spawnSync(process.execPath, ['--test'], {
+const testRun = spawnSync(process.execPath, ['--test', ...process.argv.slice(2)], {
   cwd: rootDir,
   stdio: 'inherit',
 })

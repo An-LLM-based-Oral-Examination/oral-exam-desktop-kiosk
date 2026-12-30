@@ -80,7 +80,7 @@ test('MF-04 API client keeps all required Kiosk Auth, BYOD, Heartbeat, Per-Turn,
 test('MF-04 renderer enforces per-turn SHA-256 audio verification, follow-up flow, session revocation redirect, and zero grade UI', async () => {
   const appSource = await read('src/App.tsx')
   const turnSyncSource = await read('src/services/turn-sync.ts')
-  const cryptoSource = await read('src/utils/crypto.ts')
+  const cryptoSource = await read('src/utils/digest.ts')
   const submittedSource = await read('src/screens/SubmittedScreen.tsx')
   const blockedSource = await read('src/screens/BlockedScreen.tsx')
   const combinedSource = `${appSource}\n${turnSyncSource}`

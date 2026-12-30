@@ -311,7 +311,7 @@ test('MF-04 v3 unanswered manual transition requires explicit modal confirmation
   const advance = source.slice(source.indexOf('const requestSectionAdvance'), source.indexOf('const showSectionAdvance'))
   assert.match(advance, /if \(finishesExam\) \{\s*setSubmitConfirmMode\('final-section'\)\s*return/)
   assert.match(advance, /if \(needsAdvanceWarning\) \{\s*setShowAdvanceConfirm\(true\)\s*return[\s\S]*onAdvanceSlot\(false\)/)
-  assert.match(source, /mode === 'final-section' && finishesExam[\s\S]*onAdvanceSlot\(needsAdvanceWarning\)[\s\S]*onAdvanceSection\?\.\(needsAdvanceWarning\)/)
+  assert.match(source, /mode === 'final-section' && finishesExam\) void onSubmit\(true\)/)
   assert.match(source, /Xác nhận hoàn thành phần/)
   assert.doesNotMatch(source, /Vẫn còn \{unansweredInSection\} câu chưa trả lời/)
   assert.match(source, /onAdvanceSlot\(true\)[\s\S]*onAdvanceSection\?\.\(true\)/)

@@ -794,6 +794,10 @@ test('M4: submitExam uses single completeQuestion flow, resets autoSubmitTrigger
 test('P0: check-in at minus 15 minutes, no early Start, inclusive 120s delivery', () => {
   const ticket = makeTicket({ examStartedAt: null, isExamPublished: true })
   const start = Date.parse(ticket.startTime)
+  const scheduled = { ...ticket, status: 'SCHEDULED' }
+  assert.equal(canCheckInAt(scheduled, start + 600000), true)
+  assert.equal(canCheckInAt(scheduled, start + 600001), false)
+  assert.equal(canCheckInAt({ ...scheduled, checkedInAt: ticket.startTime }, start + 600001), true)
   assert.equal(canCheckInAt(ticket, start - 900001), false)
   assert.equal(canCheckInAt(ticket, start - 900000), true)
   const lobby = (nowMs, overrides = {}) => renderToStaticMarkup(React.createElement(LobbyScreen,
@@ -3647,6 +3651,8 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
     const rafTimers = new Map()
     let answerCalls = 0
     let submitExamCalls = 0
+    let exitTimer
+    let exits = 0
     let heartbeatCount = 0
     let heartbeatIntervalCb = null
     let submittedAudioHash
@@ -3663,7 +3669,13 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
         return globalThis.setInterval(fn, ms, ...args)
       },
       clearInterval: globalThis.clearInterval.bind(globalThis),
-      setTimeout: globalThis.setTimeout.bind(globalThis),
+      setTimeout: (fn, ms, ...args) => {
+        if (scenario.startsWith('c1-') && navigator.onLine === false && ms > 10000 && ms <= 15000) {
+          exitTimer = fn
+          return 0
+        }
+        return globalThis.setTimeout(fn, ms, ...args)
+      },
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
       addEventListener: () => {},
       removeEventListener: () => {},
@@ -3701,7 +3713,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
           },
         }),
         authorizeExitAfterSubmit: async () => true,
-        requestExit: async () => true,
+        requestExit: async () => { exits++; return true },
         onSecurityEvent: () => () => {},
       },
     }
@@ -4008,7 +4020,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
         assert.doesNotMatch(container.textContent, /Còn dữ liệu chưa đối soát/)
         assert.doesNotMatch(container.textContent, /Bài làm đã được lưu an toàn/)
         assert.equal((await loadTicketTurnDrafts('t-iter2')).length, 1)
-      } else if (scenario === 'submit-409-submitted') {
+      } else if (scenario === 'submit-409-submitted' || scenario.startsWith('c1-')) {
         await act(async () => {
           clickEl(findButton(container, 'Ghi âm'))
           await new Promise((r) => setTimeout(r, 1_550))
@@ -4025,14 +4037,36 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
           await new Promise((r) => setTimeout(r, 10))
         })
         await act(async () => {
+          if (scenario.startsWith('c1-')) navigator.onLine = false
           clickEl(findButton(container, 'Xác nhận nộp bài'))
           for (let i = 0; i < 40; i += 1) {
             await new Promise((r) => setTimeout(r, 25))
             if (container.textContent.includes('Bài làm đã được lưu an toàn')) break
           }
         })
-        assert.match(container.textContent, /Bài làm đã được lưu an toàn/)
-        assert.doesNotMatch(container.textContent, /Phiên thi đã tạm dừng/)
+        if (scenario.startsWith('c1-')) {
+          assert.equal(submitExamCalls, 0)
+          assert.doesNotMatch(container.textContent, /Đóng ứng dụng|Bài làm đã được lưu an toàn/)
+          assert.equal(typeof exitTimer, 'function', container.textContent)
+          await act(async () => { exitTimer(); await new Promise(r => setTimeout(r, 100)) })
+          assert.match(container.textContent, /đăng nhập lại trên máy này/)
+          assert.doesNotMatch(container.textContent, /Bài làm đã được lưu an toàn/)
+          if (scenario === 'c1-retry') {
+            navigator.onLine = true
+            await act(async () => { clickEl(findButton(container, 'Thử lại')); await new Promise(r => setTimeout(r, 500)) })
+            assert.match(container.textContent, /Bài làm đã được lưu an toàn/)
+            assert.equal(submitExamCalls, 1)
+            assert.equal(answerCalls, 1)
+            assert.equal(exits, 0)
+            return
+          }
+          await act(async () => { clickEl(findButton(container, 'Đóng ứng dụng')); await new Promise(r => setTimeout(r, 100)) })
+          assert.equal(exits, 1)
+          assert.equal(submitExamCalls, 0)
+        } else {
+          assert.match(container.textContent, /Bài làm đã được lưu an toàn/)
+          assert.doesNotMatch(container.textContent, /Phiên thi đã tạm dừng/)
+        }
       } else if (scenario.startsWith('deadline-')) {
         const previousHash = createHash('sha256').update('completed').digest('hex')
         if (scenario === 'deadline-locked') {
@@ -4125,6 +4159,8 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
   await runAppScenario({ scenario: 'deadline-locked' })
   await runAppScenario({ scenario: 'deadline-unfinished' })
   await runAppScenario({ scenario: 'heartbeat-notice' })
+  await runAppScenario({ scenario: 'c1-offline' })
+  await runAppScenario({ scenario: 'c1-retry' })
 })
 
 test('M4 Anti-Cheat Audit: formatRoomLab avoids duplicate Phòng prefix, LobbyScreen stops on terminated shifts, and ExamScreen prevents question selection', () => {
