@@ -127,7 +127,13 @@ export function QuestionStimulusPanel({ playbackId, onCommitMediaPlay, remaining
         audioRef.current = null
         setElapsed(0)
         setState('idle')
-        setAudioError(t(error instanceof Error ? error.message : 'Không thể xác nhận lượt nghe.', 'Could not confirm playback. Check your connection or contact the proctor.'))
+        const failure = error as { status?: number; problem?: { errorCode?: string } } | null
+        const code = failure?.status === 409 ? failure.problem?.errorCode : undefined
+        setAudioError(code === 'SLOT_PREPARING'
+          ? t('Đang trong thời gian chuẩn bị đọc ngữ liệu.', 'You can listen after the preparation time ends.')
+          : code === 'AUDIO_PLAY_LIMIT_EXCEEDED'
+            ? t('Bạn đã dùng hết lượt nghe cho câu hỏi này.', 'You have used all available plays for this question.')
+            : t('Chưa thể phát âm thanh. Hãy kiểm tra kết nối hoặc báo Giám thị.', 'Could not confirm playback. Check your connection or contact the proctor.'))
         return
       }
       if (!aliveRef.current || audioRef.current !== audio || audio.error) return

@@ -129,12 +129,12 @@ test('A02: direct check-in verification is server-authoritative and English STT 
   assert.match(appSource, /apiClient\.transcribe\(audio, effectiveHint, ''\)/)
 })
 
-test('DK-12: check-in photo failures surface the real machine code and HTTP status', () => {
+test('DK-12: check-in diagnostics keep raw details out of student messages', () => {
   const preCheckSource = read('src/screens/PreCheckScreen.tsx')
 
-  // Regression: the JSX used to hardcode a single sentence and silently drop photoUploadError.
-  assert.match(preCheckSource, /<span className="camera-error-detail">\{localize\(photoUploadError\)\}<\/span>/)
-  assert.match(preCheckSource, /<span className="camera-error-detail">\{localize\(cameraError\)\}<\/span>/)
+  assert.doesNotMatch(preCheckSource, /\{(?:localize\()?(?:cameraError|photoUploadError|directVerificationError)\)?\}/)
+  assert.match(preCheckSource, /onCameraUnavailable\(cameraError\)/)
+  assert.doesNotMatch(preCheckSource, /agent\.keyboardLockdownError|agent\.vmIndicators\.join/)
 
   assert.equal(
     describeCheckInPhotoFailure(

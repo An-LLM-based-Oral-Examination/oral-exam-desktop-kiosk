@@ -78,9 +78,19 @@ export class RecoveryArchive {
     const { ticket, action } = message
     if (typeof ticket !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(ticket) ||
         !['save', 'finalize', 'prepare-expiry', 'expire'].includes(action) || !await this.protector.isAsyncEncryptionAvailable()) fail()
-    const dir = path.join(this.root, ticket)
+    // Proof keys and the trusted server timestamp always use the real ticket.
+    // Only the directory and authenticated file identity vary by attempt.
+    const scope = message.recoveryNamespace
+    const legacy = typeof scope === 'string' && /^[a-f0-9]{32}$/.test(scope)
+    if (scope !== undefined && !legacy) {
+      const guid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
+      if (typeof scope !== 'string' || !new RegExp('^' + guid + '(?:_' + guid + ')?$').test(scope) ||
+          scope.split('_')[0] !== ticket.toLowerCase()) fail()
+    }
+    const folder = legacy ? ticket + '.' + scope : scope ?? ticket
+    const dir = path.join(this.root, folder)
     const archivePath = (name: string) => path.join(dir, name)
-    const aad = (name: string) => Buffer.from(JSON.stringify(['oes-recovery', 1, ticket, name]))
+    const aad = (name: string) => Buffer.from(JSON.stringify(['oes-recovery', 1, folder, name]))
     const read = (name: string) => unseal(archivePath(name), aad(name), this.protector)
     const write = async (name: string, data: Buffer) => {
       await writeAtomic(archivePath(name), await seal(data, aad(name), this.protector))
@@ -88,7 +98,7 @@ export class RecoveryArchive {
     }
     await directory(this.root, true)
     const manifest = 'manifest.enc'
-    const deleted = path.join(this.root, ticket + '.expired')
+    const deleted = path.join(this.root, folder + '.expired')
     const names: string[] = await readdir(dir).catch(error => {
       if (missing(error)) return []
       throw error

@@ -1215,7 +1215,7 @@ test('R4 (mounted App): free Part-only navigation without completeSlot, undefine
         if (qId === 'q-finalized') {
           return jsonResponse({ status: 409, errorCode: 'SUBMISSION_ALREADY_EXISTS', detail: 'Already exists' }, 409)
         }
-        return jsonResponse({ submissionId: `sub-${qId}`, ticketId: 't-r4-app', questionId: qId, questionItemId: null, followUpIndex: 0, audioObjectKey: body?.audioObjectKey ?? null, audioHashSha256: body?.audioHashSha256 ?? null, status: 'RECORDED', canRequestFollowUp: false })
+        return jsonResponse({ submissionId: `sub-${qId}`, ticketId: 't-r4-app', questionId: qId, questionItemId: null, followUpIndex: 0, audioObjectKey: body?.audioObjectKey ?? null, audioHashSha256: body?.audioHashSha256 ?? null, status: 'RECORDED', writtenAnswerText: body?.writtenAnswerText, canRequestFollowUp: false })
       }
       if (urlStr.endsWith('/sections/sec-1/complete')) {
         completeSectionCalls.push('sec-1')
@@ -1414,7 +1414,7 @@ test('R4 (mounted App): submitExam scope="ticket" flushes pending unsubmitted wr
       if (urlStr.includes('/answers')) {
         const qId = urlStr.split('/questions/')[1].split('/')[0]
         answerCalls.push({ qId, writtenAnswerText: body?.writtenAnswerText ?? null })
-        return jsonResponse({ submissionId: `sub-${qId}`, ticketId: 't-r4-ticket-flush', questionId: qId, questionItemId: null, followUpIndex: 0, audioObjectKey: null, audioHashSha256: null, status: 'RECORDED', canRequestFollowUp: false })
+        return jsonResponse({ submissionId: `sub-${qId}`, ticketId: 't-r4-ticket-flush', questionId: qId, questionItemId: null, followUpIndex: 0, audioObjectKey: null, audioHashSha256: null, status: 'RECORDED', writtenAnswerText: body?.writtenAnswerText, canRequestFollowUp: false })
       }
       if (urlStr.endsWith('/sections/sec-2/complete')) {
         return jsonResponse({

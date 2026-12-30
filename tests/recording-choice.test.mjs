@@ -193,6 +193,104 @@ test('DK-01: recovered audio accepts the session grant even if regular attempts 
   }
 })
 
+test('M2 RP-16: preload seals the stop time once and binds the third turn to its parent', async () => {
+  const ts = require('typescript')
+  const { runInNewContext } = require('node:vm')
+  const source = readFileSync(path.join(rootDir, 'electron/preload.ts'), 'utf8')
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2022 } }).outputText
+  let bridge
+  let now = 200
+  runInNewContext(js, { exports: {}, process: { env: {} }, crypto, TextEncoder, btoa,
+    performance: { now: () => now },
+    require: () => ({ contextBridge: { exposeInMainWorld: (_, api) => { bridge = api } } }) })
+  const key = await bridge.beginSealClock('ticket')
+  const publicKey = await crypto.subtle.importKey('spki', Buffer.from(key, 'base64'),
+    { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+  const check = (seal, message) => crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' },
+    publicKey, Buffer.from(seal.signature, 'base64'), new TextEncoder().encode(message))
+  const hash = 'a'.repeat(64)
+  now = 1200
+  bridge.markRoleplayStop('ticket', 'q', null, 2, 'parent')
+  now += 300
+  const child = await bridge.sealAnswer('ticket', 'q', null, hash, undefined, 2, 'parent')
+  assert.equal(child.elapsedMs, 1000)
+  assert.equal(await check(child, 'ticket|q|-|' + hash + '|1000|2|parent'), true)
+  assert.equal(child.parentSubmissionId, 'parent')
+  assert.equal(child.followUpIndex, 2)
+  assert.equal(await bridge.sealAnswer('ticket', 'q', null, hash, undefined, 2), undefined)
+  assert.equal((await bridge.sealAnswer('ticket', 'q', null, hash, undefined, 2, 'parent')).elapsedMs, 1300)
+  const root = await bridge.sealAnswer('ticket', 'q', null, hash)
+  assert.equal(await check(root, 'ticket|q|-|' + hash + '|1300'), true)
+})
+
+test('M2 RP-49: verified third turn is recovered before upload, mismatches stay encrypted', async t => {
+  const { roleplayDecision, sealExpiredRoleplays, flushRoleplayDecisions } = require('../node_modules/.tmp/test-dist/services/roleplay-journal.js')
+  const { sha256HexAndBase64 } = require('../node_modules/.tmp/test-dist/utils/crypto.js')
+  const old = { window: globalThis.window, indexedDB: globalThis.indexedDB }
+  t.after(() => Object.assign(globalThis, old))
+  const seal = { key: 'key', signature: 'signature', elapsedMs: 200, followUpIndex: 2, parentSubmissionId: 'second' }
+  const calls = []
+  globalThis.window = { kioskApi: { recoveryArchive: async () => true, sealAnswer: async (...args) => {
+    calls.push(args)
+    return seal
+  } } }
+  globalThis.indexedDB = createFakeIndexedDb()
+  const ticket = { id: 'm2', shiftId: 'shift', studentId: 'sv', resumeState: 'ACTIVE',
+    questions: [{ questionId: 'q', archetypeCode: 'AI_ROLEPLAY', roleplayResponseMode: 'TEXT_ONLY' }] }
+  const audio = new Blob(['third turn'], { type: 'audio/webm' })
+  const { hex } = await sha256HexAndBase64(audio)
+  const draftKey = buildTurnDraftKey(ticket.id, 'q', 2, null)
+  await saveTurnDraft({ metadata: { draftKey, ticketId: ticket.id, shiftId: ticket.shiftId, studentId: ticket.studentId,
+    questionId: 'q', followUpIndex: 2, parentSubmissionId: 'second', sha256: hex, stage: 'AUDIO_UPLOADED',
+    objectKey: 'audio/3.webm', queued: true }, audio })
+  assert.deepEqual(calls, [['m2', 'q', null, hex, undefined, 2, 'second']])
+  ticket.questions[0].structureSlotId = 'slot'
+  ticket.questions[0].sectionId = 'part'
+  await sealExpiredRoleplays(ticket, { slotId: 'later' })
+  assert.equal(await roleplayDecision(ticket.id, 'q'), null)
+  await sealExpiredRoleplays(ticket, { slotId: 'slot' })
+  const finishes = []
+  const finish = () => flushRoleplayDecisions({ finishRoleplay: async (...args) => { finishes.push(args) } }, ticket)
+  await finish()
+  assert.equal(finishes.length, 0)
+  const receipt = { submissionId: 'third', parentSubmissionId: 'second', followUpIndex: 2,
+    questionId: 'q', audioHashSha256: hex, roleplayResponseMode: 'TEXT_ONLY' }
+  let accepted
+  let writes = 0
+  const unexpected = async () => { writes++; throw Error('unexpected write') }
+  const apiClient = { getTicketState: async () => ({ ticketId: 'm2', followUps: [receipt] }),
+    createQuestionAudioUploadAuthorization: unexpected, uploadAudio: unexpected, submitQuestionAnswer: unexpected,
+    requestNextFollowUp: unexpected }
+  const run = () => flushPendingTurnDraftsQueue({ ticket, apiClient, requestFollowUp: true,
+    onAccepted: (_, result) => { accepted = result } })
+  for (const [key, incorrect] of [['parentSubmissionId', 'first'], ['audioHashSha256', '0'.repeat(64)]]) {
+    const saved = receipt[key]
+    receipt[key] = incorrect
+    await assert.rejects(run(), /receipt mismatch/)
+    assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 1)
+    receipt[key] = saved
+  }
+  await run()
+  await run()
+  const { ApiProblemError } = require('../node_modules/.tmp/test-dist/services/api.js')
+  await flushRoleplayDecisions({ finishRoleplay: async () => {
+    throw new ApiProblemError({ detail: 'ROLEPLAY_RECEIPTS_PENDING' }, 409)
+  } }, ticket)
+  assert.equal(await roleplayDecision(ticket.id, 'q'), 'sealed')
+  await assert.rejects(flushRoleplayDecisions({ finishRoleplay: async () => { throw Error('lost ack') } }, ticket), /lost ack/)
+  assert.equal(await roleplayDecision(ticket.id, 'q'), 'sealed')
+  await finish()
+  await sealExpiredRoleplays(ticket, { sectionId: 'part' })
+  await finish()
+  assert.deepEqual(finishes, [['m2', 'q']])
+  assert.equal(await roleplayDecision(ticket.id, 'q'), 'received')
+  assert.equal(accepted.submissionId, 'third')
+  assert.equal(accepted.canRequestFollowUp, false)
+  assert.equal(writes, 0)
+  assert.equal((await loadTicketTurnDrafts(ticket.id)).length, 0)
+})
+
 test('DK-02: only confirmation queues an audio choice, including after reconnect or timeout', async t => {
   const originalWindow = globalThis.window
   t.after(() => { globalThis.window = originalWindow })

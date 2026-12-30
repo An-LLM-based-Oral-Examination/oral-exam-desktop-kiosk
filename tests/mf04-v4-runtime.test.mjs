@@ -15,10 +15,13 @@ test('private media download stays behind the Electron trust boundary', () => {
   assert.match(preload, /downloadMediaFromR2/)
 })
 
-test('lobby pre-cache encrypts media and refreshes expired URLs', () => {
+test('private audio pre-cache waits for Start and refreshes expired URLs', () => {
   const app = read('src/App.tsx')
   const cache = read('src/services/media-cache.ts')
-  assert.match(app, /ensurePrivateMediaCached/)
+  const cacheEffect = app.slice(app.indexOf("if ((screen !== 'exam' && screen !== 'lobby')"), app.indexOf('void run().catch((cacheError)'))
+  assert.match(cacheEffect, /!ticket\?\.examStartedAt[\s\S]*?return[\s\S]*?refreshMediaUrls/)
+  assert.match(cacheEffect, /ticket\.resumeState !== 'ACTIVE'/)
+  assert.match(cacheEffect, /ensurePrivateMediaCached/)
   assert.match(app, /refreshMediaUrls/)
   assert.match(cache, /saveMediaCacheEntry/)
   assert.match(cache, /createCachedMediaObjectUrl/)

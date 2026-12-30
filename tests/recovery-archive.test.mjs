@@ -8,7 +8,8 @@ import { RecoveryArchive } from '../node_modules/.tmp/test-dist-electron/recover
 import { createFakeIndexedDb } from './helpers/fake-indexeddb.mjs'
 import { recordAnswerReceipt, reconcileSubmission, pruneSubmissionReceipts } from '../node_modules/.tmp/test-dist/services/submission-receipts.js'
 import { saveWritingDraft, loadWritingDraft, deleteWritingDraft, saveTurnDraft, loadTicketTurnDrafts } from '../node_modules/.tmp/test-dist/services/offline-draft.js'
-import { rememberFinal } from '../node_modules/.tmp/test-dist/services/section-journal.js'
+import { readFinal, rememberFinal } from '../node_modules/.tmp/test-dist/services/section-journal.js'
+import { setExamAttemptStorageScope } from '../node_modules/.tmp/test-dist/services/storage-scope.js'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const start = Date.parse('2026-12-26T13:08:24Z')
@@ -49,6 +50,82 @@ async function fixture(t) {
   }
   return { root, dir:path.join(root,dirName), archive:restart(), restart, protector }
 }
+
+test('a makeup reusing the ticket keeps original drafts and expires only its reconciled archive on another login', async t => {
+  const { root, dir, archive, restart } = await fixture(t)
+  t.after(() => setExamAttemptStorageScope(null))
+  await saveWritingDraft(draft)
+  await archive.request(save)
+  const original = await readdir(dir)
+  const namespace = 'a'.repeat(32)
+  await assert.rejects(archive.request({ ...save, recoveryNamespace: '../other' }))
+  setExamAttemptStorageScope(namespace)
+  assert.equal(await loadWritingDraft(ticket, 'essay', null), null)
+  await recordAnswerReceipt(ticket, proof.key, proof.hash, proof.submissionId, text)
+  await recordAnswerReceipt(ticket, ticket + ':role:item:2', hash('selected recording bytes'), 'sub-2', audio)
+  restart()
+  assert.equal(await reconcile(), true)
+  const makeup = path.join(root, ticket + '.' + namespace)
+  assert.equal((await readdir(makeup)).length, 3)
+  setExamAttemptStorageScope(null)
+  assert.equal(await pruneSubmissionReceipts(expiry - 1, session), 0)
+  assert.equal(await pruneSubmissionReceipts(expiry, session), 3)
+  assert.deepEqual(await readdir(dir), original)
+  assert.equal((await loadWritingDraft(ticket, 'essay', null)).writtenAnswerText, text)
+  await assert.rejects(readdir(makeup), { code: 'ENOENT' })
+})
+
+test('late seals and a delayed final confirmation cannot migrate into a makeup using the same ticket', async t => {
+  await fixture(t)
+  t.after(() => setExamAttemptStorageScope(null))
+  let complete
+  const seal = new Promise(resolve => { complete = resolve })
+  window.kioskApi.sealAnswer = () => seal
+  const previous = { id: ticket, examStartedAt: new Date(start).toISOString(), activeSectionId: 'final' }
+  const writing = saveWritingDraft(draft)
+  const turn = saveTurnDraft({
+    metadata: { ticketId: ticket, questionId: 'role', draftKey: ticket + ':role:root:0',
+      sha256: hash('selected recording bytes'), stage: 'RECORDED', followUpIndex: 0 },
+    audio,
+  })
+  const final = rememberFinal(previous, 'device', 'final')
+  setExamAttemptStorageScope('b'.repeat(32))
+  complete(undefined)
+  await Promise.all([writing, turn, final])
+  assert.equal(await loadWritingDraft(ticket, 'essay', null), null)
+  assert.equal((await loadTicketTurnDrafts(ticket)).length, 0)
+  assert.equal(await readFinal(previous, 'device'), undefined)
+  setExamAttemptStorageScope(null)
+  assert.equal((await loadWritingDraft(ticket, 'essay', null)).writtenAnswerText, text)
+  assert.equal((await loadTicketTurnDrafts(ticket)).length, 1)
+  assert.equal((await readFinal(previous, 'device')).sectionId, 'final')
+})
+
+test('V3 requires all seven Roleplay turn receipts even when grading returns one result', async t => {
+  const { restart } = await fixture(t)
+  const answers = Array.from({ length: 7 }, (_, index) => ({
+    questionId: 'role', followUpIndex: index, submissionId: 'turn-' + index,
+    state: 'RECEIVED', sha256: hash('speech-' + index), answerKind: 'AUDIO',
+  }))
+  const getStatus = async () => ({
+    ...status, status: 'AUDITED', totalSubmissions: answers.length, gradedSubmissions: 1, requiredAnswers: answers,
+  })
+  const saveTurn = async row => recordAnswerReceipt(ticket, ticket + ':role:root:' + row.followUpIndex,
+    row.sha256, row.submissionId, new Blob(['speech-' + row.followUpIndex]))
+  for (const row of answers) await saveTurn(row)
+  // The server must acknowledge every local recording, including the last one.
+  // A replacement device can legitimately hold only a subset of the server's answers.
+  const missingLast = async () => ({ ...await getStatus(), totalSubmissions: 6, requiredAnswers: answers.slice(0, 6) })
+  assert.equal(await reconcileSubmission(ticket, start, false, 'v1', missingLast, studentId), false)
+  restart()
+  const wrongCount = async () => ({ ...await getStatus(), totalSubmissions: 1 })
+  assert.equal(await reconcileSubmission(ticket, start, false, 'v1', wrongCount, studentId), false)
+  assert.equal(await reconcileSubmission(ticket, start, false, 'v1', getStatus, studentId), true)
+  assert.equal(await pruneSubmissionReceipts(expiry - 1, { studentId, getStatus }), 0)
+  // Seven audio receipts and one ticket-level reconciliation record.
+  assert.equal(await pruneSubmissionReceipts(expiry, { studentId, getStatus }), answers.length + 1)
+  assert.equal(await pruneSubmissionReceipts(expiry, { studentId, getStatus }), 0)
+})
 
 test('archive keeps exactly the selected audio and final Writing through restart and confirmed ten-day expiry', async t => {
   const {dir,restart} = await fixture(t)
@@ -194,4 +271,60 @@ test('retention clock cannot be started by an incident, malformed manifest or pr
   assert.equal(await pruneSubmissionReceipts(expiry,session),0)
   assert.equal(await reconcile(expiry),true)
   assert.equal(await pruneSubmissionReceipts(expiry+1,session),0)
+})
+
+test('server-issued ticket and shift select their own encrypted journals even after restart', async t => {
+  const { root, restart } = await fixture(t)
+  t.after(() => setExamAttemptStorageScope(null))
+  const id = '11111111-1111-1111-1111-111111111111'
+  const shiftId = '22222222-2222-2222-2222-222222222222'
+  const storageNamespace = id + '_' + shiftId
+  const { activateTicketStorage, currentAttemptScope } = await import('../node_modules/.tmp/test-dist/services/storage-scope.js')
+  const load = () => activateTicketStorage({ id, shiftId, storageNamespace, examStartedAt: '2026-12-26T13:00:00Z' })
+  await load()
+  await saveWritingDraft({ ...draft, ticketId: id })
+  setExamAttemptStorageScope(null)
+  restart()
+  await load()
+  assert.equal(currentAttemptScope(), storageNamespace)
+  assert.equal((await loadWritingDraft(id, 'essay', null)).writtenAnswerText, text)
+  const answer = status.requiredAnswers[0]
+  const remote = { ...status, storageNamespace, ticketId: id, totalSubmissions: 1, requiredAnswers: [answer,
+    { questionId: 'empty', followUpIndex: 0, state: 'UNANSWERED' },
+    { questionId: 'empty', followUpIndex: 1, state: 'UNANSWERED' }] }
+  const verify = (changes = {}) => reconcileSubmission(id, start, false, 'v1', async () => ({ ...remote, ...changes }), studentId)
+  assert.equal(await verify({ storageNamespace: id + '_' + id }), false)
+  assert.equal(await verify({ requiredAnswers: [answer, { questionId: 'missing', followUpIndex: 0, state: 'MISSING_EVIDENCE' }] }), false)
+  assert.ok(await loadWritingDraft(id, 'essay', null))
+  assert.equal(await verify(), true)
+  const folder = path.join(root, storageNamespace)
+  assert.equal((await readdir(folder)).length, 2)
+  setExamAttemptStorageScope(null)
+  assert.equal(await pruneSubmissionReceipts(expiry, { studentId, getStatus: async () => ({ ...remote, storageNamespace: id + '_' + id }) }), 0)
+  assert.equal(await pruneSubmissionReceipts(expiry, { studentId, getStatus: async () => remote }), 2)
+  await assert.rejects(readdir(folder), { code: 'ENOENT' })
+})
+
+test('legacy V3 fallback only resumes an unambiguous existing ticket and keeps its encryption key', async t => {
+  await fixture(t)
+  t.after(() => setExamAttemptStorageScope(null))
+  const id = '11111111-1111-1111-1111-111111111111'
+  const shiftId = '22222222-2222-2222-2222-222222222222'
+  const storageNamespace = id + '_' + shiftId
+  const { activateTicketStorage, currentAttemptScope } = await import('../node_modules/.tmp/test-dist/services/storage-scope.js')
+  const load = () => activateTicketStorage({ id, shiftId, storageNamespace, examStartedAt: '2026-12-26T13:00:00Z' })
+  const legacy = 'a'.repeat(32)
+  setExamAttemptStorageScope(legacy)
+  await saveWritingDraft({ ...draft, ticketId: id })
+  setExamAttemptStorageScope(null)
+  await saveWritingDraft(draft)
+  await load()
+  assert.equal(currentAttemptScope(), legacy)
+  assert.equal((await loadWritingDraft(id, 'essay', null)).writtenAnswerText, text)
+  await activateTicketStorage({ id, shiftId, storageNamespace, examStartedAt: null })
+  assert.equal(currentAttemptScope(), storageNamespace)
+  setExamAttemptStorageScope(null)
+  await saveWritingDraft({ ...draft, ticketId: id })
+  await assert.rejects(load())
+  assert.equal((await loadWritingDraft(id, 'essay', null)).writtenAnswerText, text)
 })

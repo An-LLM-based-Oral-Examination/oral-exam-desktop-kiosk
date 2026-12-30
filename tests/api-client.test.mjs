@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  ApiClient, verifyTicketVersion, deliveryDecision, deliveryIssue, VersionUnavailable,
+  ApiClient, verifyTicketVersion, deliveryDecision, deliveryIssue, writingIssue, VersionUnavailable,
   ApiProblemError,
   KIOSK_DEVICE_ID_REGEX,
   KIOSK_VERSION_REGEX,
@@ -260,6 +260,13 @@ test('ApiClient uses /auth/kiosk/* endpoints, attaches BYOD headers on auth/exam
     assert.equal(changePwCall.headers['X-Kiosk-Version'], kioskVersion)
 
     const checkedIn = await client.checkIn('t1')
+    assert.equal(recordedCalls.at(-1).headers['X-Kiosk-Final'], undefined)
+    await client.checkIn('t1', true)
+    assert.equal(recordedCalls.at(-1).headers['X-Kiosk-Sealed'], '1')
+    assert.equal(recordedCalls.at(-1).headers['X-Kiosk-Final'], undefined)
+    await client.checkIn('t1', true, true)
+    assert.equal(recordedCalls.at(-1).headers['X-Kiosk-Sealed'], '1')
+    assert.equal(recordedCalls.at(-1).headers['X-Kiosk-Final'], '1')
     assert.equal(checkedIn.activeSessionToken, 'kiosk-session-secret-token')
     assert.equal(client.getKioskSessionToken(), 'kiosk-session-secret-token')
 
@@ -1354,6 +1361,11 @@ test('entry rejects missing configuration, exact build mismatch and ticket versi
 
 test('receipt retry uses send time, separates deadlines and binds each roleplay turn', () => {
   const sent = new Date(1000).toISOString()
+  const shiftEnd = new Date(600000).toISOString()
+  assert.equal(writingIssue(sent, 300000, shiftEnd, true), undefined)
+  assert.equal(writingIssue(sent, 720000, shiftEnd, true), undefined)
+  assert.equal(writingIssue(sent, 720001, shiftEnd, true), 'SYNC_TIMEOUT')
+  assert.equal(writingIssue(sent, 300000, shiftEnd, false, true), 'UPLOAD_PENDING')
   assert.equal(deliveryIssue(sent,120999,false),undefined)
   assert.equal(deliveryIssue(sent,121000,false),'UPLOAD_PENDING')
   assert.equal(deliveryIssue(sent,2000,true),'SYNC_TIMEOUT')
@@ -1364,4 +1376,47 @@ test('receipt retry uses send time, separates deadlines and binds each roleplay 
   assert.equal(deliveryDecision(report,'t','q',null,1,'a'),undefined)
   assert.equal(deliveryDecision(report,'t','q',null,2,'b'),undefined)
   assert.equal(deliveryDecision(report,'other','q',null,2,'a'),undefined)
+})
+
+test('Desktop binds current ticket, state and receipts to the server-issued namespace', async () => {
+  const client = new ApiClient({ baseUrl: 'http://127.0.0.1:5000/api/v1' })
+  const now = new Date().toISOString()
+  const id = '11111111-1111-1111-1111-111111111111'
+  const shiftId = '22222222-2222-2222-2222-222222222222'
+  const storageNamespace = id + '_' + shiftId
+  const ticket = {
+    id, shiftId, storageNamespace, shiftName: 'Lab', roomLab: 'Room', startTime: now, endTime: now,
+    shiftStatus: 'in_progress', sessionTitle: 'PEN', studentId: 'u', seatNumber: 1,
+    status: 'IN_PROGRESS', serverNowUtc: now, examStartedAt: now, questions: [],
+  }
+  client.request = async () => ticket
+  assert.equal((await client.getCurrentTicket()).storageNamespace, storageNamespace)
+  for (const wrong of [id + '_' + id, shiftId + '_' + shiftId, '../ticket', 'a'.repeat(32)]) {
+    client.request = async () => ({ ...ticket, storageNamespace: wrong })
+    await assert.rejects(client.getCurrentTicket(), VersionUnavailable)
+  }
+  client.request = async () => ({
+    ticketId: id, storageNamespace, status: 'SUBMITTED', submittedAt: now,
+    totalSubmissions: 0, pendingSubmissions: 0, gradedSubmissions: 0, failedSubmissions: 0,
+  })
+  assert.equal((await client.getSubmissionStatus(id)).storageNamespace, storageNamespace)
+  await assert.rejects(client.getSubmissionStatus(shiftId))
+})
+
+test('RP-48: Writing only accepts a receipt for the exact essay including sync-only hash responses', async t => {
+  const { createHash } = await import('node:crypto')
+  const client = new ApiClient({ baseUrl: 'http://localhost/api/v1', deviceId: 'oes-win-1234567890abcdef', kioskVersion: 'desktop-kiosk-0.1.1' })
+  client.setSession({ accessToken: 'a', refreshToken: 'b' })
+  const request = { writtenAnswerText: 'Bài viết mới', followUpIndex: 0, questionItemId: null, draftVersion: 2 }
+  const hash = createHash('sha256').update(request.writtenAnswerText).digest('hex')
+  let ack = {}
+  t.mock.method(globalThis, 'fetch', async () => jsonResponse({ submissionId:'s', ticketId:'t', examQuestionId:'q',
+    followUpIndex:0, status:'RECORDED', ...ack }))
+  for (ack of [{}, {writtenAnswerText:'old'}, {writingSha256:'bad',writtenAnswerText:request.writtenAnswerText},
+    {writingSha256:hash,writtenAnswerText:'old'}]) {
+    await assert.rejects(client.submitQuestionAnswer('t', 'q', request), /VERSION_CONFLICT/)
+  }
+  for (ack of [{writingSha256:hash.toUpperCase()}, {writtenAnswerText:request.writtenAnswerText}]) {
+    assert.equal((await client.submitQuestionAnswer('t', 'q', request)).submissionId,'s')
+  }
 })

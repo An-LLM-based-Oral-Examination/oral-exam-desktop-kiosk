@@ -9,6 +9,7 @@ import type {
 } from '../types/offline-draft.types'
 import type { AntiCheatLogRequest } from '../types/anti-cheat.types'
 import type { StudentWorkstationTicket } from '../types/official-exam.types'
+import { currentAttemptScope, scopedDatabaseName } from './storage-scope'
 
 const databaseName = 'oral-exam-desktop-kiosk'
 const databaseVersion = 4
@@ -73,12 +74,12 @@ export function buildMediaCacheKey(ticketId: string, objectKey: string): string 
   return `${ticketId}:${objectKey}`
 }
 
-function openDatabase(): Promise<IDBDatabase> {
+function openDatabase(scope?: string): Promise<IDBDatabase> {
   if (typeof indexedDB === 'undefined') {
     return Promise.reject(new Error('Môi trường không hỗ trợ IndexedDB.'))
   }
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(databaseName, databaseVersion)
+    const request = indexedDB.open(scopedDatabaseName(databaseName, scope), databaseVersion)
     request.onerror = () => reject(request.error ?? new Error('Không mở được kho bản nháp cục bộ.'))
     request.onblocked = () =>
       reject(new Error('Kho bản nháp cục bộ đang bị khóa bởi một kết nối khác.'))
@@ -182,16 +183,17 @@ async function putIfUnchanged(db: IDBDatabase, ...writes: DraftWrite[]) {
 }
 
 export async function saveTurnDraft(draft: TurnDraft, archiveReview = true, clock = Date.now, expected?: ArrayBuffer): Promise<void> {
+  const scope = currentAttemptScope()
   const m = draft.metadata
   if (!m.seal && m.sha256 && !isUnconfirmedTake(m) && typeof window !== 'undefined') {
-    const seal = await window.kioskApi?.sealAnswer?.(m.ticketId, m.questionId, m.questionItemId ?? null, m.sha256).catch(() => undefined)
+    const seal = await window.kioskApi?.sealAnswer?.(m.ticketId, m.questionId, m.questionItemId ?? null, m.sha256, undefined, m.followUpIndex, m.parentSubmissionId).catch(() => undefined)
     if (seal) draft = { ...draft, metadata: { ...m, seal } }
   }
   const { draftKey, reviewCount } = draft.metadata
   if (!crypto?.subtle || typeof indexedDB === 'undefined') {
     throw new Error('Môi trường không hỗ trợ nhật ký mã hóa cục bộ.')
   }
-  const database = await openDatabase()
+  const database = await openDatabase(scope)
   try {
     const key = await getEncryptionKey(database)
     const metadataBytes = new TextEncoder().encode(JSON.stringify({ metadata: draft.metadata } satisfies TurnDraftPayload))
@@ -242,7 +244,7 @@ export async function saveTurnDraft(draft: TurnDraft, archiveReview = true, cloc
       await putIfUnchanged(database, { record: backup, expected: old?.metadataIv })
       const savedAtMs = clock()
       const seal = m.sha256 && typeof window !== 'undefined'
-        ? await window.kioskApi?.sealAnswer?.(m.ticketId, m.questionId, m.questionItemId ?? null, m.sha256).catch(() => undefined)
+        ? await window.kioskApi?.sealAnswer?.(m.ticketId, m.questionId, m.questionItemId ?? null, m.sha256, undefined, m.followUpIndex, m.parentSubmissionId).catch(() => undefined)
         : undefined
       const stamped = { ...m, savedAtMs, seal }
       await publish(stamped, backup)
@@ -526,13 +528,14 @@ export async function deleteTurnDraft(draftKey: string, expectedHash?: string): 
 }
 
 export async function saveWritingDraft(draft: LocalWritingDraft): Promise<void> {
+  const scope = currentAttemptScope()
   if (!draft.seal && typeof window !== 'undefined') {
     const seal = await window.kioskApi?.sealAnswer?.(draft.ticketId, draft.questionId, draft.questionItemId,
       draft.contentHash, draft.writtenAnswerText).catch(() => undefined)
     if (seal) draft = { ...draft, seal }
   }
   if (!crypto?.subtle || typeof indexedDB === 'undefined') throw new Error('Môi trường không hỗ trợ nhật ký mã hóa cục bộ.')
-  const database = await openDatabase()
+  const database = await openDatabase(scope)
   try {
     const key = await getEncryptionKey(database)
     const encrypted = await encryptBytes(key, new TextEncoder().encode(JSON.stringify(draft)))
@@ -627,7 +630,11 @@ export async function deleteWritingDraft(
 // Auxiliary encrypted data shares the ticket media retention policy, never the answer queue.
 // The prefix cannot collide with media keys, which start with the ticket UUID.
 export async function accessStudyCache(ticketId: string, sectionId: string | null, value?: string) {
-  const id = JSON.stringify(['study-v1', ticketId, sectionId])
+  return accessTicketCache(ticketId, 'study-v1', sectionId, value)
+}
+
+export async function accessTicketCache(ticketId: string, kind: 'study-v1' | 'roleplay-v1', scope: string | null, value?: string) {
+  const id = JSON.stringify([kind, ticketId, scope])
   const db = await openDatabase()
   try {
     const key = await getEncryptionKey(db)
@@ -893,14 +900,14 @@ export async function checkLocalStorage(): Promise<void> {
 }
 
 /** Share the non-exportable journal key without exposing database handles. */
-export async function getReceiptEncryptionKey(): Promise<CryptoKey> {
-  const database = await openDatabase()
+export async function getReceiptEncryptionKey(scope?: string): Promise<CryptoKey> {
+  const database = await openDatabase(scope)
   try { return await getEncryptionKey(database) } finally { database.close() }
 }
 
 /** Only prune secondary copies. Recheck the live queues under the same write lock. */
-export async function cleanReconciledBackups(ticketId: string, confirmedKeys: ReadonlySet<string>, prune = true): Promise<boolean> {
-  const database = await openDatabase()
+export async function cleanReconciledBackups(ticketId: string, confirmedKeys: ReadonlySet<string>, prune = true, scope?: string): Promise<boolean> {
+  const database = await openDatabase(scope)
   try {
     return await new Promise<boolean>((resolve, reject) => {
       const stores = [turnDraftStoreName, writingDraftStoreName, legacyDraftStoreName, mediaCacheStoreName]

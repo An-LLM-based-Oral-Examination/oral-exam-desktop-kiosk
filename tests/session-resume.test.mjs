@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { latestInterruption, replacementForInterruption, awaitResume } from '../node_modules/.tmp/test-dist/services/session-resume.js'
 import { ApiClient } from '../node_modules/.tmp/test-dist/services/api.js'
-import { getExamDeadlineMs, recordingDeadline } from '../node_modules/.tmp/test-dist/utils/section-runtime.js'
+import { getExamDeadlineMs, recordingDeadline, mergeSectionRuntime, frozenClock } from '../node_modules/.tmp/test-dist/utils/section-runtime.js'
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -105,7 +105,7 @@ test('DK-04 & R1 #16a: RecoveryReport.resumeState includes SYNC_ONLY and awaitRe
   const apiSource = readFileSync(path.join(rootDir, 'src/services/api.ts'), 'utf8')
   assert.match(
     apiSource,
-    /export interface RecoveryReport \{\s*resumeState\?: 'ACTIVE' \| 'HOLD' \| 'RESUME_READY' \| 'BLOCKED' \| 'SYNC_ONLY' \| 'SEALED_SYNC' \| null/,
+    /export interface RecoveryReport extends RecoveryClock \{\s*resumeState\?: 'ACTIVE' \| 'HOLD' \| 'RESUME_READY' \| 'BLOCKED' \| 'SYNC_ONLY' \| 'SEALED_SYNC' \| null/,
   )
   const states = []
   const report = await awaitResume(
@@ -121,7 +121,7 @@ test('DK-04 & R1 #16a: RecoveryReport.resumeState includes SYNC_ONLY and awaitRe
   assert.deepEqual(states, ['reporting'])
 })
 
-test('P2-C10: getExamDeadlineMs honors compensatedSeconds when examDeadlineUtc exceeds shift endTime', () => {
+test('P2-C10: getExamDeadlineMs never extends work past the shift', () => {
   const uncompensated = {
     endTime: '2026-12-20T09:00:00Z',
     examDeadlineUtc: '2026-12-20T09:10:00Z',
@@ -134,7 +134,7 @@ test('P2-C10: getExamDeadlineMs honors compensatedSeconds when examDeadlineUtc e
     examDeadlineUtc: '2026-12-20T09:10:00Z',
     compensatedSeconds: 600,
   }
-  assert.equal(getExamDeadlineMs(compensated), Date.parse('2026-12-20T09:10:00Z'))
+  assert.equal(getExamDeadlineMs(compensated), Date.parse('2026-12-20T09:00:00Z'))
 })
 
 test('P2-A02: ApiClient.getCurrentTicket allows empty content under SYNC_ONLY & preserves compensatedSeconds; handleCheckIn branches on postCheckInTicket.resumeState', async () => {
@@ -183,7 +183,7 @@ test('P2-A02: ApiClient.getCurrentTicket allows empty content under SYNC_ONLY & 
     assert.equal(parsed.resumeState, 'SYNC_ONLY')
     assert.equal(parsed.compensatedSeconds, 300)
     assert.equal(parsed.questions[0].content, '')
-    assert.equal(getExamDeadlineMs(parsed), Date.parse('2026-12-20T09:05:00Z'))
+    assert.equal(getExamDeadlineMs(parsed), Date.parse('2026-12-20T09:00:00Z'))
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -257,4 +257,15 @@ test('approval waits for a student click and uses the same incident', async () =
   state => views.push(state), async () => {}, () => polls === 2)
   assert.equal(resumes,1)
   assert.deepEqual(views,['reporting','ready','restoring'])
+})
+
+test('CT6-B: only a server hold freezes Part and Slot, capped by the shift', () => {
+  const ticket = { endTime: new Date(150000).toISOString(), shiftEndTimeUtc: new Date(100000).toISOString() }
+  const hold = mergeSectionRuntime(ticket, { recoveryMode:'FREEZE', resumeState:'HOLD',
+    frozenRemainingSeconds: 45, frozenRemainingSlotSeconds: 12 })
+  assert.deepEqual(frozenClock(hold, 10000), {part:45, slot:12})
+  assert.deepEqual(frozenClock(mergeSectionRuntime(hold, {resumeState:'RESUME_READY'}), 92000), {part:8, slot:8})
+  assert.equal(frozenClock(mergeSectionRuntime(hold, {resumeState:'ACTIVE'}), 95000), null)
+  assert.equal(frozenClock({...hold, recoveryMode:'NONE'}, 10000), null)
+  assert.equal(getExamDeadlineMs(hold), 100000)
 })

@@ -8,19 +8,21 @@ import {
   buildTurnDraftKey, buildWritingDraftKey, cleanReconciledBackups,
   deleteTurnDraft, deleteWritingDraft, isUnconfirmedTake, getReceiptEncryptionKey, loadTicketTurnDrafts, loadTicketWritingDrafts,
 } from './offline-draft'
+import { currentAttemptScope, currentServerScope, normalizeAttemptScope, scopedDatabaseName, ticketScope } from './storage-scope'
 
 const lifecycle = new KeyedQueue()
 const store = 'receipts'
+const receiptsDb = 'oral-exam-submission-receipts'
 const ttl = 10 * 86_400_000
 type Receipt = (Proof & { archived?: boolean }) | {
-  receivedAt: number; answerIds: string[]; version?: string; studentId?: string; assignment?: string; expiryPrepared?: boolean
+  receivedAt: number; answerIds: string[]; version?: string; studentId?: string; assignment?: string; storageNamespace?: string; expiryPrepared?: boolean
 }
 interface Row { id: string; ticketId: string; iv: ArrayBuffer; ciphertext: ArrayBuffer }
 
-async function usingStore<T>(operation: (db: IDBDatabase, key: CryptoKey) => Promise<T>) {
-  const key = await getReceiptEncryptionKey()
+async function usingStore<T>(operation: (db: IDBDatabase, key: CryptoKey) => Promise<T>, scope = currentAttemptScope()) {
+  const key = await getReceiptEncryptionKey(scope)
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('oral-exam-submission-receipts', 1)
+    const request = indexedDB.open(scopedDatabaseName(receiptsDb, scope), 1)
     request.onupgradeneeded = () => {
       request.result.createObjectStore(store, { keyPath: 'id' }).createIndex('ticket', 'ticketId')
     }
@@ -74,8 +76,8 @@ async function read(db: IDBDatabase, key: CryptoKey, ticketId?: string) {
   }))
 }
 
-async function archive(message: ArchiveRequest) {
-  if (!await window.kioskApi?.recoveryArchive?.(message)) {
+async function archive(message: ArchiveRequest, scope = currentAttemptScope()) {
+  if (!await window.kioskApi?.recoveryArchive?.(scope ? { ...message, recoveryNamespace: scope } : message)) {
     throw new Error('Không thể xác nhận bản sao bài làm. Vui lòng báo Giám thị.')
   }
 }
@@ -84,20 +86,23 @@ async function archive(message: ArchiveRequest) {
 // Never remove the draft if either the encrypted file or the IndexedDB receipt failed.
 export async function recordAnswerReceipt(ticketId: string, key: string, hash: string, submissionId: string,
   content: Blob | string): Promise<void> {
-  return lifecycle.run(ticketId, () => storeAnswer(ticketId, key, hash, submissionId, content))
+  const scope = currentAttemptScope()
+  return lifecycle.run(ticketId, () => storeAnswer(ticketId, key, hash, submissionId, content, scope))
 }
 
 async function storeAnswer(ticketId: string, key: string, hash: string, submissionId: string,
-  content: Blob | string): Promise<void> {
+  content: Blob | string, scope = currentAttemptScope()): Promise<void> {
   if (!ticketId || !key.startsWith(ticketId + ':') || !hash || !submissionId) throw new Error('Invalid answer receipt')
   const proof = { key, hash: hash.toLowerCase(), submissionId }
   const bytes = typeof content === 'string' ? new TextEncoder().encode(content).buffer : await content.arrayBuffer()
-  await archive({ action: 'save', ticket: ticketId, proof, bytes, kind: typeof content === 'string' ? 'WRITING' : 'AUDIO' })
-  await usingStore((db, encryptionKey) => append(db, encryptionKey, ticketId, { ...proof, archived: true }))
+  await archive({ action: 'save', ticket: ticketId, proof, bytes, kind: typeof content === 'string' ? 'WRITING' : 'AUDIO' }, scope)
+  await usingStore((db, encryptionKey) => append(db, encryptionKey, ticketId, { ...proof, archived: true }), scope)
 }
 
 /** Read only the server's assignment. Unanswered generated prompts have no submission id. */
-function requiredReceipts(ticketId: string, version: string, status: SubmissionStatus) {
+function requiredReceipts(ticketId: string, version: string, status: SubmissionStatus, expectedScope: string) {
+  const scope = ticketScope(status.storageNamespace, ticketId)
+  if (expectedScope && scope !== expectedScope) return null
   if (status.ticketId !== ticketId || status.examConfigVersion !== version ||
       !['SUBMITTED', 'AI_GRADED', 'AUDITED', 'LOCKED', 'PUBLISHED'].includes(status.status) ||
       !status.submittedAt || !Number.isFinite(Date.parse(status.submittedAt)) ||
@@ -116,6 +121,10 @@ function requiredReceipts(ticketId: string, version: string, status: SubmissionS
       if (typeof row.submissionId !== 'string' || !row.submissionId || ids.has(row.submissionId)) return null
       ids.add(row.submissionId)
     }
+    // A blank root may not have a submission row. Missing evidence never
+    // counts as a blank and must block finalization and retention cleanup.
+    if (row.state === 'MISSING_EVIDENCE') return null
+    if (row.state === 'UNANSWERED' && row.sha256 == null && row.answerKind == null) continue
     if (row.state === 'NOT_ATTEMPTED' && !row.sha256 && (row.submissionId || row.followUpIndex > 0)) continue
     if (row.state !== 'RECEIVED' || !row.submissionId || typeof row.sha256 !== 'string' ||
         !/^[a-f0-9]{64}$/i.test(row.sha256) || !['WRITING', 'AUDIO'].includes(row.answerKind)) return null
@@ -157,22 +166,23 @@ function inspect(rows: Rows, remote: Remote) {
 
 // Crash after Backend acceptance but before the local receipt committed. Only the exact
 // accepted bytes can leave the queue. Never pick a different take or resubmit here.
-async function recoverAccepted(ticketId: string, remote: Remote) {
+async function recoverAccepted(ticketId: string, remote: Remote, scope: string) {
   const recover = async (key: string, body: Blob | string) => {
     const proof = remote.get(key)
     if (!proof) return false
     const hash = await sha256HexAndBase64(typeof body === 'string' ? new Blob([body]) : body)
-    if (hash.hex !== proof.hash) return false
-    await storeAnswer(ticketId, key, proof.hash, proof.submissionId, body)
-    return true
+    if (hash.hex !== proof.hash || currentAttemptScope() !== scope) return false
+    await storeAnswer(ticketId, key, proof.hash, proof.submissionId, body, scope)
+    return currentAttemptScope() === scope
   }
   for (const { metadata: m, audio } of await loadTicketTurnDrafts(ticketId)) {
-    if (isUnconfirmedTake(m) || !await recover(m.draftKey, audio)) return false
+    if (isUnconfirmedTake(m) || !await recover(m.draftKey, audio) || currentAttemptScope() !== scope) return false
     await deleteTurnDraft(m.draftKey, remote.get(m.draftKey)!.hash)
   }
+  if (currentAttemptScope() !== scope) return false
   for (const draft of await loadTicketWritingDrafts(ticketId)) {
     const key = buildWritingDraftKey(ticketId, draft.questionId, draft.questionItemId)
-    if (!await recover(key, draft.writtenAnswerText.trimEnd())) return false
+    if (!await recover(key, draft.writtenAnswerText.trimEnd()) || currentAttemptScope() !== scope) return false
     await deleteWritingDraft(ticketId, draft.questionId, draft.questionItemId, remote.get(key)!.hash)
   }
   return true
@@ -181,29 +191,31 @@ async function recoverAccepted(ticketId: string, remote: Remote) {
 export async function reconcileSubmission(ticketId: string, nowMs: number, unresolved: boolean,
   version: string | undefined, getStatus: () => Promise<SubmissionStatus>, studentId?: string): Promise<boolean> {
   if (unresolved || !ticketId || !Number.isFinite(nowMs) || nowMs <= 0 || !version) return false
-  const remote = await getStatus().then(status => requiredReceipts(ticketId, version, status)).catch(() => null)
+  const scope = currentAttemptScope()
+  const expected = currentServerScope()
+  const remote = await getStatus().then(status => requiredReceipts(ticketId, version, status, expected)).catch(() => null)
   if (!remote) return false
-  return lifecycle.run(ticketId, () => finalize(ticketId, nowMs, version, studentId, remote))
+  return lifecycle.run(ticketId, async () => scope === currentAttemptScope() && expected === currentServerScope() && finalize(ticketId, nowMs, version, studentId, remote, scope))
 }
 
-async function finalize(ticketId: string, nowMs: number, version: string, studentId: string | undefined, remote: Remote) {
-  if (!await recoverAccepted(ticketId, remote)) return false
+async function finalize(ticketId: string, nowMs: number, version: string, studentId: string | undefined, remote: Remote, scope: string) {
+  if (!await recoverAccepted(ticketId, remote, scope) || scope !== currentAttemptScope()) return false
   return usingStore(async (db, encryptionKey) => {
     const rows = await read(db, encryptionKey, ticketId)
     const info = inspect(rows, remote)
-    if (!info || !await cleanReconciledBackups(ticketId, info.confirmed, false)) return false
+    if (!info || !await cleanReconciledBackups(ticketId, info.confirmed, false, scope)) return false
     const { proofs, latest, answerIds, covered } = info
     const uncovered = answerIds.filter(id => !covered.has(id))
     const assignment = await assignmentDigest(remote)
     const bound = rows.map(row => row.receipt).filter(r => 'receivedAt' in r).filter(r => r.assignment)
-    if (bound.some(r => r.assignment !== assignment || r.studentId !== studentId || r.version !== version)) return false
+    if (bound.some(r => (r.storageNamespace && r.storageNamespace !== currentServerScope()) || r.assignment !== assignment || r.studentId !== studentId || r.version !== version)) return false
     const fresh = !bound.length || uncovered.length > 0
     const receivedAt = fresh ? Math.floor(nowMs) : latest
     // Persist the same timestamp across a crash between the two stores.
-    if (fresh) await append(db, encryptionKey, ticketId, { receivedAt, version, studentId, assignment, answerIds: uncovered })
-    if (proofs.length) await archive({ action: 'finalize', ticket: ticketId, proofs, version, receivedAt, now: receivedAt })
-    return true
-  })
+    if (fresh) await append(db, encryptionKey, ticketId, { receivedAt, version, studentId, assignment, storageNamespace: currentServerScope(), answerIds: uncovered })
+    if (proofs.length) await archive({ action: 'finalize', ticket: ticketId, proofs, version, receivedAt, now: receivedAt }, scope)
+    return scope === currentAttemptScope()
+  }, scope)
 }
 
 interface RetentionSession {
@@ -214,6 +226,24 @@ interface RetentionSession {
 /** A new login supplies server time. Only query this student's own tickets. */
 export async function pruneSubmissionReceipts(nowMs: number, session: RetentionSession): Promise<number> {
   if (!Number.isSafeInteger(nowMs) || nowMs <= 0 || !session?.studentId) return 0
+  // A later login may be for a different exam. Inspect existing stores without
+  // changing the active attempt or creating stores for unrelated tickets.
+  const scopes = new Set([currentAttemptScope()])
+  if (typeof indexedDB.databases === 'function') {
+    for (const { name } of await indexedDB.databases()) {
+      if (name === receiptsDb) scopes.add('')
+      else if (name?.startsWith(receiptsDb + '-')) {
+        const suffix = name.slice(receiptsDb.length + 1)
+        try { if (normalizeAttemptScope(suffix) === suffix) scopes.add(suffix) } catch { /* Ignore unrelated databases. */ }
+      }
+    }
+  }
+  let removed = 0
+  for (const scope of scopes) removed += await pruneAttempt(nowMs, session, scope)
+  return removed
+}
+
+async function pruneAttempt(nowMs: number, session: RetentionSession, scope: string) {
   return usingStore(async (db, key) => {
     let removed = 0
     const rows = await read(db, key)
@@ -224,13 +254,13 @@ export async function pruneSubmissionReceipts(nowMs: number, session: RetentionS
       if (!final?.version || final.studentId !== session.studentId || nowMs < final.receivedAt + ttl) continue
       const version = final.version
       const remote = await session.getStatus(ticketId)
-        .then(status => requiredReceipts(ticketId, version, status)).catch(() => null)
+        .then(status => requiredReceipts(ticketId, version, status, final.storageNamespace || (scope.includes('-') ? scope : ''))).catch(() => null)
       if (!remote || !final.assignment || final.assignment !== await assignmentDigest(remote)) continue
       removed += await lifecycle.run(ticketId, async () => {
         const current = await read(db, key, ticketId)
         const info = inspect(current, remote)
         if (!info || info.latest !== final.receivedAt || info.answerIds.some(id => !info.covered.has(id)) ||
-            await hasDeferredWork(ticketId) || !await cleanReconciledBackups(ticketId, info.confirmed, false)) return 0
+            await hasDeferredWork(ticketId, scope) || !await cleanReconciledBackups(ticketId, info.confirmed, false, scope)) return 0
         if (info.proofs.length) {
           const latest = current.find(row => 'receivedAt' in row.receipt &&
             row.receipt.receivedAt === final.receivedAt && row.receipt.assignment === final.assignment &&
@@ -240,17 +270,17 @@ export async function pruneSubmissionReceipts(nowMs: number, session: RetentionS
           // Stage the verified folder, then persist authorization before deleting any file.
           // After a crash an absent folder alone is never proof of a completed cleanup.
           if (!latest.receipt.expiryPrepared) {
-            await archive({ ...request, action: 'prepare-expiry' })
+            await archive({ ...request, action: 'prepare-expiry' }, scope)
             await putReceipt(db, key, ticketId, latest.id, { ...latest.receipt, expiryPrepared: true })
           }
-          await archive({ ...request, action: 'expire' })
+          await archive({ ...request, action: 'expire' }, scope)
         }
-        if (!await cleanReconciledBackups(ticketId, info.confirmed)) return 0
-        await cleanHandedOffCaptures(ticketId, info.confirmed)
+        if (!await cleanReconciledBackups(ticketId, info.confirmed, true, scope)) return 0
+        await cleanHandedOffCaptures(ticketId, info.confirmed, scope)
         await commit(db, target => { for (const row of current) target.delete(row.id) })
         return current.length
       }).catch(() => 0)
     }
     return removed
-  })
+  }, scope)
 }

@@ -1,4 +1,4 @@
-﻿import { createFakeIndexedDb as createFakeIndexedDbForRuntime } from './helpers/fake-indexeddb.mjs'
+import { createFakeIndexedDb as createFakeIndexedDbForRuntime } from './helpers/fake-indexeddb.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -1094,6 +1094,7 @@ test('Red-Team fix: early-opened shift before startTime enters ExamScreen and su
         questionId: 'q-writing-early',
         questionItemId: null,
         followUpIndex: 0,
+        writtenAnswerText: parsedBody.writtenAnswerText,
         audioObjectKey: null,
         audioHashSha256: null,
         status: 'RECORDED',
@@ -1181,10 +1182,10 @@ test('Red-Team fix: early-opened shift before startTime enters ExamScreen and su
 
     assert.deepEqual(
       callSequence,
-      ['writing-draft', 'answer', 'submission'],
-      'submitExam must flush writing-draft and finalize writing answer before calling /submission',
+      ['answer', 'submission'],
+      'after expiry submitExam must directly deliver the essay before calling /submission',
     )
-    assert.equal(capturedWritingDraftBody?.writtenAnswerText, typedEssay)
+    assert.equal(capturedWritingDraftBody, null)
     assert.equal(capturedAnswerBody?.writtenAnswerText, typedEssay)
     assert.equal(capturedAnswerBody?.audioObjectKey, null)
     assert.match(container.textContent, /Bài làm đã được lưu an toàn/)

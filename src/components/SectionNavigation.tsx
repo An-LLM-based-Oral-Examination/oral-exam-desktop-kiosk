@@ -2,6 +2,20 @@ import { useExamText } from '../i18n/exam'
 import { useLayoutEffect, useRef } from 'react'
 import type { WorkstationExamQuestion } from '../types/official-exam.types'
 import { ExamIcon } from './ExamIcon'
+import { isTimedRoleplay } from '../utils/question-policy'
+
+export function DialogueBadge({ status }: { status?: string }) {
+  const t = useExamText()
+  if (!status) return null
+  const label = status === 'finished' ? t('Đã kết thúc', 'Completed')
+    : status === 'ready' ? t('Có phản hồi', 'Reply ready')
+    : status === 'interrupted' ? t('Gián đoạn', 'Interrupted')
+    : status === 'locked' ? t('Đang hội thoại', 'In conversation')
+    : status === 'open' ? t('Đang làm', 'In progress') : t('Chưa bắt đầu', 'Not started')
+  return <small className="dialogue-badge" data-state={status}>
+    <span aria-hidden>{status === 'ready' ? '●' : status === 'interrupted' ? '⚠' : status === 'finished' ? '✓' : '○'}</span> {label}
+  </small>
+}
 
 export type SectionTarget = { questionId: string; itemId?: string }
 
@@ -13,6 +27,7 @@ export function sectionEntries(
   pending?: (id: string, item?: string) => boolean,
   syncing?: (id: string, item?: string) => boolean,
   needsAttention?: (id: string) => boolean,
+  dialogueStatus?: (id: string) => string,
 ) {
   const order = new Map(slotIds.map((id, i) => [id, i + 1]))
   const sorted = [...questions].sort((a, b) => a.orderIndex - b.orderIndex).flatMap(question => {
@@ -22,6 +37,7 @@ export function sectionEntries(
     order.set(key, slot)
     const ids = items?.length ? [...items].sort((a, b) => a.orderIndex - b.orderIndex).map(item => item.id) : [undefined]
     return ids.map(itemId => ({
+      ...(isTimedRoleplay(question) ? { dialogue: question.roleplayFinished ? 'finished' : dialogueStatus?.(questionId) ?? 'idle' } : {}),
       ...(needsAttention?.(questionId) ? { attention: true } : {}),
       ...(syncing?.(questionId, itemId) ? { syncing: true } : {}),
       ...(pending?.(questionId, itemId) ? { pending: true } : {}),
@@ -90,8 +106,9 @@ export function SectionNavigation({ entries, active, disabled, onSelect, showIte
             onSelect({ questionId: target.questionId, itemId: target.itemId })
           }}>
           {t('Bài', 'Task')} {id}
-          {attention && <span title={t('Cần kiểm tra hội thoại', 'Conversation needs review')}> ⚠</span>}
-          {complete && <ExamIcon name="check" size={15} />}
+          <DialogueBadge status={group[0].dialogue} />
+          {!group[0].dialogue && attention && <span title={t('Cần kiểm tra hội thoại', 'Conversation needs review')}> ⚠</span>}
+          {!group[0].dialogue && complete && <ExamIcon name="check" size={15} />}
         </button>
       })}
     </div>}

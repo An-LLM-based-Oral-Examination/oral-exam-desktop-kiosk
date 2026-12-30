@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { StudentWorkstationTicket } from '../types/official-exam.types'
-import { presentationKind } from '../utils/question-policy'
+import { isTimedRoleplay, presentationKind } from '../utils/question-policy'
+import { WAIT_FOR_REPLY_MS } from '../utils/roleplay-turn'
 
-export type ConversationPhase = 'answering' | 'sending' | 'thinking' | 'complete' | 'unavailable' | 'review'
-type Turn = { phase: ConversationPhase; index: number }
+export type ConversationPhase = 'answering' | 'sending' | 'thinking' | 'complete' | 'unavailable' | 'review' | 'ready' | 'playing' | 'listening'
+type FailedReply = { submissionId: string; retryAttempts?: number }
+type Turn = { phase: ConversationPhase; index: number; since?: number; timed: boolean; failedReply?: FailedReply }
 
 // Keep unfinished tasks separate. A delayed reply for A must never change B.
 export function useRoleplaySession(
@@ -30,10 +32,22 @@ export function useRoleplaySession(
   const question = ticket?.questions[questionIndex]
   const id = question && presentationKind(question) === 'AI_ROLEPLAY' ? question.questionId : undefined
   const turn = id ? turns[id] : undefined
-  const active = (t: Turn) => t.phase === 'answering' || t.phase === 'sending' || t.phase === 'thinking'
+  const [now, setNow] = useState(Date.now)
+  const active = (t: Turn) => t.timed ? t.phase !== 'complete' :
+    t.phase === 'answering' || t.phase === 'sending' || t.phase === 'thinking'
   const currentOpen = !!id && (turn ? active(turn) : !!followUp)
   const isOpen = (key: string) => (key === id ? currentOpen : !!turns[key] && active(turns[key]))
+  const interrupted = (t?: Turn) => !!t?.timed && (t.phase === 'review' || t.phase === 'unavailable' ||
+    (t.since !== undefined && now >= t.since + WAIT_FOR_REPLY_MS))
   const pending = currentOpen || Object.values(turns).some(active)
+  const longWait = turn?.since !== undefined && now >= turn.since + 30_000
+  useEffect(() => {
+    if (turn?.since === undefined) return
+    const since = turn.since
+    const timers = [WAIT_FOR_REPLY_MS, 30_000].map(delay =>
+      window.setTimeout(() => setNow(Date.now()), Math.max(0, since + delay - Date.now())))
+    return () => timers.forEach(timer => window.clearTimeout(timer))
+  }, [turn?.since, id])
   useEffect(() => {
     setAway(false)
     if (!pending || online) return
@@ -41,15 +55,22 @@ export function useRoleplaySession(
     return () => window.clearTimeout(timer)
   }, [scope, online, pending])
 
-  function mark(questionId: string, index: number, phase: ConversationPhase, source = ticket) {
+  function mark(questionId: string, index: number, phase: ConversationPhase, source = ticket, sealedAt = Date.now(), failedReply?: FailedReply) {
     if (signal.aborted) return
-    if (!source?.questions.some((q) => q.questionId === questionId && presentationKind(q) === 'AI_ROLEPLAY'))
-      return
+    const target = source?.questions.find(q => q.questionId === questionId && presentationKind(q) === 'AI_ROLEPLAY')
+    if (!target) return
+    const timed = isTimedRoleplay(target)
     const targetScope = scopeFor(source)
     setState((old) => {
       const previous = old.scope === targetScope ? old.turns : {}
-      if (previous[questionId]?.index > index) return old
-      return { scope: targetScope, turns: { ...previous, [questionId]: { phase, index } } }
+      const prev = previous[questionId]
+      if (prev?.index > index || (timed && prev?.phase === 'complete')) return old
+      const since = timed && (phase === 'sending' || phase === 'thinking' || phase === 'ready')
+        ? prev?.since ?? sealedAt : phase === 'unavailable' ? prev?.since : undefined
+      if (prev?.phase === phase && prev.index === index && prev.since === since &&
+          prev.failedReply?.submissionId === failedReply?.submissionId &&
+          prev.failedReply?.retryAttempts === failedReply?.retryAttempts) return old
+      return { scope: targetScope, turns: { ...previous, [questionId]: { phase, index, timed, since, failedReply } } }
     })
   }
   const sent = id
@@ -61,10 +82,25 @@ export function useRoleplaySession(
     mark,
     isOpen,
     needsAttention: (key: string) => turns[key]?.phase === 'review' || turns[key]?.phase === 'unavailable',
-    locked: currentOpen && (online || !away),
+    locked: Object.values(turns).some(t => t.timed && active(t)) ||
+      (currentOpen && (isTimedRoleplay(question) || online || !away)),
+    longWait,
+    interrupted: Object.values(turns).some(interrupted),
+    ready: (key: string) => turns[key]?.phase === 'ready',
+    status: (key: string) => {
+      const value = turns[key]
+      if (!value) return 'idle'
+      if (value.phase === 'complete') return 'finished'
+      if (value.phase === 'ready' && key !== id) return 'ready'
+      if (interrupted(value)) return 'interrupted'
+      return key === id ? 'locked' : 'open'
+    },
+    sealedAt: turn?.since,
     pending,
     waiting: turn?.phase === 'thinking' || turn?.phase === 'sending',
     phase: turn?.phase,
+    failedReply: turn?.failedReply && turn.timed && turn.phase === 'review'
+      ? { ...turn.failedReply, index: turn.index } : undefined,
     number: Math.max(0, followUp ?? 0, turn?.index ?? 0, ...sent) + 1,
   }
 }

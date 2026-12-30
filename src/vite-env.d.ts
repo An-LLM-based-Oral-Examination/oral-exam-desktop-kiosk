@@ -92,7 +92,8 @@ declare global {
     beginSealClock?(ticket: string): Promise<string>
     markWriting?(id: string, text: string): void
     recoveryArchive(message: import('../electron/archive-contract').ArchiveRequest): Promise<boolean>
-    sealAnswer?(ticket: string, question: string, item: string | null, hash: string, text?: string): Promise<import('./types/offline-draft.types').OfflineSeal | undefined>
+    markRoleplayStop?(ticket: string, question: string, item: string | null, turn: number, parent: string | null): void
+    sealAnswer?(ticket: string, question: string, item: string | null, hash: string, text?: string, followUpIndex?: number, parentSubmissionId?: string | null): Promise<import('./types/offline-draft.types').OfflineSeal | undefined>
     getRuntimeInfo: () => Promise<KioskRuntimeInfo | null>
     getSecuritySnapshot: (fresh?: boolean) => Promise<KioskSecuritySnapshot | null>
     checkApiHealth?: () => Promise<KioskApiHealthResponse>

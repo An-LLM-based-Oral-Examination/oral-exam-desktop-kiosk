@@ -18,6 +18,17 @@ const props = { ticket, question, questionIndex: 0, completedMainCount: 0, activ
   remainingSeconds: 900, examRemainingSeconds: 900, sectionRemainingSeconds: 400, slotRemainingSeconds: null, transcriptReviewPending: false, transcriptBufferRemaining: 0,
   onToggleRecording() {}, onTranscript() {}, onRestoreOriginalTranscript() {}, async onComplete() {}, async onSubmit() {}, async onAdvanceSection() {}, async onAdvanceSlot() {}, onEmergencyExit() {} }
 
+test('timed Roleplay omits recording controls, turn limits and all transcript history', () => {
+  for (const roleplayResponseMode of ['TEXT_ONLY', 'AUDIO_ONLY', 'AUDIO_AND_TEXT']) {
+    const q = { ...question, roleplayResponseMode, archetypeCode: 'AI_ROLEPLAY', maxReRecordings: 2 }
+    const html = renderToStaticMarkup(React.createElement(ExamScreen, { ...props, question: q,
+      ticket: { ...ticket, questions: [q], followUps: [{questionId: q.questionId, transcriptWhisper: 'private-transcript'}] },
+      activeFollowUp: { prompt: 'hidden reply', followUpIndex: 8, parentSubmissionId: 'last' } }))
+    assert.match(html, /timed-dialogue/)
+    assert.doesNotMatch(html, /private-transcript|hidden reply|Infinity|practice-mic-orb|voice-once-notice/)
+  }
+})
+
 test('untimed Bài hides Bài clock box and exposes shared section timing with collapsible context above answers', () => {
   const html = renderToStaticMarkup(React.createElement(ExamScreen, { ...props, ticket: { ...ticket, activeSlotId: null } }))
   assert.match(html, /role="region" aria-label="Bài làm"/)
@@ -99,6 +110,7 @@ test('listening has notes and an audio budget, audio-only tasks conceal written 
     ...props, ticket: { ...ticket, slotStates: [{ ...ticket.slotStates[0], remainingAudioPlays: 0, maxAudioPlays: 2 }] },
     question: { ...question, archetypeCode: code, allowNotepad: true, audioObjectKey: 'clip',
       items: [{ id: 'item-1', orderIndex: 1, promptText: 'Spoken question', promptTtsAudioKey: 'voice' }] },
+    onPlayItemAudio: async () => {},
     onPlayMedia: async () => 'blob:demo'
   }))
   const listening = render('LISTENING_SPEAKING')
@@ -106,6 +118,7 @@ test('listening has notes and an audio budget, audio-only tasks conceal written 
   assert.match(listening, /Còn 0\/2 lượt nghe/)
   assert.match(listening, /class="exam-audio-toggle"[^>]*disabled/)
   assert.match(listening, /Spoken question/)
+  assert.match(listening, /<button[^>]*disabled[^>]*>Nghe câu hỏi<\/button>/)
   const audio = render('AUDIO_QA')
   assert.match(audio, /exam-audio-player/)
   assert.doesNotMatch(audio, /Spoken question|Daily life|Describe your daily routine|Ghi chú cá nhân/)

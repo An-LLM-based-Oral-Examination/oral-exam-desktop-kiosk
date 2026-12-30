@@ -2,11 +2,7 @@ import { ApiProblemError } from '../services/api'
 
 const FALLBACK_DETAIL = 'Không nhận được phản hồi chi tiết từ máy chủ.'
 
-/**
- * Giữ lại mã lỗi máy + HTTP status để màn hình điểm danh không nuốt mất nguyên nhân gốc.
- * Mã lỗi backend nằm trong ProblemDetails.errorCode (ví dụ STORAGE_UNAVAILABLE) nên phải
- * hiển thị cùng detail thay vì thay bằng một câu thông báo chung.
- */
+// Internal diagnostics only. Never render raw API details in the student UI.
 export function describeCheckInPhotoFailure(error: unknown): string {
   if (error instanceof ApiProblemError) {
     const code = error.problem.errorCode?.trim()

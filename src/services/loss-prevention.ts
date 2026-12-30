@@ -41,9 +41,10 @@ export function scheduleSnapshots(save: () => void, idleMs: number, maxMs = 2000
   }
 }
 
-import type { StudentWorkstationTicket } from '../types/official-exam.types'
+import type { LocalWritingDraft } from '../types/offline-draft.types'
+import type { StudentWorkstationTicket, WorkstationExamQuestion } from '../types/official-exam.types'
 import type { RecoveryReport } from './api'
-import { getActiveSectionState, getExamDeadlineMs, isStrictSlotTimersSection } from '../utils/section-runtime'
+import { getActiveSectionState, getExamDeadlineMs, isStrictSlotTimersSection, recordingDeadline } from '../utils/section-runtime'
 
 export function scheduledAdvance(ticket: StudentWorkstationTicket, report: RecoveryReport | undefined, now: number) {
   return offlineAdvance(ticket, report, now, false)
@@ -93,14 +94,39 @@ function offlineAdvance(ticket: StudentWorkstationTicket, report: RecoveryReport
   return { ...ticket, activeSectionId: next.sectionId, sectionStates }
 }
 
-type Snapshot = { draftVersion: number; writtenAnswerText?: string | null }
+type Snapshot = { sealedAt?: string; draftVersion: number; writtenAnswerText?: string | null }
 
 export function resolveWritingSnapshot(local?: Snapshot | null, server?: Snapshot | null) {
   if (!local) return server?.writtenAnswerText
   if (!server || local.draftVersion > server.draftVersion) return local.writtenAnswerText
-  if (local.draftVersion === server.draftVersion &&
+  if ((local.sealedAt || local.draftVersion === server.draftVersion) &&
       local.writtenAnswerText !== (server.writtenAnswerText ?? '')) {
     throw new Error('VERSION_CONFLICT')
   }
   return server.writtenAnswerText
+}
+
+// A deadline ends editing. The backend verifies the seal, session and delivery window.
+// Do not re-save the essay to the draft endpoint before a sealed retry.
+export function writingDelivery(
+  ticket: StudentWorkstationTicket, question: WorkstationExamQuestion, now: number,
+  local: LocalWritingDraft | null, server: Snapshot | null | undefined,
+  text: string, hash: string, lastSynced: number, closingInput = false,
+) {
+  const deadline = Math.min(recordingDeadline(ticket, question.sectionId, question.structureSlotId) ?? Infinity,
+    ticket.endTime ? Date.parse(ticket.endTime) : Infinity)
+  const sendDirect = ticket.resumeState === 'SEALED_SYNC' || ticket.resumeState === 'SYNC_ONLY' || now >= deadline
+  const same = local?.contentHash === hash && local.writtenAnswerText === text
+  const serverVersion = Math.max(server?.draftVersion ?? 0, lastSynced)
+  const saved = server?.writtenAnswerText === text && server.draftVersion >= serverVersion
+  // A final keystroke can precede the autosave. The preload preserves its original timestamp.
+  const flushInput = closingInput && !local?.sealedAt && !['SEALED_SYNC','SYNC_ONLY'].includes(ticket.resumeState ?? '')
+  if (local && !same && (local.sealedAt || (sendDirect && !flushInput &&
+      (!saved || local.draftVersion >= serverVersion && local.writtenAnswerText !== text)))) {
+    throw new Error('VERSION_CONFLICT')
+  }
+  if (same && local.draftVersion >= serverVersion) return { draftVersion: local.draftVersion, reuseLocal: true, sendDirect }
+  if (saved) return { draftVersion: server.draftVersion, reuseLocal: false, sendDirect }
+  if (sendDirect && !flushInput || local?.sealedAt) throw new Error('VERSION_CONFLICT')
+  return { draftVersion: Math.max(local?.draftVersion ?? 0, serverVersion) + 1, reuseLocal: false, sendDirect }
 }
