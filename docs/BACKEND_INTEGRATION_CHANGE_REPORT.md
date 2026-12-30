@@ -1,5 +1,87 @@
 # Báo cáo thay đổi Backend phục vụ Desktop Kiosk
 
+## Đợt 1 · CT6-A đến CT6-D
+
+- Điểm danh mở trước 15 phút, nhận đến đúng phút thứ 10 sau giờ bắt đầu. Backend chỉ trả `checkedInAt` khi đã điểm danh. Desktop xác minh lại trạng thái SCHEDULED và giờ máy chủ sau hạn trước khi báo vắng.
+- Khi máy chủ trả FREEZE và HOLD hoặc RESUME_READY, màn khôi phục hiển thị số giây Part và Slot máy chủ giữ lại. ACTIVE dùng hạn mới của máy chủ. Mọi hạn làm bài đều dừng chậm nhất lúc kết thúc ca.
+- Khi gửi dữ liệu đã khóa, không báo trễ chỉ vì hết Part. Biên kỹ thuật tới hết 120 giây sau cuối ca chỉ cho đồng bộ dữ liệu hợp lệ. Biên nhận và cơ chế lưu V3 tiếp tục quyết định việc đối soát.
+- Audio dùng chung số lượt của Slot. Đổi câu con không cấp thêm lượt. Desktop chặn phát khi hết lượt, Backend vẫn là nơi quyết định lượt nghe.
+- Đối chiếu `Common/TicketConfiguration.cs`, hai truy vấn vé, `src/utils/exam-window.ts`, `src/utils/section-runtime.ts`, `src/services/session-resume.ts`, `src/App.tsx` và `src/screens/ExamScreen.tsx`. C2 chưa thay đổi cách tính thời gian chờ AI.
+
+## C1 · Nộp sớm và đóng ứng dụng khi chưa có biên nhận
+
+- Xác nhận nộp cuối bài đi qua `src/screens/ExamScreen.tsx` và `src/App.tsx`. Desktop lưu quyết định trong nhật ký V3, không mở lại bài để sửa. Backend chốt các Slot và Part còn mở trong SubmitOfficialExam. Chuyển Part giữa bài vẫn theo luồng cũ.
+- Sau 15 giây chưa có xác nhận, Desktop đọc lại quyết định, lịch chuyển Part còn chờ và kiểm tra nội dung bài viết, bản ghi đang chờ bằng `src/services/section-journal.ts`. Khi đóng, kiểm tra lại lần nữa. Lỗi lưu hoặc dữ liệu không đọc được thì giữ màn hình chờ và Thoát khẩn cấp. Đóng ứng dụng dừng gửi bài.
+- Khi đăng nhập lại đúng máy, đúng vé, `src/services/api.ts` gửi cả `X-Kiosk-Sealed: 1` và `X-Kiosk-Final: 1` tới check-in. Cập nhật API trước Desktop. CheckInExamTicketCommandHandler chỉ chuyển phiên ACTIVE đã gắn máy sang SEALED_SYNC hoặc SYNC_ONLY. Không cấp lại quyền thi, không bỏ qua HOLD hay đổi máy. Header cũ đứng riêng giữ nguyên nghĩa.
+- Với SEALED_SYNC sớm, Common/OfflineDelivery.cs dùng mốc Backend nhận bàn giao trong AuditLogs để thu hẹp hạn ghi nhận. Mốc này không chứng minh được thời điểm bấm nộp khi mất mạng. Vẫn kiểm tra chữ ký, thiết bị, thời hạn câu và ca. 15 giây không thay đổi cửa sổ kỹ thuật 120 giây sau cuối ca hay quy trình 05-A.
+- Chỉ thông báo thành công khi đối soát đủ biên nhận. Chưa triển khai luồng xử lý vé cũ song song với ca mới (C1.3).
+
+## M4 · Chấm một lần cho cả hội thoại
+
+- Giữ nguyên POST finish-roleplay và dữ liệu mã hóa V3. Khi hết Slot hoặc Part, App.tsx ghi quyết định kết thúc theo đúng phạm vi đã hết giờ sau khi xử lý ghi âm. roleplay-journal.ts đợi hàng đợi bản ghi của câu trống rồi mới gửi. Chỉ chuyển sealed sang received sau khi API xác nhận. HTTP 409 ROLEPLAY_RECEIPTS_PENDING giữ nguyên quyết định để thử lại, không cản đồng bộ câu khác.
+- Backend kiểm tra chuỗi lượt, biên nhận và sự cố theo câu. Có thể chấm câu đã chốt trong lúc vé còn IN_PROGRESS. Chốt hội thoại không xác nhận đã nộp cả vé, không cho phép xóa bản ghi, không trả điểm hoặc cấp thời gian làm bài. Không thay đổi định dạng lưu, thời hạn lưu và điều kiện dọn dữ liệu V3.
+- Kiểm tra bằng tests/recording-choice.test.mjs, tests/dialogue-browser.mjs và RoleplayRecoveryPostgresTests.cs. Kiểm thử giọng thật với EXE và kiểm tra đối soát cuối vé thuộc M5.
+
+## M3 · Hội thoại chưa chốt và đồng hồ
+
+- GET trạng thái vé và dữ liệu khôi phục trả thêm turnSubmittedAtUtc, roleplayFinished trong followUps. Giờ máy chủ và hạn vé, Part, Slot vẫn nằm trên trạng thái vé. App.tsx đối chiếu đúng ticketId, questionId, submissionId và phạm vi đang thi.
+- Lưu quyết định kết thúc trong roleplay-journal.ts. Gửi hết audio đang chờ rồi gọi finish-roleplay. Cờ hiển thị roleplayFinished cục bộ không thay cho xác nhận API. Thử lại quyết định này an toàn. Lệnh thủ công chốt Slot, Part hoặc nộp khi vẫn còn hội thoại trả 409 ROLEPLAY_IN_PROGRESS. Không mở lại mic khi đã chốt.
+- useRoleplaySession.ts giữ khóa qua cả hai mốc chờ. TimedRoleplay.tsx hiển thị thông báo tại hội thoại và yêu cầu xác nhận rõ ràng. Kiểm thử tại tests/dialogue-browser.mjs.
+- Giữ nguyên HOLD theo CT-6. Khoảng lỗi dịch vụ Roleplay được kiểm chứng trên máy chủ và khấu trừ phần trùng với HOLD. Không tự cộng giây dựa vào thời gian hiển thị ở Desktop.
+
+## M2 · Đối soát từng lượt Roleplay
+
+- Triển khai Backend trước Desktop. Trong `seal` của yêu cầu cấp quyền và nộp bản ghi, lượt con dùng thêm `followUpIndex` và `parentSubmissionId`. Lượt gốc và Writing giữ chuỗi V3. Lượt con ký UTF-8 của `ticket|question|item-hoặc--|sha256|elapsedMs|followUpIndex|parentSubmissionId`, GUID và mã băm viết thường. Mục con trống dùng đúng một dấu `-`.
+- Với lượt 3, chỉ số là 2 và mã cha là submissionId của lượt 2. Gửi lại cùng dấu niêm phong. Backend kiểm tra phiên máy, mốc neo, hạn, lượt trước đã xác minh và có phản hồi. Khi chỉ đồng bộ, GET trạng thái vé trả dữ liệu đối chiếu trong followUps, không cấp nội dung đề hay quyền hỏi tiếp.
+- Khi phục hồi bản đã xin quyền hoặc đã upload, Desktop đối chiếu vé, câu, mục con, chỉ số, cha và SHA-256 trước khi gửi lại. Lưu biên nhận trước khi xóa bản chờ. Sai bằng chứng thì giữ bản mã hóa. Giữ nguyên thời hạn lưu và điều kiện dọn V3.
+- Xem electron/preload.ts, src/App.tsx, src/services/offline-draft.ts, turn-sync.ts, roleplay-journal.ts và tests/recording-choice.test.mjs, tests/dialogue-browser.mjs.
+
+## M1 · Gửi Writing đã khóa và xác nhận V3
+
+- Khi khóa bài, Desktop giữ văn bản, phiên bản nháp, mã kiểm tra và bằng chứng thời gian đã lưu. Sau hạn sớm nhất của vé, ca, Part hoặc Slot, gửi trực tiếp bản đã khóa đến PUT answers. Không thay dấu niêm phong bằng giờ kết nối lại. Nội dung đã có trên máy chủ có thể chốt theo đường nháp trùng khớp.
+- PUT answers trả thêm `writingSha256` cho Writing, kể cả khi gửi lại. SYNC_ONLY và SEALED_SYNC ẩn toàn văn. Desktop kiểm tra RECORDED, mã vé, câu, mục con, lượt, mã bài và SHA-256 của văn bản UTF-8 sau trimEnd. API cũ thiếu hash phải trả đúng toàn văn. Khi thiếu hoặc mâu thuẫn, giữ bài tại máy. Cập nhật Backend trước Desktop.
+- Hết giờ không cho viết thêm. Máy chủ quyết định có nhận gói cũ đến hết giây +120 của ca đang mở hay không. Đóng ca không đồng nghĩa đã nhận gói. Nếu sự cố upload còn trỏ tới nội dung khác, giữ trạng thái cần đối soát 05-A. Lỗi chấm sau khi audio đã xác minh không làm mất biên nhận.
+- Điểm kiểm tra trong Desktop gồm src/App.tsx, src/services/loss-prevention.ts, api.ts và offline-draft.ts. Test trong tests/loss-prevention.test.mjs, api-client.test.mjs và recovery-archive.test.mjs. Không thay đổi thời hạn giữ dữ liệu V3.
+
+## M0 · Hợp đồng V3 sau khi đồng bộ develop 44ea3aaa
+
+- API trả storageNamespace theo vé và ca. src/services/api.ts và storage-scope.ts đối chiếu với vé. Trường recoveryNamespace vẫn dùng nội bộ cho kho mã hóa cũ. Không đổi tên thư mục hay khóa mã hóa của bài đang khôi phục. Nếu có nhiều vùng cùng chứa bài của vé thì dừng và báo Giám thị.
+- src/services/submission-receipts.ts đối chiếu requiredAnswers. RECEIVED cần đúng mã bài và dấu kiểm tra nội dung. UNANSWERED là bỏ trống. MISSING_EVIDENCE chặn xác nhận và dọn dữ liệu. NOT_ATTEMPTED chỉ phục vụ tương thích biên nhận cũ. Giữ V3 khi không đủ bằng chứng.
+- Kiểm thử hợp đồng trong tests/api-client.test.mjs và tests/recovery-archive.test.mjs. Khi nghiệm thu EXE cần kiểm tra lại bài cũ sau nâng cấp và phát dở khi ứng dụng bị đóng.
+
+## MF-04 · 07–08 · Quyết định cần triển khai và kiểm thử
+
+**07.1-A và 07.2-C.** Máy chủ xác nhận điểm danh của Giám thị từ 15 phút trước giờ ca đến đúng 10 phút sau giờ bắt đầu theo lịch. Ca 09:00 nhận từ 08:45:00 đến 09:10:00. Sau mốc này, sinh viên chưa được điểm danh thấy “Đã hết thời gian điểm danh. Bạn không thể tham gia ca thi này.” và có thể đóng ứng dụng. Áp dụng cả khi đã vào Lobby. Giám thị và Khảo thí thấy **Vắng thi**, không có thao tác đề nghị, duyệt hoặc mở lại. Điểm 0 được chốt theo quy trình sau ca. Giờ tạo vé, kiểm tra thiết bị và mở đề không thay thế giờ điểm danh.
+
+**07.3-A.** Người đã điểm danh hợp lệ vẫn được chuẩn bị thiết bị và bắt đầu khi đủ điều kiện trước giờ kết thúc ca. Bắt đầu lúc 09:45 với đề 60 phút, ca hết 10:30 thì chỉ còn 45 phút. Đến cuối ca chưa bắt đầu và không có sự cố thì ghi **Không làm bài**, 0 điểm, vẫn tính có mặt. Nếu có sự cố cần xem xét thì theo 05A. Bài đã bắt đầu nhưng bỏ trống được xử lý riêng. Giới hạn điểm danh không chặn khôi phục cùng bài hoặc đối soát bản đã khóa.
+
+**08-B.** Chỉ chuyển sang một chính sách thời gian sau khi hết ca hoạt động và xử lý xong các phiên khôi phục đang mở. Giữ nguyên lịch sử, dữ liệu chờ và kết quả cũ. Khi lỗi hệ thống hoặc hạ tầng phòng đã xác minh khiến sinh viên không thể làm bài, bảo lưu phần thời gian còn lại trong giới hạn ca. Không giới hạn 5 phút, không vượt cuối ca. Lỗi cá nhân hoặc chưa rõ nguyên nhân vẫn tính giờ thực. Đồng bộ cả vé, Part, Slot và Roleplay. Mốc 120 giây của V3 dành cho gửi bài đã khóa. Sau mốc đó, áp dụng 03B khi ca còn mở và đủ bằng chứng, 04A khi ca đã đóng. Không mở lại quyền sửa bài.
+
+Các mục trên là tiêu chí nghiệm thu. Những lần thử trước đây chưa xác nhận các thay đổi này.
+
+## MF-04 · 06-A · Rời Roleplay khi AI chậm và quay lại đúng lượt
+
+**Đã chốt về điều hướng.** Hội thoại tự động bình thường khóa chuyển Task từ khi sinh viên bắt đầu nói đến khi kết thúc hội thoại. Ngoại lệ này giúp sinh viên làm tiếp khi AI bị gián đoạn, đồng thời tránh hai Task cùng sử dụng micro.
+
+1. **Task 2 đang chờ AI.** Tính từ lúc chốt lượt nói, bao gồm gửi bài, nhận dạng lời nói, tạo phản hồi và tạo giọng. Thử lại không đặt lại mốc. Từ giây 15, chỉ cho tạm rời nếu vẫn chưa thể đối thoại, bản ghi đã lưu an toàn theo V3, không đang thu hoặc phát và quy tắc Part cho phép đến Task khác. Không chốt Task 2, mở lại phần đã khóa hay cấp lượt ghi mới. Đồng hồ tiếp tục chạy khi còn Task làm được.
+2. **Sinh viên sang Task 3.** Có mạng trở lại chỉ cho phép tiếp tục đồng bộ. Chỉ báo sẵn sàng khi có phản hồi sử dụng được đúng vé, Part, Task và lượt. Với Audio Only, còn thiếu tiếng thì chưa sẵn sàng. Không hiện nội dung trả lời trong thông báo. Không tự phát, bật micro, chuyển màn hình hoặc dùng lượt nghe.
+3. **Quay lại.** Sinh viên tự chọn Task 2 và bấm **Resume conversation**. Kiểm tra lại quyền, thời gian và lượt trước khi tiếp tục. Không tự mở hội thoại nếu đã hết hạn, bị đình chỉ hoặc đã chốt.
+
+**06.1-A đã chốt · Thông báo không ngắt lượt nghe.** Giữ dấu sẵn sàng tĩnh trên tab và sơ đồ bài thi. Tách việc nhận phản hồi khỏi việc hiện thông báo. Kiểm tra lại trạng thái ngay trước khi hiển thị.
+
+| Sinh viên đang làm gì ở Task 3? | Xử lý khi Task 2 có phản hồi |
+|---|---|
+| Đang bật mic, thu âm, dừng thu hoặc lưu bản ghi | Hoãn thông báo. Nếu sau khi lưu chuyển thẳng sang chọn bản ghi thì tiếp tục hoãn. |
+| Nghe audio đề hoặc nghe lại bản thu | Chờ phát hết hoặc sinh viên tự dừng để giữ mạch nghe. Không tự tạm dừng, tua lại hoặc tiêu hao thêm lượt. Kiểm tra lại trước khi báo. Nếu đang chọn bản thu thì tiếp tục hoãn đến khi xong bước Confirm hoặc rời hợp lệ. |
+| Chọn bản thu, chờ Confirm hoặc đang xác nhận | Giữ nguyên lựa chọn và con trỏ. Đợi hoàn tất hoặc rời bước này hợp lệ. Không tự xác nhận. |
+| Đọc đề hoặc đã xong thao tác trên | Báo nhẹ một lần bằng ngôn ngữ bài thi, ví dụ “Task 2 is ready. Return when you’re ready.” Không phát âm báo, mở hộp thoại hay lấy tiêu điểm. |
+
+Nếu nhiều điều kiện trùng nhau, đợi đến khi tất cả đều an toàn. Gộp phản hồi lặp theo vé, Task và lượt. Hủy thông báo chờ nếu sinh viên đã quay lại, lượt bị thay thế, phiên bị giữ, hết giờ, bị đình chỉ hoặc bài đã chốt. Không trì hoãn cảnh báo bắt buộc như hết giờ hay đình chỉ.
+
+**Điểm rà soát trên nhánh Roleplay.** [useRoleplaySession](../src/hooks/useRoleplaySession.ts) quản lý trạng thái theo Task và mốc chờ. [App.tsx](../src/App.tsx) lưu phản hồi theo câu nhưng còn gọi `setNotice` ngay khi phản hồi đến ở Task khác. Đối chiếu [ExamScreen](../src/screens/ExamScreen.tsx), [trình phát đề](../src/components/QuestionStimulusPanel.tsx) và [chọn bản ghi](../src/components/RecordingReview.tsx) trước khi hiện thông báo. Đây là yêu cầu cần kiểm thử, chưa xác nhận chạy trên EXE.
+
+**Nghiệm thu RP-11 và RP-14.** Thử rời ở 14,9 giây, 15 giây và khi chưa lưu xong. Khôi phục mạng trước khi có phản hồi, sau đó trả cùng một phản hồi hai lần khi đang thu → nghe lại → Confirm. Chỉ báo một lần sau khi thao tác kết thúc. Thử riêng audio đề còn một lượt, sinh viên đã tự quay lại và hết giờ trong lúc chờ.
+
 ## 28/12/2026 · Hội thoại Roleplay và biên nhận V3
 
 Hai repo dùng nhánh `feat/roleplay-conversation`. Web/API dựa trên `4c6b6763`, Desktop dựa trên `18dbdb6`. Các thay đổi dưới đây đang ở máy phát triển.
