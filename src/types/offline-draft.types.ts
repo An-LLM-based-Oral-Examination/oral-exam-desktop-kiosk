@@ -7,7 +7,7 @@ export type TurnDraftStage =
   | 'AUDIO_UPLOADED'
   | 'ANSWER_SUBMITTED'
 
-export interface OfflineSeal { key: string; elapsedMs: number; signature: string }
+export interface OfflineSeal { key: string; elapsedMs: number; signature: string; followUpIndex?: number; parentSubmissionId?: string | null }
 
 export interface TurnDraftMetadata {
   deviceId?: string

@@ -1,6 +1,8 @@
 import type { StudentWorkstationTicket } from '../types/official-exam.types'
 import type { RecoveryReport } from './api'
-import { getReceiptEncryptionKey } from './offline-draft'
+import { sha256HexAndBase64 } from '../utils/crypto'
+import { getReceiptEncryptionKey, loadTicketTurnDrafts, loadTicketWritingDrafts, isUnconfirmedTake } from './offline-draft'
+import { currentAttemptScope, scopedDatabaseName } from './storage-scope'
 
 const store = 'deferred-parts'
 interface Row {
@@ -25,9 +27,9 @@ function identity(ticket: StudentWorkstationTicket, deviceId: string, revision: 
   ]))
 }
 
-async function database<T>(action: (db: IDBDatabase) => Promise<T>) {
+async function database<T>(action: (db: IDBDatabase) => Promise<T>, scope?: string) {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('oral-exam-recovery', 1)
+    const req = indexedDB.open(scopedDatabaseName('oral-exam-recovery', scope), 1)
     req.onupgradeneeded = () => req.result.createObjectStore(store, { keyPath: 'id' })
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
@@ -44,7 +46,7 @@ function read(db: IDBDatabase, id: string) {
 }
 
 // A delayed ACK from an older renderer must not erase a later handoff.
-async function commit(id: string, expected: string | undefined, row?: Row) {
+async function commit(id: string, expected: string | undefined, scope: string, row?: Row) {
   await database(db => new Promise<void>((resolve, reject) => {
     const tx = db.transaction(store, 'readwrite', { durability: 'strict' })
     tx.oncomplete = () => resolve()
@@ -56,16 +58,17 @@ async function commit(id: string, expected: string | undefined, row?: Row) {
       if (row) entries.put(row)
       else entries.delete(id)
     }
-  }))
+  }), scope)
 }
 
 export async function restoreParts(ticket: StudentWorkstationTicket, deviceId: string, nowMs: number) {
+  const scope = currentAttemptScope()
   const manualTimes = new Map<string, string>()
-  const row = await database(db => read(db, ticket.id))
+  const row = await database(db => read(db, ticket.id), scope)
   if (!row) return { pending: new Set<string>(), revision: undefined, manualTimes }
   const data = await crypto.subtle.decrypt({
     name: 'AES-GCM', iv: row.iv, additionalData: identity(ticket, deviceId, row.revision),
-  }, await getReceiptEncryptionKey(), row.ciphertext)
+  }, await getReceiptEncryptionKey(scope), row.ciphertext)
   const saved: Manifest = JSON.parse(new TextDecoder().decode(data))
   const pending = new Set<string>()
   const times = new Map(saved.manualTimes)
@@ -90,7 +93,7 @@ export async function restoreParts(ticket: StudentWorkstationTicket, deviceId: s
     cursor = index + 1
   }
   if (!pending.size) {
-    await commit(ticket.id, row.revision)
+    await commit(ticket.id, row.revision, scope)
     return { pending, revision: undefined, manualTimes }
   }
   return { pending, revision: row.revision, manualTimes }
@@ -99,8 +102,9 @@ export async function restoreParts(ticket: StudentWorkstationTicket, deviceId: s
 export async function persistParts(ticket: StudentWorkstationTicket, deviceId: string,
   pending: Set<string>, report: RecoveryReport | undefined, expected: string | undefined,
   manualTimes = new Map<string, string>()) {
+  const scope = currentAttemptScope()
   if (!pending.size) {
-    if (expected) await commit(ticket.id, expected)
+    if (expected) await commit(ticket.id, expected, scope)
     return undefined
   }
   if (!deviceId || report?.ticketId !== ticket.id || !report.offlineSections?.length)
@@ -115,14 +119,15 @@ export async function persistParts(ticket: StudentWorkstationTicket, deviceId: s
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const ciphertext = await crypto.subtle.encrypt({
     name: 'AES-GCM', iv, additionalData: identity(ticket, deviceId, revision),
-  }, await getReceiptEncryptionKey(), new TextEncoder().encode(JSON.stringify(manifest)))
-  await commit(ticket.id, expected, { id: ticket.id, revision, iv, ciphertext })
+  }, await getReceiptEncryptionKey(scope), new TextEncoder().encode(JSON.stringify(manifest)))
+  await commit(ticket.id, expected, scope, { id: ticket.id, revision, iv, ciphertext })
   return revision
 }
 
 // Store the student's explicit final confirmation independently of the section schedule.
 export async function rememberFinal(ticket: StudentWorkstationTicket, deviceId: string, sectionId: string) {
-  if (!deviceId || !ticket.examStartedAt || ticket.activeSectionId !== sectionId) throw new Error('INVALID_FINAL_SCOPE')
+  const scope = currentAttemptScope()
+  if (!deviceId || !ticket.examStartedAt || (ticket.activeSectionId ?? '') !== sectionId) throw new Error('INVALID_FINAL_SCOPE')
   const id = 'final:' + ticket.id
   const previous = await readFinal(ticket, deviceId)
   if (previous) {
@@ -133,22 +138,53 @@ export async function rememberFinal(ticket: StudentWorkstationTicket, deviceId: 
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const ciphertext = await crypto.subtle.encrypt({
     name: 'AES-GCM', iv, additionalData: identity(ticket, deviceId, 'final:' + revision),
-  }, await getReceiptEncryptionKey(), new TextEncoder().encode(sectionId))
-  await commit(id, undefined, { id, revision, iv, ciphertext })
+  }, await getReceiptEncryptionKey(scope), new TextEncoder().encode(sectionId))
+  await commit(id, undefined, scope, { id, revision, iv, ciphertext })
   return { sectionId, revision }
 }
 
 export async function readFinal(ticket: StudentWorkstationTicket, deviceId: string) {
-  const row = await database(db => read(db, 'final:' + ticket.id))
+  const scope = currentAttemptScope()
+  const row = await database(db => read(db, 'final:' + ticket.id), scope)
   if (!row) return
   const data = await crypto.subtle.decrypt({
     name: 'AES-GCM', iv: row.iv, additionalData: identity(ticket, deviceId, 'final:' + row.revision),
-  }, await getReceiptEncryptionKey(), row.ciphertext)
+  }, await getReceiptEncryptionKey(scope), row.ciphertext)
   return { sectionId: new TextDecoder().decode(data), revision: row.revision }
 }
 
-export function hasDeferredWork(ticketId: string) {
-  return database(async db => Boolean(await read(db, ticketId) || await read(db, 'final:' + ticketId)))
+export const finalRetryMs = 15_000
+
+// Read back durable encrypted storage. A timer or an HTTP timeout alone never authorizes exit.
+export async function verifyFinalDelivery(ticket: StudentWorkstationTicket, deviceId: string,
+  revision: string, partsRevision?: string) {
+  const scope = currentAttemptScope()
+  const final = await readFinal(ticket, deviceId)
+  if (!revision || !deviceId || final?.revision !== revision) throw new Error('FINAL_NOT_SAVED')
+  if (partsRevision) {
+    const row = await database(db => read(db, ticket.id), scope)
+    if (row?.revision !== partsRevision) throw new Error('STALE_SECTION_JOURNAL')
+    await crypto.subtle.decrypt({
+      name: 'AES-GCM', iv: row.iv, additionalData: identity(ticket, deviceId, row.revision),
+    }, await getReceiptEncryptionKey(scope), row.ciphertext)
+  }
+  const [turns, essays] = await Promise.all([loadTicketTurnDrafts(ticket.id), loadTicketWritingDrafts(ticket.id)])
+  for (const { audio, metadata } of turns) {
+    if (isUnconfirmedTake(metadata) || !audio.size || !metadata.sha256 ||
+        (await sha256HexAndBase64(audio)).hex !== metadata.sha256.toLowerCase()) throw new Error('INVALID_RECORDING')
+  }
+  for (const essay of essays) {
+    if (!essay.sealedAt || !essay.contentHash ||
+        (await sha256HexAndBase64(new Blob([essay.writtenAnswerText.trimEnd()]))).hex !== essay.contentHash.toLowerCase())
+      throw new Error('INVALID_WRITING')
+  }
+  if (scope !== currentAttemptScope() || (await readFinal(ticket, deviceId))?.revision !== revision)
+    throw new Error('STALE_FINAL_SCOPE')
 }
 
-export const clearFinal = (ticketId: string, revision: string) => commit('final:' + ticketId, revision)
+export function hasDeferredWork(ticketId: string, scope?: string) {
+  return database(async db => Boolean(await read(db, ticketId) || await read(db, 'final:' + ticketId)), scope)
+}
+
+export const clearFinal = (ticketId: string, revision: string) =>
+  commit('final:' + ticketId, revision, currentAttemptScope())

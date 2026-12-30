@@ -1,5 +1,6 @@
 // A separate database avoids changing or clearing the existing answer journal during recovery.
 import type { RecordingCaptureMetadata, RecordingCaptureWriter, RecordingEvidenceRepository, RecordingEvidenceSummary } from '../types/recording-evidence.types'
+import { currentAttemptScope, scopedDatabaseName } from './storage-scope'
 export type { RecordingCaptureMetadata, RecordingCaptureWriter } from '../types/recording-evidence.types'
 
 const DATABASE_NAME = 'oral-exam-recording-journal'
@@ -24,14 +25,14 @@ export interface RecoveredRecordingCapture extends CaptureManifest {
   persistedChunkCount: number
 }
 
-let keyTask: Promise<CryptoKey> | null = null
+const keyTasks = new Map<string, Promise<CryptoKey>>()
 
-function openDatabase(): Promise<IDBDatabase> {
+function openDatabase(attempt?: string): Promise<IDBDatabase> {
   if (typeof indexedDB === 'undefined' || !globalThis.crypto?.subtle) {
     return Promise.reject(new Error('Không thể mở kho ghi âm an toàn trên máy.'))
   }
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION)
+    const request = indexedDB.open(scopedDatabaseName(DATABASE_NAME, attempt), DATABASE_VERSION)
     request.onupgradeneeded = () => {
       const store = request.result.objectStoreNames.contains(STORE_NAME)
         ? request.transaction!.objectStore(STORE_NAME)
@@ -153,7 +154,8 @@ export const recordingEvidenceRepository: RecordingEvidenceRepository = {
 }
 
 async function getKey(database: IDBDatabase): Promise<CryptoKey> {
-  if (!keyTask) {
+  let current = keyTasks.get(database.name)
+  if (!current) {
     const task = (async () => {
       const record = await read<{ key: CryptoKey }>(database, KEY_ID)
       if (record) return record.key
@@ -161,13 +163,13 @@ async function getKey(database: IDBDatabase): Promise<CryptoKey> {
       await committedWrite(database, { id: KEY_ID, key }, true)
       return key
     })()
-    keyTask = task
+    current = task
+    keyTasks.set(database.name, task)
   }
-  const current = keyTask
   try {
     return await current
   } finally {
-    if (keyTask === current) keyTask = null
+    if (keyTasks.get(database.name) === current) keyTasks.delete(database.name)
   }
 }
 
@@ -200,7 +202,8 @@ export async function createRecordingCapture(metadata: RecordingCaptureMetadata)
   }
   // Keep scope immutable even if the caller changes its current question during a pending write.
   const scope = Object.freeze({ ...metadata })
-  const database = await openDatabase()
+  const attempt = currentAttemptScope()
+  const database = await openDatabase(attempt)
   try {
     const key = await getKey(database)
     const record = await encryptRecord(scope, -1, encodeManifest({ metadata: scope, state: 'RECORDING', chunkCount: 0 }), key)
@@ -229,7 +232,7 @@ export async function createRecordingCapture(metadata: RecordingCaptureMetadata)
       const sequence = nextSequence++
       const capturedAtUtc = new Date(captureStart + performance.now() - origin).toISOString()
       return queue(async () => {
-        const db = await openDatabase()
+        const db = await openDatabase(attempt)
         try {
           const key = await getKey(db)
           const record = await encryptRecord(scope, sequence, await chunk.arrayBuffer(), key)
@@ -243,7 +246,7 @@ export async function createRecordingCapture(metadata: RecordingCaptureMetadata)
     preserveInterrupted() {
       stopped = true
       return queue(async () => {
-        const db = await openDatabase()
+        const db = await openDatabase(attempt)
         try {
           const key = await getKey(db)
           const record = await encryptRecord(scope, -1, encodeManifest({ metadata: scope, state: 'RECORDING', lastChunkAtUtc, chunkCount: nextSequence }), key)
@@ -255,7 +258,7 @@ export async function createRecordingCapture(metadata: RecordingCaptureMetadata)
       if (stopped) return pending
       stopped = true
       return queue(async () => {
-        const db = await openDatabase()
+        const db = await openDatabase(attempt)
         try {
           const key = await getKey(db)
           const record = await encryptRecord(scope, -1, encodeManifest({ metadata: scope, state: 'STOPPED', chunkCount: nextSequence }), key)
@@ -328,8 +331,8 @@ export async function markCaptureDisposition(captureId: string, disposition: 'HA
 }
 
 /** Called only after the ticket receipt is durable. Interrupted and unacknowledged evidence stays intact. */
-export async function cleanHandedOffCaptures(ticketId: string, confirmedKeys: ReadonlySet<string>): Promise<void> {
-  const database = await openDatabase()
+export async function cleanHandedOffCaptures(ticketId: string, confirmedKeys: ReadonlySet<string>, scope?: string): Promise<void> {
+  const database = await openDatabase(scope)
   try {
     const headers = (await readByIndex(database, 'bySequence', -1)).filter(record => record.ticketId === ticketId)
     if (!headers.length) return

@@ -36,7 +36,9 @@ import type {
 } from '../types/offline-draft.types'
 import { retryOnce, sha256HexAndBase64 } from '../utils/crypto'
 import { hasLegacySelection } from '../utils/recording-policy'
-import { resolveQuestionPolicy } from '../utils/question-policy'
+import { roleplayDecision } from './roleplay-journal'
+import { recordingDeadline } from '../utils/section-runtime'
+import { isTimedRoleplay, resolveQuestionPolicy } from '../utils/question-policy'
 import { waitForDevelopmentDelay } from '../utils/development-delay'
 
 const developmentMode = typeof __KIOSK_DEVELOPMENT__ !== 'undefined' && __KIOSK_DEVELOPMENT__
@@ -277,8 +279,10 @@ export async function executeTurnUploadAndSubmit({
   }
 
   const seal = (!resumeDigestMismatch && resume?.seal) || (typeof window !== 'undefined'
-    ? await window.kioskApi?.sealAnswer?.(ticket.id, questionId, questionItemId ?? null, sha256).catch(() => undefined)
+    ? await window.kioskApi?.sealAnswer?.(ticket.id, questionId, questionItemId ?? null, sha256, undefined, followUpIndex, parentSubmissionId).catch(() => undefined)
     : undefined)
+  if (seal && isTimedRoleplay(question) && ((seal.followUpIndex ?? 0) !== followUpIndex ||
+      (seal.parentSubmissionId ?? null) !== (parentSubmissionId ?? null))) throw new Error('Invalid recording scope')
   const localCount = resume?.reviewCount
   const legacySelection = !localCount && hasLegacySelection(question, questionItemId, followUpIndex)
     && (resume?.expectedRecordingCount ?? 0) > 0
@@ -450,8 +454,43 @@ export async function flushPendingTurnDraftsQueue({
       throw new Error('Empty recording · Vui lòng báo Giám thị.')
     }
 
+    const question = ticket.questions.find(q => q.questionId === metadata.questionId)
+    const dialogue = isTimedRoleplay(question) || !!metadata.seal?.followUpIndex
+    const syncOnly = ticket.resumeState === 'SYNC_ONLY' || ticket.resumeState === 'SEALED_SYNC'
+    const canContinue = async () => !dialogue || (!syncOnly && !question?.roleplayFinished &&
+      nowMs < (recordingDeadline(ticket, metadata.sectionId, metadata.structureSlotId) ?? Infinity) &&
+      !await roleplayDecision(ticket.id, metadata.questionId))
+    const reconcile = async () => {
+      const state = await apiClient.getTicketState(ticket.id)
+      if (state.ticketId !== ticket.id) {
+        if (dialogue) throw new Error('Invalid recording scope')
+        return false
+      }
+      const receipt = state.followUps.find(row => row.questionId === metadata.questionId &&
+        row.followUpIndex === metadata.followUpIndex &&
+        (row.questionItemId ?? null) === (metadata.questionItemId ?? null))
+      if (!receipt) return false
+      const { hex } = await sha256HexAndBase64(audio)
+      if (!receipt.submissionId || receipt.audioHashSha256?.toLowerCase() !== hex ||
+          (dialogue && ((receipt.parentSubmissionId ?? null) !== (metadata.parentSubmissionId ?? null) ||
+          (metadata.sha256 && metadata.sha256.toLowerCase() !== hex)))) {
+        if (dialogue) throw new Error('Roleplay receipt mismatch')
+        return false
+      }
+      const canRequestFollowUp = !!receipt.roleplayResponseMode && !receipt.followUpGenerationStatus?.startsWith('SKIPPED_') &&
+        (!state.resumeState || state.resumeState === 'ACTIVE') && await canContinue()
+      await recordAnswerReceipt(ticket.id, metadata.draftKey, hex, receipt.submissionId, audio)
+      onAccepted?.(draft, { ...receipt, ticketId: ticket.id, status: 'RECORDED', canRequestFollowUp } as SubmitQuestionAnswerResponse)
+      await deleteTurnDraft(metadata.draftKey, hex)
+      const remaining = await loadTicketTurnDrafts(ticket.id)
+      onDraftsCountChange?.(remaining.filter(d => !isUnconfirmedTake(d.metadata)).length)
+      return true
+    }
+
     let answerResult: SubmitQuestionAnswerResponse
     try {
+      // Only a persisted authorization or upload can have reached Submit before a crash.
+      if (dialogue && (metadata.stage !== 'RECORDED' || syncOnly) && await reconcile()) continue
       answerResult = await executeTurnUploadAndSubmit({
         apiClient,
         ticket,
@@ -489,28 +528,7 @@ export async function flushPendingTurnDraftsQueue({
         },
       })
     } catch (turnError) {
-      if (isSubmissionAlreadyExistsError(turnError)) {
-        const state = await apiClient.getTicketState(ticket.id)
-        // The original draft metadata can predate hashing or a change of selected take.
-        const { hex } = await sha256HexAndBase64(audio)
-        const wasAccepted = state.ticketId === ticket.id && state.followUps.find(
-          (submission) =>
-            submission.audioHashSha256?.toLowerCase() === hex &&
-            submission.questionId === metadata.questionId &&
-            submission.followUpIndex === metadata.followUpIndex &&
-            (submission.questionItemId ?? null) === (metadata.questionItemId ?? null),
-        )
-        if (wasAccepted) {
-          await recordAnswerReceipt(ticket.id, metadata.draftKey, hex, wasAccepted.submissionId, audio)
-          onAccepted?.(draft, { ...wasAccepted, ticketId: ticket.id, status: "RECORDED",
-            canRequestFollowUp: !!wasAccepted.roleplayResponseMode && !wasAccepted.followUpGenerationStatus?.startsWith('SKIPPED_')
-          } as SubmitQuestionAnswerResponse)
-          await deleteTurnDraft(metadata.draftKey, hex)
-          const remainingAfterReplay = await loadTicketTurnDrafts(ticket.id)
-          onDraftsCountChange?.(remainingAfterReplay.filter(d => !isUnconfirmedTake(d.metadata)).length)
-          continue
-        }
-      }
+      if (isSubmissionAlreadyExistsError(turnError) && await reconcile()) continue
       await onRejected?.(draft, turnError)
       if (isSectionLockedError(turnError)) {
         await onSectionLocked?.(metadata.sectionId ?? null, turnError)
@@ -533,6 +551,9 @@ export async function flushPendingTurnDraftsQueue({
       throw turnError
     }
 
+    if (answerResult.canRequestFollowUp && !await canContinue()) {
+      answerResult = { ...answerResult, canRequestFollowUp: false }
+    }
     onAccepted?.(draft, answerResult)
     const hasSubsequentFollowUpDraft = drafts.some(
       (candidate) =>
@@ -541,7 +562,7 @@ export async function flushPendingTurnDraftsQueue({
         candidate.metadata.followUpIndex === metadata.followUpIndex + 1,
     )
 
-    const question = ticket.questions.find((candidate) => candidate.questionId === metadata.questionId)
+
     if (!metadata.reviewCount && hasLegacySelection(question, metadata.questionItemId ?? null, metadata.followUpIndex) && answerResult.recordingCount) {
       onTakeAccepted?.(metadata.draftKey, answerResult.recordingCount, audio)
       continue

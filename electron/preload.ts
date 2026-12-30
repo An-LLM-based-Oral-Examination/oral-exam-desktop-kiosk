@@ -84,6 +84,9 @@ async function newClock() {
   return { key, signer: pair.privateKey, start: performance.now() }
 }
 let clock: { ticket: string; value: ReturnType<typeof newClock> } | undefined
+let stopped: { scope: string; at: number } | undefined
+const turnScope = (ticket: string, question: string, item: string | null, turn: number, parent: string | null) =>
+  JSON.stringify([ticket, question, item, turn, parent])
 const inputs = new Map<string, { text: string; at: number }>()
 contextBridge.exposeInMainWorld('kioskApi', {
   async recoveryArchive(message: import('./archive-contract').ArchiveRequest) {
@@ -92,6 +95,7 @@ contextBridge.exposeInMainWorld('kioskApi', {
   async beginSealClock(ticket: string) {
     if (clock?.ticket !== ticket) {
       inputs.clear()
+      stopped = undefined
       clock = { ticket, value: newClock() }
     }
     return (await clock.value).key
@@ -99,22 +103,34 @@ contextBridge.exposeInMainWorld('kioskApi', {
   markWriting(id: string, text: string) {
     inputs.set(id, { text: text.trimEnd(), at: performance.now() })
   },
-  async sealAnswer(ticket: string, question: string, item: string | null, hash: string, text?: string) {
+  markRoleplayStop(ticket: string, question: string, item: string | null, turn: number, parent: string | null) {
+    if (clock?.ticket === ticket) stopped = { scope: turnScope(ticket, question, item, turn, parent), at: performance.now() }
+  },
+  async sealAnswer(ticket: string, question: string, item: string | null, hash: string, text?: string,
+    followUpIndex = 0, parentSubmissionId: string | null = null) {
+    if (!Number.isSafeInteger(followUpIndex) || followUpIndex < 0 ||
+        (followUpIndex > 0) !== !!parentSubmissionId || (text !== undefined && followUpIndex > 0)) return
     if (clock?.ticket !== ticket) return
     const now = performance.now()
+    // The final WebM chunk and encrypted journal may finish after the microphone stopped.
+    const stop = text === undefined && stopped?.scope === turnScope(ticket, question, item, followUpIndex, parentSubmissionId)
+      ? stopped : undefined
+    if (stop) stopped = undefined
     const { key, signer, start } = await clock.value
     const id = [ticket, question, item ?? '-'].join('|').toLowerCase()
     const input = inputs.get(id)
-    const captured = input && input.text === text?.trimEnd() ? input.at : now
+    const captured = input && input.text === text?.trimEnd() ? input.at : stop && now - stop.at <= 5000 ? stop.at : now
     const elapsedMs = Math.ceil(captured - start)
     const encoder = new TextEncoder()
     if (text !== undefined) {
       const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(text.trimEnd()))
       if (Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('') !== hash) return
     } else if (input) return
+    const payload = [id, hash.toLowerCase(), elapsedMs]
+    if (parentSubmissionId) payload.push(followUpIndex, parentSubmissionId.toLowerCase())
     const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer,
-      encoder.encode([id, hash, elapsedMs].join('|')))
-    return { key, elapsedMs, signature: base64(signature) }
+      encoder.encode(payload.join('|')))
+    return { key, elapsedMs, signature: base64(signature), ...(followUpIndex ? { followUpIndex, parentSubmissionId } : {}) }
   },
   getRuntimeInfo: async () => {
     const info = (await ipcRenderer.invoke('runtime-info')) as MainRuntimeInfo | null
