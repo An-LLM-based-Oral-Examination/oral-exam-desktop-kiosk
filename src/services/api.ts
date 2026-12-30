@@ -1,3 +1,6 @@
+import type { RecoveryClock } from '../types/official-exam.types'
+import { sha256Hex } from '../utils/digest'
+import { normalizeAttemptScope, ticketScope } from './storage-scope'
 import type {
   AntiCheatLogRequest,
   ExamAntiCheatLogResponse,
@@ -112,6 +115,7 @@ function isConflictCode(error: unknown, code: string): boolean {
   return combined.includes(code) || combined.includes(code.replaceAll('_', '-'))
 }
 
+export function isRoleplayReceiptsPending(error: unknown): boolean { return isConflictCode(error, 'ROLEPLAY_RECEIPTS_PENDING') }
 export function isSlotLockedError(error: unknown): boolean { return isConflictCode(error, 'SLOT_LOCKED') }
 export function isAudioPlayLimitExceededError(error: unknown): boolean { return isConflictCode(error, 'AUDIO_PLAY_LIMIT_EXCEEDED') }
 export function isStaleDraftVersionError(error: unknown): boolean { return isConflictCode(error, 'STALE_DRAFT_VERSION') }
@@ -276,7 +280,7 @@ export interface RecoveryIncident {
   captureId?: string | null
   detectedAt: string
 }
-export interface RecoveryReport {
+export interface RecoveryReport extends RecoveryClock {
   resumeState?: 'ACTIVE' | 'HOLD' | 'RESUME_READY' | 'BLOCKED' | 'SYNC_ONLY' | 'SEALED_SYNC' | null
   resumeIncidentId?: string | null
   compensationSeconds?: number
@@ -294,6 +298,18 @@ export function deliveryDecision(report: RecoveryReport | undefined, ticketId: s
   return report.incidents.find(i => (i.kind === 'SYNC_TIMEOUT' || i.kind === 'UPLOAD_PENDING') &&
     i.questionId === questionId && (i.questionItemId ?? null) === (item ?? null) &&
     (i.followUpIndex ?? 0) === turn && i.captureId === hash)
+}
+
+// A pending-upload incident locks the turn. Let the server check the original
+// seal or exact saved draft first, even if the Part ended several minutes ago.
+export function writingIssue(start: string | undefined, now: number, shiftEnd: string | undefined,
+  late: boolean, rejected = false) {
+  const end = Date.parse(shiftEnd ?? '')
+  if (Number.isFinite(end)) {
+    if (now > end + 120_000) return 'SYNC_TIMEOUT' as const
+    if (!rejected) return undefined
+  }
+  return deliveryIssue(start, now, late)
 }
 
 export function deliveryIssue(start: string | undefined, now: number, late: boolean) {
@@ -540,13 +556,13 @@ export class ApiClient {
   }
 
   private readonly configPins = new Map<string, string>()
-  private entryConfig?: { id: string; version: string }
+  private entryConfig?: { id: string; version: string; storageNamespace?: string | null }
 
   async verifyEntry(): Promise<StudentWorkstationTicket> {
     this.entryConfig = undefined
     const ticket = await this.getCurrentTicket()
     const version = verifyTicketVersion(ticket, this.kioskVersion, { getItem: key => this.configPins.get(key) ?? null, setItem: (key, value) => this.configPins.set(key, value) })
-    this.entryConfig = { id: ticket.id, version }
+    this.entryConfig = { id: ticket.id, version, storageNamespace: ticket.storageNamespace }
     return ticket
   }
 
@@ -554,7 +570,8 @@ export class ApiClient {
     const payload = await this.request<unknown>('/official-exams/tickets/current', { headers: { 'X-Roleplay-Protocol': '1' } })
     const ticket = normalizeTicket(unwrap<unknown>(payload))
     if (this.entryConfig) {
-      if (ticket.id !== this.entryConfig.id) throw new VersionUnavailable()
+      if (ticket.id !== this.entryConfig.id || ticket.storageNamespace !== this.entryConfig.storageNamespace)
+        throw new VersionUnavailable()
       const canRefreshPreStartConfig = ticket.status === 'SCHEDULED' && !ticket.examStartedAt
       const currentConfig = ticket.examConfigVersion ?? (canRefreshPreStartConfig ? 'precheck-pending' : null)
       if (currentConfig !== this.entryConfig.version) {
@@ -564,7 +581,7 @@ export class ApiClient {
           (currentConfig === 'precheck-pending' || /^[0-9a-f]{32}\.[1-9]\d*$/.test(currentConfig))
         ) {
           if (ticket.examConfigVersion) this.configPins.set('oes.config.' + ticket.id, ticket.examConfigVersion)
-          this.entryConfig = { id: ticket.id, version: currentConfig }
+          this.entryConfig = { ...this.entryConfig, version: currentConfig }
         } else {
           throw new VersionUnavailable()
         }
@@ -575,14 +592,19 @@ export class ApiClient {
 
   async getTicketState(ticketId: string): Promise<OfficialExamTicketStateResponse> {
     const payload = await this.request<unknown>(`/official-exams/tickets/${encodeURIComponent(ticketId)}`)
-    return normalizeTicketState(unwrap<unknown>(payload))
+    const record = unwrapRecord(unwrap<unknown>(payload), 'Trạng thái vé không hợp lệ.')
+    const state = normalizeTicketState(record)
+    const scope = ticketScope(record.storageNamespace, ticketId, state.shiftId)
+    if (state.ticketId !== ticketId || (this.entryConfig && scope !== (this.entryConfig.storageNamespace ?? '') && (scope || this.entryConfig.storageNamespace?.includes('-'))))
+      throw new VersionUnavailable()
+    return state
   }
 
-  async checkIn(ticketId: string, sealed = false): Promise<ExamTicketResponse> {
+  async checkIn(ticketId: string, sealed = false, finalDelivery = false): Promise<ExamTicketResponse> {
     const epoch = this.sessionEpoch
     const payload = await this.request<unknown>(`/official-exams/tickets/${encodeURIComponent(ticketId)}/check-in`, {
       method: 'POST',
-      headers: sealed ? { 'X-Kiosk-Sealed': '1' } : undefined,
+      headers: sealed ? { 'X-Kiosk-Sealed': '1', ...(finalDelivery ? { 'X-Kiosk-Final': '1' } : {}) } : undefined,
       body: this.deviceId ? { deviceId: this.deviceId, kioskVersion: this.kioskVersion } : undefined,
     })
     const normalized = normalizeTicketResponse(unwrap<unknown>(payload))
@@ -1004,6 +1026,17 @@ export class ApiClient {
       },
     )
     const record = unwrapRecord(payload, 'Phản hồi lưu câu trả lời không hợp lệ.')
+    if (typeof request.writtenAnswerText === 'string') {
+      const text = request.writtenAnswerText.trimEnd()
+      // A sync-only reply deliberately omits the essay. Never substitute the local
+      // digest for a missing server receipt, or accept contradicting evidence.
+      const hash = record.writingSha256
+      if (record.status !== 'RECORDED' || (record.writtenAnswerText != null && record.writtenAnswerText !== text) ||
+          (hash == null ? record.writtenAnswerText !== text :
+            typeof hash !== 'string' || hash.toLowerCase() !== await sha256Hex(new Blob([text])))) {
+        throw new Error('VERSION_CONFLICT')
+      }
+    }
     return {
       submissionId: requiredString(record, 'submissionId', 'Phản hồi thiếu submissionId.'),
       ticketId: requiredString(record, 'ticketId', 'Phản hồi thiếu mã vé.'),
@@ -1023,14 +1056,17 @@ export class ApiClient {
     ticketId: string,
     submissionId: string,
     signal?: AbortSignal,
+    retryAttempt?: 1 | 2,
   ): Promise<OfficialExamNextFollowUpResponse> {
+    const query = retryAttempt ? `?retryAttempt=${retryAttempt}` : ''
     const payload = await this.request<unknown>(
-      `/official-exams/tickets/${encodeURIComponent(ticketId)}/submissions/${encodeURIComponent(submissionId)}/next-followup`,
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/submissions/${encodeURIComponent(submissionId)}/next-followup${query}`,
       { method: 'POST', signal },
     )
     const record = unwrapRecord(payload, 'Phản hồi câu hỏi phụ không hợp lệ.')
     return {
       outcome: parseFollowUpOutcome(record.outcome),
+      retryAttempts: parseRetryAttempts(record.retryAttempts),
       roleplayPlaybackState: playbackState(record.roleplayPlaybackState),
       hasMoreFollowUp: record.hasMoreFollowUp === true,
       isProcessing: record.isProcessing === true,
@@ -1106,6 +1142,7 @@ export class ApiClient {
       gradedSubmissions: requiredNumber(record, 'gradedSubmissions', 'Thiếu submission đã chấm.'),
       failedSubmissions: requiredNumber(record, 'failedSubmissions', 'Thiếu submission lỗi.'),
       examConfigVersion: nullableString(record, 'examConfigVersion'),
+      storageNamespace: ticketScope(record.storageNamespace, ticketId) || null,
       requiredAnswers: record.requiredAnswers,
     }
   }
@@ -1434,6 +1471,10 @@ function normalizeAudioUploadAuthorization(payload: unknown): AudioUploadAuthori
   }
 }
 
+function parseRetryAttempts(value: unknown) {
+  return value === 0 || value === 1 || value === 2 ? value : undefined
+}
+
 function playbackState(value: unknown): WorkstationFollowUpItem['roleplayPlaybackState'] {
   return value === 'NOT_PLAYED' || value === 'PLAYING' || value === 'COMPLETED' ? value : undefined
 }
@@ -1449,11 +1490,14 @@ function normalizeFollowUps(rawFollowUps: unknown): WorkstationFollowUpItem[] {
     .map((item) => ({
       submissionId: requiredString(item, 'submissionId', 'Follow-up thiếu submissionId.'),
       parentSubmissionId: nullableString(item, 'parentSubmissionId'),
+      turnSubmittedAtUtc: nullableString(item, 'turnSubmittedAtUtc'),
+      roleplayFinished: item.roleplayFinished === true,
       questionId: requiredAnyString(item, ['examQuestionId', 'questionId'], 'Follow-up thiếu examQuestionId.'),
       followUpIndex: typeof item.followUpIndex === 'number' ? item.followUpIndex : 0,
       roleplayResponseMode: roleplayMode(item.roleplayResponseMode),
       roleplayPlaybackState: playbackState(item.roleplayPlaybackState),
       followUpGenerationStatus: nullableString(item, 'followUpGenerationStatus'),
+      retryAttempts: parseRetryAttempts(item.retryAttempts),
       followUpPrompt: item.roleplayResponseMode === 'AUDIO_ONLY' ? null : nullableString(item, 'followUpPrompt'),
       generatedFollowUpPrompt: item.roleplayResponseMode === 'AUDIO_ONLY' ? null : nullableString(item, 'generatedFollowUpPrompt'),
       transcriptWhisper: nullableString(item, 'transcriptWhisper'),
@@ -1574,8 +1618,25 @@ function normalizeDirectVerificationStatus(value: unknown): 'NONE' | 'PENDING' |
   return value === 'PENDING' || value === 'CONFIRMED' ? value : 'NONE'
 }
 
+function recoveryClock(record: JsonRecord) {
+  return {
+    checkedInAt: nullableString(record, 'checkedInAt'),
+    recoveryMode: nullableString(record, 'recoveryMode'),
+    frozenRemainingSeconds: optionalNumber(record, 'frozenRemainingSeconds') ?? null,
+    frozenRemainingSlotSeconds: optionalNumber(record, 'frozenRemainingSlotSeconds') ?? null,
+    shiftEndTimeUtc: nullableString(record, 'shiftEndTimeUtc'),
+  }
+}
+
 function normalizeTicket(payload: unknown): StudentWorkstationTicket {
   const record = unwrapRecord(payload, 'Vé thi tại máy trạm không hợp lệ.')
+  let storageNamespace: string | null
+  try {
+    storageNamespace = record.storageNamespace != null
+      ? ticketScope(record.storageNamespace, requiredString(record, 'id', 'Thiếu mã vé.'), requiredString(record, 'shiftId', 'Thiếu mã ca.'))
+      : normalizeAttemptScope(record.recoveryNamespace) || null
+  }
+  catch { throw new VersionUnavailable() }
   const examStartedAt = nullableString(record, 'examStartedAt')
   const resumeState = nullableString(record, 'resumeState')
   const questionsValue = record.questions
@@ -1652,6 +1713,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
   return {
     requiredKioskVersion: nullableString(record, 'requiredKioskVersion') ?? undefined,
     examConfigVersion: nullableString(record, 'examConfigVersion') ?? undefined,
+    storageNamespace,
     id: requiredString(record, 'id', 'Vé thi thiếu mã.'),
     shiftId: requiredString(record, 'shiftId', 'Vé thi thiếu ca.'),
     shiftName: requiredString(record, 'shiftName', 'Vé thi thiếu tên ca.'),
@@ -1710,6 +1772,7 @@ function normalizeTicket(payload: unknown): StudentWorkstationTicket {
     examAttemptType: nullableString(record, 'examAttemptType'),
     followUps: normalizeFollowUps(record.followUps),
     sessionSetId: nullableString(record, 'sessionSetId'),
+    ...recoveryClock(record),
     resumeState,
     compensatedSeconds: optionalNumber(record, 'compensatedSeconds') ?? 0,
     examStartedAt,
@@ -1812,6 +1875,7 @@ function normalizeTicketState(payload: unknown): OfficialExamTicketStateResponse
 
   return {
     ticketId: requiredString(record, 'ticketId', 'Trạng thái vé thiếu ticketId.'),
+    ...recoveryClock(record),
     resumeState: nullableString(record, 'resumeState'),
     shiftId: requiredString(record, 'shiftId', 'Trạng thái vé thiếu shiftId.'),
     status: requiredString(record, 'status', 'Trạng thái vé thiếu status.'),

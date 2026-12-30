@@ -1,5 +1,7 @@
 import type { StudentWorkstationTicket } from '../types/official-exam.types'
 
+import { frozenClock } from './section-runtime'
+
 function timestamp(value: string | null | undefined): number | null {
   if (!value) return null
   const parsed = Date.parse(value)
@@ -26,6 +28,8 @@ export function getSlotRemainingSeconds(
   // Do not turn it into a false expired timer, even when old metadata lingers.
   if (slot && (slot.allocatedSeconds === null || slot.allocatedSeconds <= 0)) return null
 
+  const frozen = frozenClock(ticket, serverNowMs)
+  if (frozen) return frozen.slot
   let deadline = timestamp(slot?.deadlineUtc)
   if (deadline === null && ticket.activeSlotId && ticket.activeSlotId === slotId) {
     deadline = timestamp(ticket.activeSlotDeadlineUtc)
@@ -39,7 +43,7 @@ export function getSlotRemainingSeconds(
   // A remaining-seconds snapshot alone cannot advance safely across refresh/reconnect.
   if (deadline === null) return null
   const section = ticket.sectionStates?.find((state) => state.sectionId === (slot?.sectionId ?? ticket.activeSectionId))
-  for (const limit of [section?.deadlineUtc, ticket.examDeadlineUtc, ticket.endTime]) {
+  for (const limit of [section?.deadlineUtc, ticket.examDeadlineUtc, ticket.endTime, ticket.shiftEndTimeUtc]) {
     const limitMs = timestamp(limit)
     if (limitMs !== null) deadline = Math.min(deadline, limitMs)
   }

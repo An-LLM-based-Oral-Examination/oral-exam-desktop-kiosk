@@ -26,6 +26,7 @@ export async function awaitResume(
   incident: RecoveryIncident | undefined, current: () => boolean, show: (state: ResumeView) => void,
   delay = () => new Promise<void>(resolve => setTimeout(resolve, 3000)),
   accept?: (incidentId: string) => boolean,
+  onSnapshot?: (report: RecoveryReport) => void,
 ): Promise<RecoveryReport | undefined> {
   let sent = false
   let requested: string | undefined
@@ -36,6 +37,7 @@ export async function awaitResume(
         : await client.reportRecovery(ticketId, pending, sent ? undefined : incident)
       if (!current()) return
       if (report.ticketId !== ticketId || !report.resumeState) throw new ResumeProtocolError('Invalid resume response')
+      onSnapshot?.(report)
       sent = true
       if (report.resumeState === 'BLOCKED') {
         show('blocked')

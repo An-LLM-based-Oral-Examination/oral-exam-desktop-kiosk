@@ -1,4 +1,5 @@
 import type {
+  RecoveryClock,
   KioskQuestionItem,
   KioskSectionState,
   KioskSlotState,
@@ -8,7 +9,8 @@ import type {
   WorkstationFollowUpItem,
 } from '../types/official-exam.types'
 
-export interface SectionRuntimeSnapshot {
+export interface SectionRuntimeSnapshot extends RecoveryClock {
+  resumeState?: string | null
   activeSectionId?: string | null
   examDeadlineUtc?: string | null
   sectionStates?: KioskSectionState[]
@@ -29,10 +31,23 @@ export function hasSectionRuntime(ticket: StudentWorkstationTicket): boolean {
   return Boolean(ticket.sections?.length && ticket.sectionStates?.length)
 }
 
+export function shiftEnd(ticket: StudentWorkstationTicket) {
+  const end = validTimestamp(ticket.endTime)
+  const ceiling = validTimestamp(ticket.shiftEndTimeUtc)
+  return ceiling !== null && (end === null || ceiling < end) ? ticket.shiftEndTimeUtc! : ticket.endTime
+}
+
+export function frozenClock(ticket: StudentWorkstationTicket, now: number) {
+  if (ticket.recoveryMode !== 'FREEZE' || !['HOLD', 'RESUME_READY'].includes(ticket.resumeState ?? '') ||
+      ticket.frozenRemainingSeconds == null) return null
+  const part = Math.max(0, Math.min(ticket.frozenRemainingSeconds, remainingSecondsUntil(shiftEnd(ticket), now)))
+  const slot = ticket.frozenRemainingSlotSeconds
+  return { part, slot: slot == null ? null : Math.max(0, Math.min(part, slot)) }
+}
+
 export function getExamDeadlineMs(ticket: StudentWorkstationTicket): number | null {
-  const sessionDeadline = validTimestamp(ticket.endTime)
+  const sessionDeadline = validTimestamp(shiftEnd(ticket))
   const examDeadline = validTimestamp(ticket.examDeadlineUtc)
-  if ((ticket.compensatedSeconds ?? 0) > 0 && examDeadline !== null) return examDeadline
   if (sessionDeadline === null) return examDeadline
   if (examDeadline === null) return sessionDeadline
   return Math.min(sessionDeadline, examDeadline)
@@ -86,7 +101,11 @@ export function getExamRemainingSeconds(ticket: StudentWorkstationTicket, nowMs:
 
 export function getSectionRemainingSeconds(ticket: StudentWorkstationTicket, nowMs: number): number {
   const active = getActiveSectionState(ticket)
-  return active ? remainingSecondsUntil(active.deadlineUtc, nowMs) : getExamRemainingSeconds(ticket, nowMs)
+  const frozen = frozenClock(ticket, nowMs)
+  if (frozen) return frozen.part
+  const exam = getExamDeadlineMs(ticket)
+  return active ? Math.min(remainingSecondsUntil(active.deadlineUtc, nowMs),
+    exam === null ? Infinity : getExamRemainingSeconds(ticket, nowMs)) : getExamRemainingSeconds(ticket, nowMs)
 }
 
 export function canRequestFollowUpForActiveSection(
@@ -135,6 +154,12 @@ export function mergeSectionRuntime(
 ): StudentWorkstationTicket {
   return {
     ...ticket,
+    resumeState: snapshot.resumeState === undefined ? ticket.resumeState : snapshot.resumeState,
+    recoveryMode: snapshot.recoveryMode === undefined ? ticket.recoveryMode : snapshot.recoveryMode,
+    checkedInAt: snapshot.checkedInAt === undefined ? ticket.checkedInAt : snapshot.checkedInAt,
+    frozenRemainingSeconds: snapshot.frozenRemainingSeconds === undefined ? ticket.frozenRemainingSeconds : snapshot.frozenRemainingSeconds,
+    frozenRemainingSlotSeconds: snapshot.frozenRemainingSlotSeconds === undefined ? ticket.frozenRemainingSlotSeconds : snapshot.frozenRemainingSlotSeconds,
+    shiftEndTimeUtc: snapshot.shiftEndTimeUtc === undefined ? ticket.shiftEndTimeUtc : snapshot.shiftEndTimeUtc,
     activeSectionId:
       snapshot.activeSectionId !== undefined
         ? snapshot.activeSectionId

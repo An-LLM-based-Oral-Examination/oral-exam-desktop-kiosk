@@ -177,9 +177,18 @@ export interface KioskMediaPreCacheItem {
   expiresAt: string
 }
 
-export interface StudentWorkstationTicket {
+export interface RecoveryClock {
+  checkedInAt?: string | null
+  recoveryMode?: string | null
+  frozenRemainingSeconds?: number | null
+  frozenRemainingSlotSeconds?: number | null
+  shiftEndTimeUtc?: string | null
+}
+
+export interface StudentWorkstationTicket extends RecoveryClock {
   requiredKioskVersion?: string
   examConfigVersion?: string
+  storageNamespace?: string | null
   resumeState?: string | null
   id: string
   shiftId: string
@@ -319,6 +328,9 @@ export type RoleplayResponseMode = 'TEXT_ONLY' | 'AUDIO_ONLY' | 'AUDIO_AND_TEXT'
 export type RoleplayPlaybackState = 'NOT_PLAYED' | 'PLAYING' | 'COMPLETED'
 
 export interface WorkstationFollowUpItem {
+  retryAttempts?: number
+  turnSubmittedAtUtc?: string | null
+  roleplayFinished?: boolean
   roleplayResponseMode?: RoleplayResponseMode
   roleplayPlaybackState?: RoleplayPlaybackState
   followUpGenerationStatus?: string | null
@@ -334,7 +346,7 @@ export interface WorkstationFollowUpItem {
   questionItemId: string | null
 }
 
-export interface OfficialExamTicketStateResponse {
+export interface OfficialExamTicketStateResponse extends RecoveryClock {
   resumeState?: string | null
   ticketId: string
   shiftId: string
@@ -536,6 +548,8 @@ export interface SubmitQuestionAnswerRequest {
 }
 
 export interface SubmitQuestionAnswerResponse {
+  retryAttempts?: number
+  followUpGenerationStatus?: string | null
   submissionId: string
   ticketId: string
   questionId: string
@@ -552,6 +566,7 @@ export interface SubmitQuestionAnswerResponse {
 export type FollowUpOutcome = 'PROCESSING' | 'GENERATED' | 'NOT_REQUIRED' | 'SYSTEM_ERROR' | 'TIME_EXPIRED'
 
 export interface OfficialExamNextFollowUpResponse {
+  retryAttempts?: number
   roleplayPlaybackState?: RoleplayPlaybackState
   outcome?: FollowUpOutcome | null
   hasMoreFollowUp: boolean
@@ -572,6 +587,7 @@ export interface SubmitResponse {
 }
 
 export interface SubmissionStatus {
+  storageNamespace?: string | null
   examConfigVersion: string | null
   requiredAnswers: unknown
   ticketId: string
