@@ -1,4 +1,4 @@
-import { useExamText, useExamMessage } from '../i18n/exam'
+import { useExamText } from '../i18n/exam'
 import { DialogTransition } from '../components/DialogTransition'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
@@ -68,7 +68,6 @@ export function PreCheckScreen({
   onReturnToSignIn,
 }: PreCheckScreenProps) {
   const t = useExamText()
-  const localize = useExamMessage()
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const [cameraActive, setCameraActive] = useState(false)
@@ -230,17 +229,13 @@ export function PreCheckScreen({
     envIssues.push(t(`Đang chạy phần mềm điều khiển từ xa: ${agent.remoteControlProcesses.join(', ')}.`, `Remote control software detected: ${agent.remoteControlProcesses.join(', ')}.`))
   }
   if (agent?.vmDetected && agent.vmIndicators.length > 0) {
-    envIssues.push(t(`Phát hiện môi trường máy ảo: ${agent.vmIndicators.join(', ')}.`, `Virtual machine detected: ${agent.vmIndicators.join(', ')}.`))
+    envIssues.push(t('Hãy dùng máy tính thật để làm bài. Nếu cần trợ giúp, hãy báo Giám thị.', 'Please use a physical computer or ask your proctor for help.'))
   }
   if (agent && agent.disallowedProcesses.length > 0) {
     envIssues.push(t(`Đang mở ứng dụng không được phép: ${agent.disallowedProcesses.join(', ')}.`, `Disallowed applications are running: ${agent.disallowedProcesses.join(', ')}.`))
   }
   if (agent?.keyboardLockdownRequested && !agent.keyboardLockdownActive) {
-    envIssues.push(
-      agent.keyboardLockdownError
-        ? t(`Không thể bật khóa bàn phím an toàn: ${agent.keyboardLockdownError}.`, `Could not lock the keyboard: ${agent.keyboardLockdownError}.`)
-        : t('Không thể bật khóa bàn phím an toàn. Hãy báo Giám thị.', 'Could not lock the keyboard. Contact your proctor.'),
-    )
+    envIssues.push(t('Chưa thể kiểm tra bàn phím. Hãy báo Giám thị.', 'Keyboard check failed. Please contact your proctor.'))
   }
 
   const enforceStrictEnv = isKioskMode && !altTabTestMode
@@ -284,19 +279,16 @@ export function PreCheckScreen({
         {cameraError ? (
           <p className="camera-error" role="alert">
             {t('Không thể sử dụng camera. Hãy kiểm tra quyền camera hoặc báo Giám thị.', 'Camera unavailable. Check camera permissions or contact your proctor.')}
-            <span className="camera-error-detail">{localize(cameraError)}</span>
           </p>
         ) : null}
         {photoUploadError ? (
           <p className="camera-error" role="alert">
             {t('Chưa thể lưu ảnh. Hãy thử lại hoặc chụp lại.', 'Could not save the photo. Try again or take another photo.')}
-            <span className="camera-error-detail">{localize(photoUploadError)}</span>
           </p>
         ) : null}
         {directVerificationError ? (
           <p className="camera-error" role="alert">
             {t('Chưa thể gửi yêu cầu đối chiếu trực tiếp. Hãy thử lại hoặc báo Giám thị.', 'Could not request in-person verification. Try again or contact your proctor.')}
-            <span className="camera-error-detail">{localize(directVerificationError)}</span>
           </p>
         ) : null}
         {directVerificationPending ? <p className="camera-fallback" role="status">{t('Đang chờ Giám thị xác nhận đối chiếu trực tiếp…', 'Waiting for your proctor to verify your identity…')}</p> : null}

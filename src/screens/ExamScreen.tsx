@@ -119,7 +119,7 @@ function formatRecordingTimer(totalSeconds: number): string {
 }
 
 export function ExamScreen({
-  dialogueApi, onVoiceStart, onVoiceEnd, onFinishConversation, noiseFloor,
+  dialogueApi, onVoiceStart, onVoiceEnd, onFinishConversation, onRetryConversation, onAudioSettled, noiseFloor,
   conversation,
   ticket,
   studentName = '',
@@ -262,6 +262,7 @@ export function ExamScreen({
   const onSaveWritingLocalRef = useRef(onSaveWritingLocal)
   const onSaveWritingRef = useRef(onSaveWriting)
   const onWritingTextChangeRef = useRef(onWritingTextChange)
+  const [failedPrompt, setFailedPrompt] = useState<string>()
   const [playingMedia, setPlayingMedia] = useState(false)
 
   useEffect(() => {
@@ -783,12 +784,17 @@ export function ExamScreen({
                 </div>
 
                 {!audioOnly && activeSubItem?.promptTtsAudioKey && onPlayItemAudio &&
-                  <button type="button" className="btn btn-secondary" disabled={playingMedia || itemSelectionBusy}
+                  <button type="button" className="btn btn-secondary" disabled={playingMedia || itemSelectionBusy || remainingAudioPlays === 0}
                     onClick={async () => {
+                      if (remainingAudioPlays === 0) return
+                      setFailedPrompt(undefined)
                       setPlayingMedia(true)
                       try { await onPlayItemAudio(activeSubItem) }
+                      catch { setFailedPrompt(activeSubItem.id) }
                       finally { setPlayingMedia(false) }
                     }}>{t('Nghe câu hỏi', 'Play question')}</button>}
+                {failedPrompt && failedPrompt === activeSubItem?.id &&
+                  <p role="alert">{t('Không thể phát âm thanh. Vui lòng báo Giám thị.', 'Unable to play audio. Please contact your proctor.')}</p>}
                 {audioOnly && !audioKey && <p role="alert">{t('Thiếu âm thanh câu hỏi.', 'Question audio is missing.')}</p>}
                 {hasStimulusPanel ? (
                   <QuestionStimulusPanel
@@ -868,6 +874,7 @@ export function ExamScreen({
             <TimedRoleplay key={ticket.id + ':' + question.questionId}
               dialogueApi={dialogueApi} onVoiceStart={onVoiceStart} onVoiceEnd={onVoiceEnd}
               onFinishConversation={onFinishConversation} noiseFloor={noiseFloor}
+              onRetryConversation={onRetryConversation} onAudioSettled={onAudioSettled}
               ticketId={ticket.id} questionId={question.questionId} mode={question.roleplayResponseMode}
               role={presentation.examinerRole ?? roleCard.aiRole ?? t('Giám khảo AI', 'AI examiner')}
               session={conversation} reply={activeFollowUp} stream={recordingStream}
@@ -1213,10 +1220,8 @@ export function ExamScreen({
                   const mode = submitConfirmMode
                   setSubmitConfirmMode(null)
                   if (mode === 'submit') void onSubmit(false)
-                  else if (mode === 'final-section' && finishesExam) {
-                    if (strictSlotId && onAdvanceSlot) void onAdvanceSlot(needsAdvanceWarning)
-                    else void onAdvanceSection?.(needsAdvanceWarning)
-                  }
+                  // Finalize per turn. The server closes the last Slot and Part atomically with submission.
+                  else if (mode === 'final-section' && finishesExam) void onSubmit(true)
                 }}
               >
                 {conversation?.interrupted ? t('Vẫn kết thúc', 'Finish anyway') : t('Xác nhận nộp bài', 'Confirm submission')}

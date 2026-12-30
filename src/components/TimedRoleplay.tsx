@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ApiClient } from '../services/api'
+import { ApiProblemError } from '../services/api'
 import type { useRoleplaySession } from '../hooks/useRoleplaySession'
 import { playbackDecision } from '../services/roleplay-journal'
 import { useExamText } from '../i18n/exam'
@@ -8,11 +9,16 @@ import type { RoleplayResponseMode } from '../types/official-exam.types'
 import { captionAt, VoiceGate, WAIT_FOR_REPLY_MS } from '../utils/roleplay-turn'
 import { ExamIcon } from './ExamIcon'
 
+// Two TTS attempts, storage and download start only after the text has arrived.
+const DUAL_AUDIO_WAIT_MS = 21_000
+
 export interface DialogueActions {
   dialogueApi?: Pick<ApiClient, 'roleplayAudio' | 'roleplayPlayback'>
   onVoiceStart?: (delayed: MediaStream) => Promise<boolean>
   onVoiceEnd?: () => void
   onFinishConversation?: () => Promise<void>
+  onRetryConversation?: () => void
+  onAudioSettled?: (submissionId: string) => void
   noiseFloor?: number
 }
 
@@ -46,6 +52,8 @@ export function TimedRoleplay(props: Props) {
   const phase = session?.phase
   const finished = props.finished || phase === 'complete'
   const unavailable = phase === 'review' || phase === 'unavailable'
+  const attempts = session?.failedReply?.retryAttempts
+  const canRetry = !!props.onRetryConversation && (attempts === 0 || attempts === 1)
   const waiting = !!session?.waiting
   const locked = !!session?.isOpen(questionId)
   const active = started && !paused && !expired && !finished && !confirming && !waiting && !unavailable && !saving && (!disabled || recording)
@@ -60,11 +68,19 @@ export function TimedRoleplay(props: Props) {
     let current = true
     void playbackDecision(ticketId, id).then(async state => {
       if (!current || state !== 'completed') return
-      await api.roleplayPlayback(ticketId, id, 'COMPLETED')
-      await playbackDecision(ticketId, id, 'received')
+      // Approved recovery can reset an interrupted PLAYING acknowledgement.
+      // Restore the sequence without requesting or playing the audio again.
+      if (reply?.roleplayPlaybackState === 'NOT_PLAYED') {
+        await api.roleplayPlayback(ticketId, id, 'PLAYING')
+        if (!current) return
+      }
+      if (reply?.roleplayPlaybackState !== 'COMPLETED') {
+        await api.roleplayPlayback(ticketId, id, 'COMPLETED')
+      }
+      if (current) await playbackDecision(ticketId, id, 'received')
     }).catch(() => undefined)
     return () => { current = false }
-  }, [ticketId, id, api, online, mode, expired, finished])
+  }, [ticketId, id, api, online, mode, expired, finished, reply?.roleplayPlaybackState])
   useEffect(() => {
     if (confirming && !expired) dialog.current?.showModal()
     else dialog.current?.close()
@@ -130,7 +146,7 @@ export function TimedRoleplay(props: Props) {
   useEffect(() => {
     if (!active || !needsReply || !id || !api || !reply || failed) return
     const ac = new AbortController()
-    const deadline = (session?.sealedAt ?? Date.now()) + WAIT_FOR_REPLY_MS
+    const deadline = Date.now() + DUAL_AUDIO_WAIT_MS
     const allowTextFallback = mode === 'AUDIO_AND_TEXT' && !replay
     let fallbackTimer: number | undefined
     let ctx: AudioContext | undefined
@@ -148,8 +164,8 @@ export function TimedRoleplay(props: Props) {
       setPlaying(false)
       mark('listening')
     }
-    // Fetch, decoding and acknowledgement of PLAYING share the original
-    // deadline. A late acknowledgement must never start audio over a new turn.
+    // Fetch, decode and PLAYING share one deadline per reply. A delayed AI
+    // response must not skip synthesis or start audio over a later turn.
     const useText = () => {
       if (!live()) return
       audioCache.current = null
@@ -181,8 +197,12 @@ export function TimedRoleplay(props: Props) {
       if (!clip) {
         const signal = mode === 'AUDIO_ONLY' ? AbortSignal.any([ac.signal, AbortSignal.timeout(WAIT_FOR_REPLY_MS)]) : ac.signal
         const file = await api.roleplayAudio(ticketId, id, signal).catch(async error => {
-          if (mode !== 'AUDIO_ONLY' || signal.aborted || !live()) throw error
+          const transient = error instanceof TypeError || (error instanceof ApiProblemError &&
+            [0, 408, 429, 500, 502, 503, 504].includes(error.status))
+          if (!transient || signal.aborted || !live()) throw error
           return api.roleplayAudio(ticketId, id, signal)
+        }).finally(() => {
+          if (live() && allowTextFallback) latest.current.onAudioSettled?.(id)
         })
         if (!live()) return
         if (file.playbackState === 'COMPLETED' && !replay) { done(); return }
@@ -223,9 +243,11 @@ export function TimedRoleplay(props: Props) {
       tick()
     }
     if (allowTextFallback) fallbackTimer = window.setTimeout(useText, Math.max(0, deadline - Date.now()))
-    void play().catch(() => {
+    void play().catch(error => {
       if (!live()) return
-      if (mode === 'AUDIO_AND_TEXT') useText()
+      const denied = error instanceof ApiProblemError && [401, 403, 409].includes(error.status) &&
+        ![error.message, error.problem.errorCode].some(value => value?.includes('ROLEPLAY_AUDIO_UNAVAILABLE'))
+      if (mode === 'AUDIO_AND_TEXT' && !denied) useText()
       else { setFailed(true); setPlaying(false); mark('unavailable') }
     })
     return () => {
@@ -261,11 +283,21 @@ export function TimedRoleplay(props: Props) {
           <i key={i} style={{ height: 5 + 42 * factor * level }} />)}</span>}
       {status}
     </div>
-    {unavailable && <p role="status">{t('Câu trả lời đã được giữ lại. Bạn có thể chuyển bài.', 'Your answer is saved. You may switch tasks.')}</p>}
-    {waiting && session?.interrupted && <p role="status">{t('Bạn có thể tạm chuyển bài và quay lại sau.', 'You can switch tasks and return later.')}</p>}
+    {unavailable && !failed && <p role="status">{canRetry
+      ? t('Câu trả lời đã được lưu. Hãy thử lại để nhận phản hồi.', 'Your answer is saved. Try again to get a response.')
+      : attempts === 2
+        ? t('Câu trả lời đã được lưu. Bạn có thể kết thúc hội thoại để tiếp tục làm bài.',
+          'Your answer is saved. You can finish the conversation and continue your exam.')
+        : t('Hãy kết thúc hội thoại để chuyển bài.', 'Finish the conversation to switch tasks.')}</p>}
+    {waiting && session?.interrupted && <p role="status">{session.longWait
+      ? t('Bạn có thể tiếp tục chờ hoặc kết thúc hội thoại.', 'You can keep waiting or finish the conversation.')
+      : t('Phản hồi đang mất nhiều thời gian hơn bình thường.', 'The reply is taking longer than usual.')}</p>}
     {error && <p role="alert">{t('Không thể tiếp tục. Vui lòng thử lại.', 'Unable to continue. Please retry.')}</p>}
     <div className="dialogue-actions">
-      {failed ? <button type="button" className="btn btn-secondary" disabled={!online || disabled} onClick={() => {
+      {canRetry ? <button type="button" className="practice-primary-btn" disabled={!online || disabled || saving || confirming || recording} onClick={() => {
+        setStarted(true); setPaused(false); setError(false); props.onRetryConversation?.()
+      }}>{t('Thử lại', 'Try again')}</button> :
+      failed ? <button type="button" className="btn btn-secondary" disabled={!online || disabled} onClick={() => {
         setFailed(false); session?.mark(questionId, reply?.followUpIndex ?? 0, 'ready')
       }}>{t('Thử lại', 'Retry')}</button> :
         !started && !waiting && !unavailable || paused ? <button type="button" className="practice-primary-btn" disabled={!online || disabled || !stream}
@@ -275,7 +307,7 @@ export function TimedRoleplay(props: Props) {
       {canReplay && <button type="button" className="btn btn-secondary" onClick={() => setReplay(true)}>{t('Nghe lại', 'Replay')}</button>}
       {canFinish && <button type="button" className="btn btn-secondary" onClick={() => setConfirming(true)}>{t('Kết thúc hội thoại', 'Finish conversation')}</button>}
     </div>
-    <dialog ref={dialog} className="section-modal" aria-label={t('Kết thúc hội thoại?', 'Finish conversation?')} onCancel={() => setConfirming(false)}>
+    <dialog ref={dialog} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }} className="section-modal" aria-label={t('Kết thúc hội thoại?', 'Finish conversation?')} onCancel={() => setConfirming(false)}>
       <h2>{t('Kết thúc hội thoại?', 'Finish conversation?')}</h2>
       <p>{locked
         ? t('Sau khi kết thúc, bạn không thể quay lại hoặc ghi thêm câu trả lời. Các câu đã ghi sẽ được giữ lại.',
