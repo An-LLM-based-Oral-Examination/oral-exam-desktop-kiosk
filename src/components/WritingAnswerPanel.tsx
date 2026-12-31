@@ -18,8 +18,7 @@ interface WritingAnswerPanelProps {
   finalizing: boolean
   submitted: boolean
   sealed?: boolean
-  syncState?: 'local' | 'syncing' | 'synced'
-  saveMessage?: string
+  feedback?: { kind: 'saved' | 'error', message: string }
   savingLocal?: boolean
   onSaveLocal?: () => void
   recovering?: boolean
@@ -29,7 +28,7 @@ interface WritingAnswerPanelProps {
   onSubmit: () => void
 }
 
-export function WritingAnswerPanel({ historyManager, historyKey = '', value, authoringConfigJson, transitioning, busy, finalizing, submitted, sealed = false, syncState = 'local', saveMessage = '', savingLocal = false, onSaveLocal, recovering = false, recoveryFailed = false, onRetryRecovery, onChange, onSubmit }: WritingAnswerPanelProps) {
+export function WritingAnswerPanel({ historyManager, historyKey = '', value, authoringConfigJson, transitioning, busy, finalizing, submitted, sealed = false, feedback, savingLocal = false, onSaveLocal, recovering = false, recoveryFailed = false, onRetryRecovery, onChange, onSubmit }: WritingAnswerPanelProps) {
   const t = useExamText()
   const editor = useRef<HTMLTextAreaElement>(null)
   const [fallback] = useState(() => new WritingHistoryManager())
@@ -149,10 +148,7 @@ export function WritingAnswerPanel({ historyManager, historyKey = '', value, aut
         {sealed && !submitted && !recovering && !recoveryFailed && <p role="status">
           {t('Bài viết đã lưu. Bạn có thể tiếp tục.', 'Essay saved. You can continue.')}
         </p>}
-        {editingDraft && saveMessage ? <p role="status" aria-live="polite">{saveMessage}</p> : null}
-        {editingDraft && (value.trim() || syncState !== "local") ? <p className={`exam-writing-sync is-${syncState}`} role="status">
-          <span aria-hidden="true" />{syncState === 'synced' ? t('Bản nháp đã được đồng bộ.', 'Draft synced.') : syncState === 'syncing' ? t('Đang đồng bộ bản nháp…', 'Syncing draft…') : value.trim() ? t('Bản nháp có thay đổi chưa đồng bộ.', 'Your draft has unsynced changes.') : ''}
-        </p> : null}
+        {editingDraft && feedback && <p role={feedback.kind === 'error' ? 'alert' : 'status'}>{feedback.message}</p>}
       </div>
     </div>
   )

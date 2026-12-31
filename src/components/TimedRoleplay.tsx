@@ -264,7 +264,9 @@ export function TimedRoleplay(props: Props) {
   </div>
   const canFinish = (started || locked) && !speech && !recording && !playing && !disabled && !saving
   const canReplay = mode === 'AUDIO_AND_TEXT' && id && heard === id && audioCache.current?.id === id && listening && !speech
-  const status = playing ? t('Đang nói', 'Speaking') : waiting || (active && needsReply && !failed)
+  const thinking = online && !playing && !paused && !confirming && !saving && !failed && !error &&
+    !unavailable && !session?.interrupted && (waiting || (active && needsReply && !replay))
+  const status = playing ? t('Đang nói', 'Speaking') : thinking
     ? t('Đang suy nghĩ', 'Thinking') : paused ? t('Đã tạm dừng', 'Paused')
     : !online && !speech ? t('Đang chờ kết nối', 'Waiting for connection')
     : listening ? t('Đang lắng nghe', 'Listening') : t('Hội thoại', 'Conversation')
@@ -278,7 +280,8 @@ export function TimedRoleplay(props: Props) {
         : t('Phản hồi hiển thị bằng chữ.', 'The AI will respond in text.')}</p> : null}
     {text && mode !== 'AUDIO_ONLY' && <p className="role-turn">{text}</p>}
     <div className="dialogue-indicator" role="status">
-      {speech && silence > 0.04 ? <span className="dialogue-ring" style={{ background: `conic-gradient(#1966c7 ${silence * 360}deg, #deebfa 0deg)` }} />
+      {thinking ? <span className="dialogue-thinking" aria-hidden="true"><i /><i /><i /></span>
+        : speech && silence > 0.04 ? <span className="dialogue-ring" style={{ background: `conic-gradient(#1966c7 ${silence * 360}deg, #deebfa 0deg)` }} />
         : <span className="dialogue-level" aria-hidden>{[0.4, 0.7, 1, 0.7, 0.4].map((factor, i) =>
           <i key={i} style={{ height: 5 + 42 * factor * level }} />)}</span>}
       {status}

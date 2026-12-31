@@ -133,7 +133,7 @@ export function QuestionStimulusPanel({ playbackId, onCommitMediaPlay, remaining
           ? t('Đang trong thời gian chuẩn bị đọc ngữ liệu.', 'You can listen after the preparation time ends.')
           : code === 'AUDIO_PLAY_LIMIT_EXCEEDED'
             ? t('Bạn đã dùng hết lượt nghe cho câu hỏi này.', 'You have used all available plays for this question.')
-            : t('Chưa thể phát âm thanh. Hãy kiểm tra kết nối hoặc báo Giám thị.', 'Could not confirm playback. Check your connection or contact the proctor.'))
+            : t('Chưa thể phát âm thanh. Hãy thử lại hoặc báo Giám thị.', 'Audio is unavailable. Please try again or tell your proctor.'))
         return
       }
       if (!aliveRef.current || audioRef.current !== audio || audio.error) return
@@ -172,10 +172,10 @@ export function QuestionStimulusPanel({ playbackId, onCommitMediaPlay, remaining
             <strong>{state === 'loading' ? t('Đang chuẩn bị âm thanh…', 'Loading audio…') : state === 'playing' ? t('Đang phát âm thanh', 'Playing audio') : state === 'paused' ? t('Đã tạm dừng', 'Paused') : t('Âm thanh câu hỏi', 'Question audio')}</strong>
             <div className="exam-audio-timeline"><span>{formatTime(elapsed)}</span><div className="exam-audio-track" role="progressbar" aria-label={t('Tiến độ âm thanh', 'Playback progress')} aria-valuemin={0} aria-valuemax={Math.floor(duration)} aria-valuenow={Math.min(Math.floor(elapsed), Math.floor(duration))}><div style={{ width: `${duration > 0 ? Math.min(100, elapsed / duration * 100) : 0}%` }} /></div><span>{duration > 0 ? formatTime(duration) : '--:--'}</span></div>
             {remainingPlays != null && maxPlays != null && <small>{t(`Còn ${remainingPlays}/${maxPlays} lượt nghe`, `${remainingPlays}/${maxPlays} plays left`)}</small>}
-            {audioError ? <p role="alert">{audioError}</p> : null}
           </div>
         </div>
       ) : null}
+      {hasAudio && audioError ? <p className="exam-audio-message" role="alert">{audioError}</p> : null}
       {sortedItems.length > 0 ? (
         <div className="v41-item-list" aria-label={t('Các câu hỏi con', 'Questions')}>
           {sortedItems.map((item) => {
