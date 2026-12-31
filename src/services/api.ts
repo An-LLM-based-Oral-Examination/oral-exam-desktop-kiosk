@@ -23,6 +23,7 @@ import type {
   CompleteTicketSlotRequest,
   CompleteTicketSlotResponse,
   ConsumeSlotAudioPlayResponse,
+  OfflineAudioResponse,
   CheckInPhotoUrlResponse,
   DirectCheckInVerificationResponse,
   ExamAnswer,
@@ -770,6 +771,14 @@ export class ApiClient {
       { method: 'POST', body: request },
     )
     return normalizeCompleteTicketSlotResponse(unwrap<unknown>(payload))
+  }
+
+  async syncOfflineAudio(ticketId: string, leaseId: string, plays: { slotId: string; audioPlayCount: number }[]): Promise<OfflineAudioResponse> {
+    const payload = await this.request<unknown>(
+      `/official-exams/tickets/${encodeURIComponent(ticketId)}/offline-audio`,
+      { method: 'POST', body: { leaseId, plays }, signal: AbortSignal.timeout(10000) },
+    )
+    return unwrap<OfflineAudioResponse>(payload)
   }
 
   async consumeSlotAudioPlay(

@@ -633,9 +633,9 @@ export async function accessStudyCache(ticketId: string, sectionId: string | nul
   return accessTicketCache(ticketId, 'study-v1', sectionId, value)
 }
 
-export async function accessTicketCache(ticketId: string, kind: 'study-v1' | 'roleplay-v1', scope: string | null, value?: string) {
+export async function accessTicketCache(ticketId: string, kind: 'study-v1' | 'roleplay-v1' | 'slot-audio-v1', scope: string | null, value?: string, databaseScope?: string) {
   const id = JSON.stringify([kind, ticketId, scope])
-  const db = await openDatabase()
+  const db = await openDatabase(databaseScope)
   try {
     const key = await getEncryptionKey(db)
     const additionalData = new TextEncoder().encode(id)
@@ -652,13 +652,21 @@ export async function accessTicketCache(ticketId: string, kind: 'study-v1' | 'ro
   } finally { db.close() }
 }
 
-export async function saveMediaCacheEntry(entry: LocalMediaCacheEntry): Promise<void> {
+// Bind the payload to its encrypted metadata. Older V3 entries have no digest.
+async function mediaDigest(bytes: ArrayBuffer) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return btoa(String.fromCharCode(...new Uint8Array(digest)))
+}
+
+export async function saveMediaCacheEntry(entry: LocalMediaCacheEntry, scope = currentAttemptScope()): Promise<void> {
   if (!crypto?.subtle || typeof indexedDB === 'undefined') throw new Error('Môi trường không hỗ trợ bộ nhớ media mã hóa.')
-  const database = await openDatabase()
+  const database = await openDatabase(scope)
   try {
     const key = await getEncryptionKey(database)
     const { data, ...metadata } = entry
-    const encryptedMetadata = await encryptBytes(key, new TextEncoder().encode(JSON.stringify(metadata)))
+    const encryptedMetadata = await encryptBytes(key, new TextEncoder().encode(JSON.stringify({
+      ...metadata, digest: await mediaDigest(data),
+    })))
     const encryptedData = await encryptBytes(key, data)
     const record: EncryptedMediaRecord = {
       id: buildMediaCacheKey(entry.ticketId, entry.objectKey),
@@ -675,16 +683,17 @@ export async function saveMediaCacheEntry(entry: LocalMediaCacheEntry): Promise<
   }
 }
 
-export async function loadMediaCacheEntry(ticketId: string, objectKey: string): Promise<LocalMediaCacheEntry | null> {
+export async function loadMediaCacheEntry(ticketId: string, objectKey: string, scope = currentAttemptScope()): Promise<LocalMediaCacheEntry | null> {
   if (!crypto?.subtle || typeof indexedDB === 'undefined') return null
-  const database = await openDatabase()
+  const database = await openDatabase(scope)
   try {
     const record = await idbGet<EncryptedMediaRecord>(database, mediaCacheStoreName, buildMediaCacheKey(ticketId, objectKey))
     if (!record) return null
     const key = await getEncryptionKey(database)
     const metadataBytes = await decryptBytes(key, record.metadataIv, record.metadataCiphertext)
     const data = await decryptBytes(key, record.dataIv, record.dataCiphertext)
-    const metadata = JSON.parse(new TextDecoder().decode(metadataBytes)) as Omit<LocalMediaCacheEntry, 'data'>
+    const metadata = JSON.parse(new TextDecoder().decode(metadataBytes)) as Omit<LocalMediaCacheEntry, 'data'> & { digest?: string }
+    if (!data.byteLength || (metadata.digest !== undefined && metadata.digest !== await mediaDigest(data))) return null
     return metadata.ticketId === ticketId && metadata.objectKey === objectKey ? { ...metadata, data } : null
   } catch {
     return null

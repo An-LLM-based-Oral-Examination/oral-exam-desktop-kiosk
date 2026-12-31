@@ -62,6 +62,8 @@ import {
   flushPendingTurnDraftsQueue,
 } from './services/turn-sync'
 import { createCachedMediaObjectUrl, ensurePrivateMediaCached, loadCachedMediaBlob } from './services/media-cache'
+import { mayPlayOffline, OfflineAudio } from './services/offline-audio'
+import type { OfflineAudioCounter } from './types/official-exam.types'
 import { startEvidenceAudioRecorder, recordingAnswerScopeKey, RECORDING_EVIDENCE_FAILURE_MESSAGE } from './services/evidence-audio-recorder'
 import type { EvidenceAudioRecorder } from './services/evidence-audio-recorder'
 import { awaitResume, latestInterruption, replacementForInterruption, type ResumeView } from './services/session-resume'
@@ -358,37 +360,44 @@ function App() {
       setMediaCacheState('idle')
       return
     }
+    if (screen === 'exam' && (!isOnline || !apiConnected)) return
     let cancelled = false
     setMediaCacheState('caching')
     const run = async () => {
-      let media = ticket.mediaPreCache ?? []
+      const media = ticket.mediaPreCache ?? []
+      const keys = new Set(ticket.questions.flatMap(q => [q.audioObjectKey, ...(q.items ?? []).map(i => i.promptTtsAudioKey)])
+        .filter((key): key is string => !!key))
+      let refresh = false
       try {
-        if (!media.length) {
-          const needsMedia = ticket.questions.some(q => q.audioObjectKey || q.items?.some(i => i.promptTtsAudioKey))
-          if (needsMedia) {
-            media = (await apiClient.refreshMediaUrls(ticket.id)).mediaPreCache
-            if (!media.length) throw new Error('Chưa có dữ liệu âm thanh của đề thi.')
-          }
-        }
         await ensurePrivateMediaCached(ticket.id, media)
       } catch (cacheError) {
         const status = Number((cacheError as { status?: unknown })?.status ?? 0)
         if (status !== 401 && status !== 403) throw cacheError
+        refresh = true
+      }
+      // Keep all usable media even if the server supplied only part of the manifest.
+      for (const key of keys) {
+        if (!media.some(item => item.objectKey === key) && !await loadCachedMediaBlob(ticket.id, key)) refresh = true
+      }
+      if (refresh && !cancelled) {
         const refreshed = await apiClient.refreshMediaUrls(ticket.id)
-        media = refreshed.mediaPreCache
-        await ensurePrivateMediaCached(ticket.id, media)
-        if (!cancelled) setTicket((current) => current?.id === ticket.id ? { ...current, mediaPreCache: media } : current)
+        if (cancelled) return
+        await ensurePrivateMediaCached(ticket.id, refreshed.mediaPreCache)
+        for (const key of keys) {
+          if (!await loadCachedMediaBlob(ticket.id, key)) throw new Error('Chưa có dữ liệu âm thanh của đề thi.')
+        }
       }
       if (!cancelled) setMediaCacheState('ready')
     }
     void run().catch((cacheError) => {
       if (cancelled) return
-      if (screen === 'exam') return // The active player retries on demand without interrupting another task.
       setMediaCacheState('error')
-      setError(`Không thể tải trước dữ liệu âm thanh của đề thi: ${errorMessage(cacheError)}`)
+      if (screen === 'exam') return // The active player retries on demand without interrupting another task.
+      if (cacheError instanceof Error && cacheError.name === 'AbortError') return
+      setError(t('Chưa tải được âm thanh. Vui lòng thử lại.', 'Audio is unavailable. Please try again.'))
     })
     return () => { cancelled = true }
-  }, [apiClient, screen, ticket?.id, ticket?.examStartedAt, ticket?.resumeState, ticket?.isExamPublished, ticket?.questions.length, ticket?.mediaPreCache, mediaCacheRetryToken])
+  }, [apiClient, screen, ticket?.id, ticket?.examStartedAt, ticket?.resumeState, ticket?.isExamPublished, ticket?.questions.length, ticket?.mediaPreCache, mediaCacheRetryToken, isOnline, apiConnected])
 
   const sectionSession = useMemo(() => ({
     paused: new Map<string, HTMLAudioElement>(),
@@ -543,6 +552,36 @@ function App() {
   const byodConflictRef = useRef(false)
   const screenRef = useRef<ScreenId>('sign-in')
   const examTerminatedRef = useRef(false)
+
+  const [audioCounts, setAudioCounts] = useState<{ ticketId: string; slots: OfflineAudioCounter[] } | null>(null)
+  const audioTicketId = (screen === 'exam' || screen === 'lobby') && ticket?.examStartedAt &&
+    ticket.status === 'IN_PROGRESS' && (!ticket.resumeState || ticket.resumeState === 'ACTIVE') &&
+    ticket.questions.some(q => q.audioObjectKey && shouldConsumeSlotAudioPlay(
+      resolveEffectiveSlotMaxAudioPlays(ticket.slotStates?.find(s => s.slotId === q.structureSlotId), q)))
+    ? ticket.id : null
+  const audioDevice = audioTicketId ? apiClient.getDeviceId() : null
+  // Never issue a local permit without cross-window serialization. Older clients
+  // can still ask the Backend to authorize each online play individually.
+  const audioQuota = useMemo(() => audioTicketId && audioDevice && navigator.locks
+    ? new OfflineAudio(audioTicketId, audioDevice, apiClient, slots => {
+      if (ticketRef.current?.id === audioTicketId && !examTerminatedRef.current) {
+        setAudioCounts({ ticketId: audioTicketId, slots })
+      }
+    }) : null, [audioTicketId, audioDevice, apiClient])
+
+  useEffect(() => {
+    if (!audioQuota) return
+    // Offline playback uses committed local counts. Reconnect retries independently of
+    // the current part; listening failures must never stall submission of answers.
+    const run = () => { void audioQuota.sync().catch(() => undefined) }
+    if (!isOnline || !apiConnected) {
+      void audioQuota.restore().catch(() => undefined)
+      return
+    }
+    run()
+    const timer = window.setInterval(run, 15000)
+    return () => window.clearInterval(timer)
+  }, [audioQuota, isOnline, apiConnected])
 
   useEffect(() => {
     ticketRef.current = ticket
@@ -4619,6 +4658,7 @@ function App() {
         objectUrl = await createCachedMediaObjectUrl(startTicketId, objectKey)
       } catch {
         try {
+          if (!navigator.onLine) throw new TypeError('Offline')
           const refreshed = await apiClient.refreshMediaUrls(startTicketId)
           const item = refreshed.mediaPreCache.find((media) => media.objectKey === objectKey)
           if (!item) throw new Error('Không tìm thấy âm thanh của câu hỏi.')
@@ -4661,7 +4701,7 @@ function App() {
     }
   }
 
-  async function commitExamMediaPlay(_objectKey: string): Promise<void> {
+  async function commitExamMediaPlay(objectKey: string): Promise<void> {
     const currentTicket = ticketRef.current
     if (!currentTicket) {
       throw new Error('Không xác định được vé thi hiện tại.')
@@ -4706,7 +4746,17 @@ function App() {
       ticketRef.current.activeSlotId !== startActiveSlotId
 
     try {
-      const counter = await apiClient.consumeSlotAudioPlay(
+      const shared = activeQuestion?.audioObjectKey === objectKey ||
+        activeQuestion?.items?.some(item => (item.promptTtsAudioKey ?? item.id) === objectKey)
+      const current = () => !isStaleNow() && !submitInFlightRef.current && !sectionTransitionInFlightRef.current &&
+        !!ticketRef.current && mayPlayOffline(ticketRef.current, activeQuestion, targetSlotId, serverNow())
+      const local = shared && audioQuota && effectiveMaxAudioPlays != null
+        ? await audioQuota.consume(targetSlotId, effectiveMaxAudioPlays, activeSlotState?.audioPlayCount, current)
+        : null
+      if (local && connectedRef.current) void audioQuota?.sync().catch(() => undefined)
+      if (isStaleNow() || (local && !current())) throw new DOMException('Playback scope changed', 'AbortError')
+      if (!local && !navigator.onLine) throw new TypeError('Offline')
+      const counter = local ?? await apiClient.consumeSlotAudioPlay(
         startTicketId,
         targetSlotId,
         undefined,
@@ -5947,6 +5997,9 @@ function App() {
         setSavedFinal(pendingFinal.current.revision)
         if (navigator.onLine === false) throw new TypeError('Offline')
       }
+      if (audioQuota && connectedRef.current && activeTicket.id === audioTicketId) {
+        void audioQuota.sync().catch(() => undefined)
+      }
       if (isOnline && (waitingSince || allowIncomplete)) await reportPending(activeTicket)
       if (deferredSections.current.size) await replayParts(activeTicket)
       await flushActiveWritingDraftBeforeTransition(activeTicket, allowIncomplete, 'ticket')
@@ -6629,6 +6682,7 @@ function App() {
                   sealedWriting={sealedWriting.has(buildWritingDraftKey(ticket.id, currentQuestion.questionId, activeQuestionItemId))}
                   writingTransition={!!frozen || switchingQuestion.current || sectionTransitionInFlightRef.current || submitInFlightRef.current}
                   onSelectQuestion={selectSectionQuestion}
+                  offlineAudioCounts={audioCounts?.ticketId === ticket.id ? audioCounts.slots : undefined}
                   ticket={ticket}
                   studentName={studentName}
                   studentCode={studentCode}
@@ -6683,15 +6737,7 @@ function App() {
                       if (playError instanceof Error && playError.name === 'AbortError') {
                         return undefined
                       }
-                      if (screenRef.current === 'exam') {
-                        setError(
-                          isAudioPlayLimitExceededError(playError)
-                            ? 'Đã hết lượt nghe âm thanh cho bài này.'
-                            : playError instanceof TypeError
-                              ? 'Chưa xác nhận được lượt nghe. Vui lòng kiểm tra kết nối và nhấn nghe lại.'
-                              : toStudentMessage(errorMessage(playError)),
-                        )
-                      }
+                      if (screenRef.current === 'exam') throw playError
                       return undefined
                     }
                   }}
@@ -6712,15 +6758,8 @@ function App() {
                         lockWithReason('SERVER_LOCKED', lockMessage)
                         throw new Error(lockMessage)
                       }
-                      const studentMessage = isAudioPlayLimitExceededError(commitError)
-                        ? 'Đã hết lượt nghe âm thanh cho bài này.'
-                        : commitError instanceof TypeError
-                          ? 'Chưa xác nhận được lượt nghe. Vui lòng kiểm tra kết nối và nhấn nghe lại.'
-                          : toStudentMessage(errorMessage(commitError))
-                      if (screenRef.current === 'exam') {
-                        setError(studentMessage)
-                      }
-                      throw new Error(studentMessage)
+                      // The player renders one localized message below its controls.
+                      throw commitError
                     }
                   }}
                   onPlayItemAudio={playItemPromptAudio}

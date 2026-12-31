@@ -504,6 +504,20 @@
 .dialogue-actions, .dialogue-level { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; }
 .dialogue-indicator { display: grid; justify-items: center; gap: 6px; color: #1457a9; font-weight: 700; }
 .dialogue-level { height: 52px; gap: 5px; }
+.dialogue-thinking {
+  display: flex; align-items: center; gap: 7px; padding: 0 20px; box-sizing: border-box;
+  height: 52px; border: 1px solid #bcd8fa; border-radius: 4px 20px 20px; background: white;
+}
+.dialogue-thinking i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .dialogue-thinking i { animation: dialogue-bounce 1.2s ease-in-out infinite; }
+  .dialogue-thinking i:nth-child(2) { animation-delay: 150ms; }
+  .dialogue-thinking i:nth-child(3) { animation-delay: 300ms; }
+  @keyframes dialogue-bounce {
+    0%, 40%, 100% { transform: translateY(0); }
+    20% { transform: translateY(-6px); }
+  }
+}
 .dialogue-level i { border-radius: 8px; width: 6px; background: #1966c7; transition: height 70ms linear; }
 .dialogue-ring { width: 52px; height: 52px; border-radius: 50%; mask: radial-gradient(circle, transparent 54%, black 56%); }
 .timed-dialogue dialog::backdrop { background: #102b5473; backdrop-filter: blur(5px); }
@@ -751,7 +765,6 @@
 .essay-feedback { height: 44px; color: #405d81; }
 .essay-feedback [role=alert] { display: flex; align-items: center; gap: 8px; color: #952537; }
 .essay-feedback [role=alert] button { flex: none; }
-.exam-writing-sync.is-synced { color: #076049; }
 .practice-exam-shell .practice-voice-stage { gap: 6px; max-width: 100%; }
 .voice-policy, .voice-feedback { width: 100%; justify-items: center; }
 .voice-policy { height: 40px; }
@@ -776,14 +789,14 @@
   grid-template-rows: 36px auto;
   align-items: center;
 }
-.exam-audio-details > strong, .exam-audio-details > [role=alert] {
+.exam-audio-details > strong {
   grid-area: 1 / 1;
   line-height: 18px;
   max-height: 36px;
   overflow: auto;
   overflow-wrap: anywhere;
 }
-.exam-audio-details:has([role=alert]) > strong { visibility: hidden; }
+.exam-audio-message { margin: 6px 0; color: #9d292f; font-size: 14px; line-height: 1.45; }
 
 .passage-cloze { font-size: calc(20px * var(--reading)); line-height: 2; white-space: pre-wrap; overflow-wrap: anywhere; }
 .passage-cloze p { margin: 0 0 1em; }

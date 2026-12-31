@@ -465,6 +465,19 @@ export interface CompleteTicketSlotResponse {
   slotStates: KioskSlotState[]
 }
 
+export interface OfflineAudioCounter {
+  slotId: string
+  audioPlayCount: number
+  maxAudioPlays: number
+  remainingAudioPlays: number
+}
+
+export interface OfflineAudioResponse {
+  ticketId: string
+  leaseId: string
+  slots: OfflineAudioCounter[]
+}
+
 export interface ConsumeSlotAudioPlayResponse {
   ticketId: string
   slotId: string

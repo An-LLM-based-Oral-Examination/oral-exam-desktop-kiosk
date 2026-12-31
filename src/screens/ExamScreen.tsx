@@ -49,6 +49,7 @@ const QUESTION_KIND_LABELS: Record<string, [string, string]> = {
 }
 
 interface ExamScreenProps extends DialogueActions {
+  offlineAudioCounts?: import('../types/official-exam.types').OfflineAudioCounter[]
   conversation?: ReturnType<typeof import('../hooks/useRoleplaySession').useRoleplaySession>
   ticket: StudentWorkstationTicket
   studentName?: string
@@ -166,7 +167,7 @@ export function ExamScreen({
   onSaveWriting,
   hasWritingDraft,
   onWritingTextChange,
-  activeRecordingQuestionId, onPlayItemAudio, onCommitMediaPlay, onPlayMedia,
+  activeRecordingQuestionId, onPlayItemAudio, onCommitMediaPlay, onPlayMedia, offlineAudioCounts,
   onAdvanceSlot,
   onEmergencyExit,
 }: ExamScreenProps) {
@@ -249,15 +250,18 @@ export function ExamScreen({
   const writingRecoveryFailed = isWriting && !currentQuestionCompleted &&
     writingRecovery?.key === writingRecoveryKey && writingRecovery.status === 'error'
   const writingRecoveryBlocked = writingRecoveryPending || writingRecoveryFailed
-  const [writingStatus, setWritingStatus] = useState<'local' | 'syncing' | 'synced'>(
-    itemDraft ? 'synced' : 'local',
-  )
-  const [writingSaveMessage, setWritingSaveMessage] = useState('')
+  const [writingFeedback, setWritingFeedback] = useState<{ kind: 'saved' | 'error', message: string }>()
+  useEffect(() => {
+    if (writingFeedback?.kind !== 'saved') return
+    const timer = window.setTimeout(() => {
+      setWritingFeedback(current => current === writingFeedback ? undefined : current)
+    }, 2000)
+    return () => window.clearTimeout(timer)
+  }, [writingFeedback])
   const [savingWritingLocal, setSavingWritingLocal] = useState(false)
   const writingSaveScopeRef = useRef('')
   writingSaveScopeRef.current = writingRecoveryKey
   const writingTextRef = useRef(writingText)
-  const lastLocalSavedTextRef = useRef(itemDraft?.writtenAnswerText ?? '')
   const lastServerSyncedTextRef = useRef<string | null>(itemDraft?.writtenAnswerText ?? '')
   const onSaveWritingLocalRef = useRef(onSaveWritingLocal)
   const onSaveWritingRef = useRef(onSaveWriting)
@@ -358,8 +362,11 @@ export function ExamScreen({
     (slot) => slot.slotId === (strictSlotId ?? question.structureSlotId),
   )
   const maxAudioPlays = resolveEffectiveSlotMaxAudioPlays(currentSlot, question)
-  const remainingAudioPlays = maxAudioPlays == null ? null :
-    currentSlot?.remainingAudioPlays ?? Math.max(0, maxAudioPlays - (currentSlot?.audioPlayCount ?? 0))
+  const localCounter = offlineAudioCounts?.find(s => s.slotId === question.structureSlotId)
+  const remainingAudioPlays = maxAudioPlays == null ? null : Math.min(
+    currentSlot?.remainingAudioPlays ?? Math.max(0, maxAudioPlays - (currentSlot?.audioPlayCount ?? 0)),
+    localCounter?.remainingAudioPlays ?? maxAudioPlays,
+  )
   const hideStimulus = question.archetypeCode === 'STIMULUS_MULTI_ORAL' && question.keepStimulusVisible === false &&
     (recording || answerInteractionCompleted || question.items?.some(item => submittedItemIds.has(item.id)))
   const audioKey = audioOnly && hasSubItems ? activeSubItem?.promptTtsAudioKey : question.audioObjectKey
@@ -405,11 +412,9 @@ export function ExamScreen({
     const serverText = savedWritingDraftText
     const serverVersion = savedWritingDraftVersion
     writingTextRef.current = serverText
-    lastLocalSavedTextRef.current = serverText
     lastServerSyncedTextRef.current = serverText
     setWritingText(serverText)
-    setWritingSaveMessage('')
-    setWritingStatus(hasSavedWritingDraft ? 'synced' : 'local')
+    setWritingFeedback(undefined)
     if (!isWriting) return
     setConflict(undefined)
     setWritingRecovery({ key: writingRecoveryKey, status: 'loading' })
@@ -429,10 +434,8 @@ export function ExamScreen({
           // A local conflict resolution still needs an ACK even when it selected the server text.
           const acknowledged = acknowledgedWritingHash === newer.contentHash
           lastServerSyncedTextRef.current = acknowledged ? saved : null
-          setWritingStatus(acknowledged ? 'synced' : 'local')
         }
         writingTextRef.current = editorText
-        lastLocalSavedTextRef.current = editorText
         setWritingText(editorText)
         onWritingTextChangeRef.current?.(editorText)
         setWritingRecovery({ key: writingRecoveryKey, status: 'ready' })
@@ -453,14 +456,11 @@ export function ExamScreen({
       const snapshot = writingTextRef.current
       void onSaveWritingLocalRef.current?.(snapshot).then(() => {
         if (cancelled) return
-        lastLocalSavedTextRef.current = snapshot
         if (snapshot !== writingTextRef.current) return
-        setWritingSaveMessage(t('Đã lưu trên máy · ', 'Saved on this device · ') + new Date().toLocaleTimeString())
-        const acknowledged = lastServerSyncedTextRef.current
-        setWritingStatus(current => writingSaveState(snapshot, acknowledged, current === 'syncing'))
+        setWritingFeedback(current => current?.kind === 'error' ? undefined : current)
       }).catch(() => {
         if (cancelled) return
-        setWritingSaveMessage(t('Không lưu được trên máy. Kiểm tra dung lượng và báo giám thị.', 'Local save failed. Check storage and notify your proctor.'))
+        setWritingFeedback({ kind: 'error', message: t('Không lưu được trên máy. Kiểm tra dung lượng và báo giám thị.', 'Local save failed. Check storage and notify your proctor.') })
       })
     }, WRITING_LOCAL_DEBOUNCE_MS)
     autosave.current = scheduler
@@ -479,20 +479,15 @@ export function ExamScreen({
       const snapshot = writingTextRef.current
       if (syncing || writingSaveState(snapshot, lastServerSyncedTextRef.current) === 'synced') return
       syncing = true
-      setWritingStatus('syncing')
       void onSaveWritingRef.current?.(snapshot, false)
         .then((synced) => {
           if (cancelled) return
-          lastLocalSavedTextRef.current = snapshot
           if (synced !== false) {
             lastServerSyncedTextRef.current = snapshot.trimEnd()
-            setWritingStatus(writingSaveState(writingTextRef.current, lastServerSyncedTextRef.current))
-          } else {
-            setWritingStatus('local')
           }
         })
         .catch(() => {
-          if (!cancelled) setWritingStatus('local')
+          // Keep the last acknowledged text unchanged so the next interval retries.
         }).finally(() => { syncing = false })
     }
     let timer: number | undefined
@@ -512,18 +507,16 @@ export function ExamScreen({
     const scope = writingRecoveryKey
     const snapshot = writingTextRef.current
     setSavingWritingLocal(true)
-    setWritingSaveMessage(t('Đang lưu bản nháp trên máy…', 'Saving draft on this device…'))
+    setWritingFeedback(current => current?.kind === 'saved' ? undefined : current)
     try {
       if (!onSaveWritingLocalRef.current) throw new Error(t('Không thể lưu bản nháp trên máy.', 'Could not save the draft on this device.'))
       await onSaveWritingLocalRef.current(snapshot)
       if (writingSaveScopeRef.current !== scope) return
-      lastLocalSavedTextRef.current = snapshot
-      setWritingStatus(writingSaveState(writingTextRef.current, lastServerSyncedTextRef.current))
-      setWritingSaveMessage(snapshot === writingTextRef.current
-        ? t('Đã lưu bản nháp trên máy. ', 'Draft saved on this device. ') + new Date().toLocaleTimeString(t('vi-VN', 'en-US'))
-        : t('Đã lưu bản trước trên máy. Nội dung mới tiếp tục được lưu tự động.', 'Previous draft saved on this device. New changes will be saved automatically.'))
+      if (snapshot === writingTextRef.current) {
+        setWritingFeedback({ kind: 'saved', message: t('Đã lưu bản nháp.', 'Draft saved.') })
+      }
     } catch {
-      if (writingSaveScopeRef.current === scope) setWritingSaveMessage(t('Chưa lưu được bản nháp trên máy.', 'Could not save the draft on this device.'))
+      if (writingSaveScopeRef.current === scope) setWritingFeedback({ kind: 'error', message: t('Chưa lưu được bản nháp trên máy.', 'Could not save the draft on this device.') })
     } finally {
       setSavingWritingLocal(false)
     }
@@ -894,8 +887,7 @@ export function ExamScreen({
               finalizing={finalizingWriting}
               sealed={sealedWriting}
               submitted={currentQuestionCompleted}
-              syncState={writingStatus === 'synced' ? writingSaveState(writingText, lastServerSyncedTextRef.current) : writingStatus}
-              saveMessage={writingSaveMessage}
+              feedback={writingFeedback}
               savingLocal={savingWritingLocal}
               onSaveLocal={() => void saveWritingDraftOnRequest()}
               recovering={writingRecoveryPending}
@@ -904,8 +896,7 @@ export function ExamScreen({
               onChange={(nextValue) => {
                 writingTextRef.current = nextValue
                 setWritingText(nextValue)
-                setWritingStatus('local')
-                setWritingSaveMessage('')
+                setWritingFeedback(current => current?.kind === 'saved' ? undefined : current)
                 autosave.current?.change()
                 onWritingTextChange?.(nextValue)
               }}
@@ -1098,14 +1089,14 @@ export function ExamScreen({
                     await onSaveWritingLocal?.(conflict[origin], conflict.version)
                     if (writingSaveScopeRef.current === conflict.key) setWritingRecoveryAttempt(n => n + 1)
                   } catch {
-                    setWritingSaveMessage(t('Chưa lưu được. Hãy báo giám thị.', 'Save failed. Notify your proctor.'))
+                    setWritingFeedback({ kind: 'error', message: t('Chưa lưu được. Hãy báo giám thị.', 'Save failed. Notify your proctor.') })
                   } finally { setSavingWritingLocal(false) }
                 }}>
                 {origin === 'local' ? t('Dùng bản trên máy', 'Use device draft') : t('Dùng bản trên máy chủ', 'Use server draft')}
               </button>
             </div>)}
           </div>
-          {writingSaveMessage && <p role="alert">{writingSaveMessage}</p>}
+          {writingFeedback?.kind === 'error' && <p role="alert">{writingFeedback.message}</p>}
         </div>
       </div>}
       <DialogTransition>{confirmingJump && pendingJump ? (
