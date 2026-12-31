@@ -829,12 +829,19 @@ test('R2: prepSeconds > 0 with startedAt renders no prep banner, enables mic/aud
     globalThis.IS_REACT_ACT_ENVIRONMENT = originals.IS_REACT_ACT_ENVIRONMENT
   }
 
-  // Mounted App: prepareExamMedia plays audio immediately when prepSeconds: 45 + startedAt are set
+  await exerciseListening(false)
+})
+
+test('Mounted App: prefetch shared audio, play offline, report once on reconnect', () => exerciseListening(true))
+
+async function exerciseListening(offline) {
   const nowIso = new Date().toISOString()
   const endIso = new Date(Date.now() + 3_600_000).toISOString()
   const preCacheBytes = new Uint8Array([0x49, 0x44, 0x33, 0x04])
   const playedSources = []
   let consumeCount = 0
+  const requests = []
+  let played = 0
 
   class MockAudio {
     constructor(src) {
@@ -845,6 +852,7 @@ test('R2: prepSeconds > 0 with startedAt renders no prep banner, enables mic/aud
       playedSources.push(src)
     }
     play() {
+      played++
       this.paused = false
       return Promise.resolve()
     }
@@ -854,8 +862,16 @@ test('R2: prepSeconds > 0 with startedAt renders no prep banner, enables mic/aud
   }
 
   await withMountedApp(
-    async (url) => {
+    async (url, init) => {
       const urlStr = String(url)
+      if (urlStr.endsWith('/offline-audio')) {
+        const body = JSON.parse(init.body)
+        requests.push(body)
+        const audioPlayCount = body.plays[0]?.audioPlayCount ?? 0
+        return jsonResponse({ ticketId: 't-r2', leaseId: body.leaseId, slots: [
+          { slotId: 'slot-r2', audioPlayCount, maxAudioPlays: 2, remainingAudioPlays: 2 - audioPlayCount },
+        ] })
+      }
       if (urlStr.endsWith('/auth/kiosk/password-login')) {
         return jsonResponse({
           accessToken: 'acc-r2', refreshToken: 'ref-r2', expiresIn: 900, mustChangePassword: false,
@@ -891,10 +907,10 @@ test('R2: prepSeconds > 0 with startedAt renders no prep banner, enables mic/aud
         return jsonResponse({ id: 't-r2', shiftId: 'shift-r15', studentId: 'sv-1', seatNumber: 4, ipAddress: '127.0.0.1', status: 'IN_PROGRESS', checkedInAt: nowIso, activeSessionToken: 'sess-r2' })
       }
       if (urlStr.endsWith('/official-exams/tickets/t-r2')) {
-        return jsonResponse({ ticketId: 't-r2', shiftId: 'shift-r15', status: 'IN_PROGRESS', isExamPublished: true, isKioskLocked: false, violationCount: 0, maxViolations: 3, lockThreshold: 4, remainingStrikes: 4, serverNowUtc: nowIso, deviceId: 'oes-win-r15test11112222333344', deviceUnlockCount: 0, followUps: [] })
+        return jsonResponse({ ticketId: 't-r2', activeSectionId: 'sec-1', activeSlotId: 'slot-r2', shiftId: 'shift-r15', status: 'IN_PROGRESS', isExamPublished: true, isKioskLocked: false, violationCount: 0, maxViolations: 3, lockThreshold: 4, remainingStrikes: 4, serverNowUtc: nowIso, deviceId: 'oes-win-r15test11112222333344', deviceUnlockCount: 0, followUps: [] })
       }
       if (urlStr.endsWith('/heartbeat')) {
-        return jsonResponse({ ticketId: 't-r2', shiftId: 'shift-r15', ticketStatus: 'IN_PROGRESS', shiftStatus: 'in_progress', serverUtcNow: nowIso, remainingShiftSeconds: 3600, isLocked: false, deviceUnlockRequired: false, shouldTerminateExam: false, notice: null })
+        return jsonResponse({ ticketId: 't-r2', activeSectionId: 'sec-1', activeSlotId: 'slot-r2', shiftId: 'shift-r15', ticketStatus: 'IN_PROGRESS', shiftStatus: 'in_progress', serverUtcNow: nowIso, remainingShiftSeconds: 3600, isLocked: false, deviceUnlockRequired: false, shouldTerminateExam: false, notice: null })
       }
       if (urlStr.endsWith('/consume-audio-play')) {
         consumeCount += 1
@@ -903,17 +919,33 @@ test('R2: prepSeconds > 0 with startedAt renders no prep banner, enables mic/aud
       throw new Error(`Unexpected fetch URL: ${urlStr}`)
     },
     async ({ act, dom, container, waitUntilInAct, signInAndEnterPreCheck, completePreCheckAndStartExam }) => {
+      if (offline) navigator.locks = { request: (_, action) => action() }
       await signInAndEnterPreCheck()
       await completePreCheckAndStartExam()
 
       await waitUntilInAct(() => Boolean(dom.findAll(container, (n) => n.getAttribute?.('aria-label') === 'Phát âm thanh (còn 2 lượt)')[0]), 'audio play button')
+      if (offline) {
+        await waitUntilInAct(() => requests.length > 0, 'reserved listening slot')
+        await act(async () => { navigator.onLine = false; window.dispatchWindowEvent('offline', {}) })
+      }
       const playBtn = dom.findAll(container, (n) => n.getAttribute?.('aria-label') === 'Phát âm thanh (còn 2 lượt)')[0]
       assert.equal(playBtn.disabled, false)
       await act(async () => {
         dom.clickEl(playBtn)
         await new Promise((r) => setTimeout(r, 20))
       })
-      await waitUntilInAct(() => consumeCount === 1, 'audio play consumed without prep error')
+      if (offline) {
+        await waitUntilInAct(() => played === 1, 'play already cached audio offline')
+        assert.match(container.textContent, /Còn 1\/2 lượt nghe/)
+        assert.equal(consumeCount, 0)
+        assert.equal(requests.length, 1)
+        await act(async () => { navigator.onLine = true; window.dispatchWindowEvent('online', {}) })
+        await waitUntilInAct(() => requests.length === 2, 'usage uploaded after reconnect')
+        assert.equal(requests[0].leaseId, requests[1].leaseId)
+        assert.deepEqual(requests[1].plays, [{ slotId: 'slot-r2', audioPlayCount: 1 }])
+      } else {
+        await waitUntilInAct(() => consumeCount === 1, 'audio play consumed without prep error')
+      }
       assert.equal(playedSources.length, 1)
       assert.doesNotMatch(container.textContent, /Đang trong thời gian chuẩn bị/)
     },
@@ -925,7 +957,7 @@ test('R2: prepSeconds > 0 with startedAt renders no prep banner, enables mic/aud
       },
     },
   )
-})
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // R3: Part 1 Cloze Instruction Text & Policy Overrides Removed

@@ -146,7 +146,7 @@ test('B01 writing recovery preserves unreadable evidence and rejects a draft cop
 
 test('A sealed essay is locked locally until the server acknowledges it', () => {
   const props = { value: 'Saved essay', busy: true, finalizing: true, sealed: true,
-    syncState: 'synced', saveMessage: 'stale draft notice', onChange() {}, onSubmit() {} }
+    feedback: { kind: 'saved', message: 'stale draft notice' }, onChange() {}, onSubmit() {} }
   const render = (language, submitted) => renderToStaticMarkup(
     React.createElement(ExamLanguageContext.Provider, { value: language },
       React.createElement(WritingAnswerPanel, { ...props, submitted })))
