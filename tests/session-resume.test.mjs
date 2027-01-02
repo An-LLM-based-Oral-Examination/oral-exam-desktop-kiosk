@@ -105,7 +105,7 @@ test('DK-04 & R1 #16a: RecoveryReport.resumeState includes SYNC_ONLY and awaitRe
   const apiSource = readFileSync(path.join(rootDir, 'src/services/api.ts'), 'utf8')
   assert.match(
     apiSource,
-    /export interface RecoveryReport extends RecoveryClock \{\s*resumeState\?: 'ACTIVE' \| 'HOLD' \| 'RESUME_READY' \| 'BLOCKED' \| 'SYNC_ONLY' \| 'SEALED_SYNC' \| null/,
+    /export interface RecoveryReport extends RecoveryClock \{[^}]*\bresumeState\?: 'ACTIVE' \| 'HOLD' \| 'RESUME_READY' \| 'BLOCKED' \| 'SYNC_ONLY' \| 'SEALED_SYNC' \| null/,
   )
   const states = []
   const report = await awaitResume(

@@ -1642,6 +1642,37 @@ function App() {
       const report = await apiClient.reportRecovery(source.id, pending, undefined, sealKey)
       if (report?.ticketId !== source.id || !Array.isArray(report.incidents) || ticketRef.current?.id !== source.id) return
       syncReport.current = report
+      if (report.postShift) {
+        // Re-register only sealed, queued answers. Closed shifts never create new seals.
+        const candidates = [
+          ...audio.filter(d => ownsRecording(source, d.metadata)).map(({ metadata: m }) => ({
+            questionId: m.questionId, questionItemId: m.questionItemId, followUpIndex: m.followUpIndex,
+            captureId: m.sha256, seal: m.seal,
+          })),
+          ...writing.filter(w => w.sealedAt).map(w => ({
+            questionId: w.questionId, questionItemId: w.questionItemId, followUpIndex: 0,
+            captureId: w.contentHash, seal: w.seal,
+          })),
+        ]
+        for (const candidate of candidates) {
+          if (ticketRef.current?.id !== source.id) return
+          if (!candidate.captureId || !candidate.seal) continue
+          const known = deliveryDecision(syncReport.current, source.id, candidate.questionId,
+            candidate.questionItemId, candidate.followUpIndex, candidate.captureId)
+          if (known?.postShiftVerified || known?.status === 'REJECTED' || known?.status === 'RESOLVED') continue
+          try {
+            const updated = await apiClient.reportRecovery(source.id, pending, {
+              ...candidate, id: crypto.randomUUID(), kind: 'SYNC_TIMEOUT', detectedAt: new Date(serverNow()).toISOString(),
+            })
+            if (ticketRef.current?.id !== source.id || updated.ticketId !== source.id) return
+            syncReport.current = updated
+          } catch (error) {
+            if (!(error instanceof ApiProblemError && [400, 409, 422].includes(error.status))) throw error
+          }
+        }
+        setRecordingRecoveryReport(syncReport.current)
+        return
+      }
       const now = serverNow()
       const late = (questionId: string) => {
         const sectionId = source.questions.find(q => q.questionId === questionId)?.sectionId
@@ -1732,6 +1763,10 @@ function App() {
     try {
       await reportPending(source)
       if (!navigator.onLine || ticketRef.current?.id !== source.id || conversation.signal.aborted) return
+      if (syncReport.current?.ticketId === source.id && syncReport.current.postShift) {
+        await Promise.all([flushPendingTurnDrafts(source, true, true), drainSealedWriting(source)])
+        return
+      }
       const hadHandoffs = deferredSections.current.size > 0
       if (hadHandoffs) {
         const updated = await replayParts(source)
@@ -1949,7 +1984,7 @@ function App() {
     if (!(error instanceof ApiProblemError) || ![400, 409, 422].includes(error.status) ||
         isSubmissionAlreadyExistsError(error) || classifyByodConflict(error) || isTicketLockedError(error)) return
     const approved = deliveryDecision(syncReport.current, source.id, question, item, turn, hash)
-    if (approved?.status !== 'LATE_ALLOWED') return
+    if (syncReport.current?.postShift || approved?.status !== 'LATE_ALLOWED') return
     const { id, kind, questionId, questionItemId, captureId, detectedAt } = approved
     const result = await apiClient.reportRecovery(source.id, (await readPendingRecovery(source.id)).pending,
       { id, kind, questionId, questionItemId, captureId, detectedAt, followUpIndex: turn, evidenceCode: 'UPLOAD_REJECTED' })
@@ -1970,12 +2005,14 @@ function App() {
       nowMs: serverNow(),
       onDraftsCountChange: setPendingTurnDraftsCount,
       queuedOnly,
+      postShift: syncReport.current?.ticketId === currentTicket.id && syncReport.current.postShift,
       onlySectionId,
       canSend: ({ metadata: m }) => {
         if (!ownsRecording(currentTicket, m) || (m.deviceId && m.deviceId !== apiClient.getDeviceId())) {
           throw new Error('Invalid recording scope')
         }
         const decision = deliveryDecision(syncReport.current, currentTicket.id, m.questionId, m.questionItemId, m.followUpIndex, m.sha256)
+        if (syncReport.current?.postShift) return !!m.seal && !!decision?.postShiftVerified && decision.status === 'LATE_ALLOWED'
         return !decision || ['LATE_ALLOWED', 'RESOLVED'].includes(decision.status)
       },
       onRejected: ({ metadata: m }, error) => reportUploadFailure(currentTicket, m.questionId, m.questionItemId,
@@ -5086,7 +5123,7 @@ function App() {
   }
 
   async function drainSealedWriting(source: StudentWorkstationTicket) {
-    if (!navigator.onLine || deferredSections.current.size) return
+    if (!navigator.onLine || (deferredSections.current.size && !syncReport.current?.postShift)) return
     await finalWrites.current.run(source.id, async () => {
       for (const draft of await loadTicketWritingDrafts(source.id)) {
         if (!draft.sealedAt || !draft.writtenAnswerText.trim() || ticketRef.current?.id !== source.id) continue
@@ -5130,7 +5167,8 @@ function App() {
       recoverWriting(currentTicket, question.questionId, targetItemId, local, activeDraft)
       const { draftVersion, reuseLocal, sendDirect } = writingDelivery(currentTicket, question, serverNow(),
         local, activeDraft, text, digest.hex, lastSyncedWritingVersionByKeyRef.current.get(draftKey) ?? 0)
-      if (!reuseLocal && !sendDirect) {
+      if (syncReport.current?.postShift && (!local?.seal || local.contentHash !== digest.hex)) return false
+      if (!syncReport.current?.postShift && !reuseLocal && !sendDirect) {
         await saveWritingDraft({
           ticketId: currentTicket.id, questionId: question.questionId, questionItemId: targetItemId,
           writtenAnswerText: text, draftVersion, timeSpentSeconds: elapsed,
@@ -5145,6 +5183,7 @@ function App() {
       if (decision && !['LATE_ALLOWED', 'RESOLVED'].includes(decision.status)) return false
       const sealedDraft = await loadWritingDraft(currentTicket.id, question.questionId, targetItemId)
       const seal = sealedDraft?.contentHash === digest.hex ? sealedDraft.seal : undefined
+      if (syncReport.current?.postShift && (!seal || !decision?.postShiftVerified || decision.status !== 'LATE_ALLOWED')) return false
       const savedOnServer = (activeDraft?.writtenAnswerText === text && activeDraft.draftVersion === draftVersion) ||
         (lastSyncedWritingHashByKeyRef.current.get(draftKey) === digest.hex &&
          lastSyncedWritingVersionByKeyRef.current.get(draftKey) === draftVersion)
@@ -6008,8 +6047,12 @@ function App() {
         void audioQuota.sync().catch(() => undefined)
       }
       if (isOnline && (waitingSince || allowIncomplete)) await reportPending(activeTicket)
-      if (deferredSections.current.size) await replayParts(activeTicket)
-      await flushActiveWritingDraftBeforeTransition(activeTicket, allowIncomplete, 'ticket')
+      if (syncReport.current?.ticketId === activeTicket.id && syncReport.current.postShift) {
+        await drainSealedWriting(activeTicket)
+      } else {
+        if (deferredSections.current.size) await replayParts(activeTicket)
+        await flushActiveWritingDraftBeforeTransition(activeTicket, allowIncomplete, 'ticket')
+      }
       if (isExamTerminated()) {
         return
       }

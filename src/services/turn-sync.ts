@@ -99,6 +99,7 @@ export interface FlushPendingTurnDraftsParams {
     | 'getTicketState'
   >
   ticket: StudentWorkstationTicket
+  postShift?: boolean
   queuedOnly?: boolean
   onlySectionId?: string
   canSend?: (draft: TurnDraft) => boolean
@@ -429,7 +430,7 @@ export async function flushPendingTurnDraftsQueue({
   requestFollowUp,
   onTakeAccepted,
   onAccepted, canSend, onRejected,
-  queuedOnly,
+  queuedOnly, postShift,
   onlySectionId,
   nowMs = Date.now(),
   onDraftsCountChange,
@@ -444,7 +445,7 @@ export async function flushPendingTurnDraftsQueue({
   for (const draft of drafts) {
     const { metadata, audio } = draft
     if (onlySectionId && (metadata.sectionId ?? ticket.questions.find(q => q.questionId === metadata.questionId)?.sectionId) !== onlySectionId) continue
-    if (queuedOnly && !metadata.queued) continue
+    if (queuedOnly && !metadata.queued && !(postShift && metadata.seal)) continue
     if (isUnconfirmedTake(metadata)) continue
     if (canSend && !canSend(draft)) {
       if (queuedOnly) continue
