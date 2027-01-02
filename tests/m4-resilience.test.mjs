@@ -3848,7 +3848,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
 
     const nowMs = Date.now()
     const nowIso = new Date(nowMs).toISOString()
-    const endIso = new Date(nowMs + (scenario.startsWith('deadline-') ? 1600 : 600_000)).toISOString()
+    const endIso = new Date(nowMs + (scenario.startsWith('deadline-') ? 3500 : 600_000)).toISOString()
 
     globalThis.fetch = async (url, init = {}) => {
       const urlStr = String(url)
@@ -4070,6 +4070,11 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
         await new Promise((r) => setTimeout(r, 20))
       })
 
+      // The check-in response may arrive before the recording screen mounts.
+      for (let attempt = 0; attempt < 100 && !findButton(container, 'Ghi âm'); attempt++) {
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+      }
+      assert.ok(findButton(container, 'Ghi âm'), scenario + ': ' + container.textContent)
       if (scenario === 'answer-409-submitted') {
         await act(async () => {
           clickEl(findButton(container, 'Ghi âm'))
@@ -4149,7 +4154,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
         })
         // Wait for deadline auto-submit to fire while recording === true
         await act(async () => {
-          for (let i = 0; i < 100; i += 1) {
+          for (let i = 0; i < 175; i += 1) {
             await new Promise((r) => setTimeout(r, 40))
             if (container.textContent.includes('Phiên thi đã tạm dừng')) break
           }
