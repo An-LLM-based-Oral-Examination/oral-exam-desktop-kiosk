@@ -1558,7 +1558,12 @@ test('R03: HOLD and recovery count only outstanding drafts, sealed submissions a
 
 test('P0: password input retries retain session and live HOLD stops capture without a duplicate incident', () => exerciseLiveHeartbeat(true))
 
-async function exerciseLiveHeartbeat(hold) {
+test('EO-05: unlock in place skips device checks and retries a lost read without a second check-in', () =>
+  exerciseLiveHeartbeat(false, 'unlock'))
+test('EO-05: replacement device must pass pre-check before continuing the approved session', () =>
+  exerciseLiveHeartbeat(false, 'switch'))
+
+async function exerciseLiveHeartbeat(hold, decision) {
   const { createRoot } = require('react-dom/client')
   const { act } = require('react')
   const App = require('../node_modules/.tmp/test-dist/App.js').default
@@ -1975,8 +1980,23 @@ async function exerciseLiveHeartbeat(hold) {
   let holdStarted = false
   let holdReads = 0
   const recoveries = []
+  const resumes = []
+  let checkIns = 0
+  let locked = decision === 'unlock'
+  let loseFirstRead = locked
+  const machine = 'oes-win-1234567890abcdef'
   globalThis.fetch = async (url, init = {}) => {
     const urlStr = String(url)
+    if (decision && urlStr.endsWith('/tickets/t-race/recovery') && !resumes.length) {
+      recoveries.push(JSON.parse(init.body))
+      return jsonResponse({ ticketId: 't-race', resumeState: 'RESUME_READY', resumeIncidentId: 'approval',
+        incidents: [{ id: 'approval', kind: 'SESSION_INTERRUPTED', status: 'APPROVED' }] })
+    }
+    if (decision && urlStr.endsWith('/tickets/t-race/resume')) {
+      resumes.push([JSON.parse(init.body).incidentId, init.headers['X-Kiosk-Session-Token']])
+      return jsonResponse({ ticketId: 't-race', resumeState: 'ACTIVE', resumeIncidentId: 'approval',
+        incidents: [{ id: 'approval', kind: 'SESSION_INTERRUPTED', status: 'RESUMED' }] })
+    }
     if (hold && urlStr.endsWith('/auth/kiosk/change-password')) {
       passwordTokens.push(init.headers.Authorization)
       if (passwordTokens.length < 3) return jsonResponse({ detail: 'Invalid input' }, passwordTokens.length === 1 ? 400 : 422)
@@ -1997,8 +2017,17 @@ async function exerciseLiveHeartbeat(hold) {
       })
     }
     if (urlStr.endsWith('/official-exams/tickets/current')) {
+      if (resumes.length && loseFirstRead) {
+        loseFirstRead = false
+        return jsonResponse({ detail: 'Try again' }, 503)
+      }
       return jsonResponse({
         id: 't-race',
+        ...(decision && {
+          isKioskLocked: locked, deviceUnlockCount: locked ? 0 : 1,
+          deviceId: decision === 'switch' && !checkIns ? null : machine,
+          resumeState: locked || resumes.length ? 'ACTIVE' : 'RESUME_READY',
+        }),
         shiftId: 's1',
         shiftName: 'Ca 1',
         roomLab: 'P201',
@@ -2017,7 +2046,7 @@ async function exerciseLiveHeartbeat(hold) {
         maxFollowUpQuestions: 2,
         serverNowUtc: nowIso,
         examStartedAt: nowIso,
-        questions: [
+        questions: decision && !resumes.length ? [] : [
           {
             questionId: 'q1',
             orderIndex: 1,
@@ -2032,6 +2061,7 @@ async function exerciseLiveHeartbeat(hold) {
       })
     }
     if (urlStr.endsWith('/official-exams/tickets/t-race/check-in')) {
+      checkIns++
       return jsonResponse({
         id: 't-race',
         shiftId: 's1',
@@ -2047,7 +2077,7 @@ async function exerciseLiveHeartbeat(hold) {
     if (urlStr.endsWith('/official-exams/tickets/t-race')) {
       if (holdStarted) holdReads++
       return jsonResponse({
-        resumeState: holdStarted ? 'HOLD' : 'ACTIVE',
+        resumeState: decision && !resumes.length ? 'RESUME_READY' : holdStarted ? 'HOLD' : 'ACTIVE',
         ticketId: 't-race',
         shiftId: 's1',
         status: 'IN_PROGRESS',
@@ -2060,7 +2090,7 @@ async function exerciseLiveHeartbeat(hold) {
         serverNowUtc: nowIso,
         deviceId: 'oes-win-1234567890abcdef',
         deviceLockedAt: nowIso,
-        deviceUnlockCount: 0,
+        deviceUnlockCount: decision ? 1 : 0,
         followUps: [],
       })
     }
@@ -2188,6 +2218,41 @@ async function exerciseLiveHeartbeat(hold) {
       }
       assert.deepEqual(passwordTokens, Array(3).fill('Bearer acc-1'))
     }
+    async function waitForButton(label) {
+      for (let i = 0; i < 250 && !findButton(container, label); i++) {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+      }
+      const button = findButton(container, label)
+      assert.ok(button, `Missing ${label} in ${container.textContent}`)
+      return button
+    }
+
+    async function continueApprovedSession() {
+      const button = await waitForButton('Tiếp tục thi')
+      assert.equal(checkIns, 1)
+      assert.equal(resumes.length, 0)
+      assert.equal(findButton(container, 'Ghi âm'), undefined)
+      await act(async () => clickEl(button))
+      if (decision === 'unlock') {
+        const retry = await waitForButton('Thử lại')
+        await act(async () => clickEl(retry))
+      }
+      await waitForButton('Ghi âm')
+      assert.deepEqual(resumes, [['approval', 'kiosk-sess-1']])
+      assert.equal(checkIns, 1)
+      assert.ok(recoveries.length > 0)
+      assert.ok(recoveries.every(body => !body.incident))
+    }
+    if (decision === 'unlock') {
+      const check = await waitForButton('Kiểm tra lại trạng thái vé')
+      locked = false
+      await act(async () => clickEl(check))
+      return await continueApprovedSession()
+    }
+    if (decision === 'switch') {
+      assert.equal(checkIns, 0)
+      assert.equal(findButton(container, 'Tiếp tục thi'), undefined)
+    }
     // 2) Pre-check: run the 3s mic test and check in
     await act(async () => {
       clickEl(findButton(container, 'Kiểm tra'))
@@ -2202,6 +2267,7 @@ async function exerciseLiveHeartbeat(hold) {
       await new Promise((r) => setTimeout(r, 20))
     })
 
+    if (decision === 'switch') return await continueApprovedSession()
     // 3) Lobby -> Start exam
     await act(async () => {
       clickEl(findButton(container, 'Bắt đầu làm bài'))

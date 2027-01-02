@@ -2449,10 +2449,7 @@ function App() {
       setNotice(`Đã khôi phục ${localDrafts.length} lượt trả lời đang làm.`)
     }
 
-    if (loadedTicket.examStartedAt && loadedTicket.deviceId && loadedTicket.deviceId === apiClient.getDeviceId()) {
-      setResumeView('restoring')
-      resumeCheckIn.current = loadedTicket.id
-    }
+    prepareDeviceChecks(loadedTicket)
     return 'pre-check'
   }
 
@@ -2883,10 +2880,7 @@ function App() {
             ticketRef.current = refreshed
             setTicket(refreshed)
             setError('')
-            if (refreshed.examStartedAt && refreshed.deviceId && refreshed.deviceId === apiClient.getDeviceId()) {
-              resumeCheckIn.current = id
-              setResumeView('restoring')
-            } else setResumeView(undefined)
+            prepareDeviceChecks(refreshed)
             return
           } catch (error) {
             if (!current()) return
@@ -2902,6 +2896,12 @@ function App() {
     }
   })
   const resumeCheckIn = useRef<string | undefined>(undefined)
+  function prepareDeviceChecks(current: StudentWorkstationTicket) {
+    const sameDevice = current.examStartedAt && current.deviceId && current.deviceId === apiClient.getDeviceId()
+    resumeCheckIn.current = sameDevice ? current.id : undefined
+    setResumeView(sameDevice ? 'restoring' : undefined)
+    return Boolean(sameDevice)
+  }
   useEffect(() => {
     if (screen !== 'pre-check' || busy || !ticket || resumeView !== 'restoring' ||
         resumeCheckIn.current !== ticket.id) return
@@ -2957,7 +2957,11 @@ function App() {
           await hasSealedExpiredTake(ticket, device, m => recordingDeadline(ticket, m.sectionId, m.structureSlotId)))
       }
       if (ticketRef.current?.id !== ticket.id || screenRef.current !== 'pre-check') return
-      const checkedIn = await apiClient.checkIn(ticket.id, requestSealedSync, Boolean(sealed))
+      // A live resume or a retry of the read after /resume already has a session.
+      // Checking in again would move an ACTIVE exam back to HOLD.
+      const checkedIn = ticket.examStartedAt && syncReport.current?.ticketId === ticket.id && apiClient.getKioskSessionToken()
+        ? undefined
+        : await apiClient.checkIn(ticket.id, requestSealedSync, Boolean(sealed))
       const isCurrent = () => ticketRef.current?.id === ticket.id && screenRef.current === 'pre-check' &&
         !sessionRevokedRef.current && !examTerminatedRef.current
       const postCheckInTicket = await apiClient.getCurrentTicket()
@@ -2978,13 +2982,16 @@ function App() {
           readPendingRecovery(ticket.id),
         ])
         interrupted = latestInterruption(summaries)
-        const response = await awaitResume(apiClient, ticket.id, pending, {
+        // An officer approval already has an incident. Only a HOLD needs device evidence.
+        const incident: RecoveryIncident | undefined = postCheckInTicket.resumeState === 'HOLD' ? {
           id: crypto.randomUUID(), kind: 'SESSION_INTERRUPTED',
           evidenceCode: await window.kioskApi?.interruptionEvidence?.(ticket.id, 'read').catch(() => 'UNKNOWN' as const),
           captureId: interrupted?.metadata.captureId, questionId: interrupted?.metadata.questionId,
           questionItemId: interrupted?.metadata.questionItemId,
           detectedAt: interrupted?.lastChunkAtUtc ?? new Date(serverNow()).toISOString(),
-        }, isCurrent, setResumeView, undefined, acceptResume, setResumeSnapshot)
+        } : undefined
+        const response = await awaitResume(apiClient, ticket.id, pending, incident,
+          isCurrent, setResumeView, undefined, acceptResume, setResumeSnapshot)
         if (!response || !isCurrent()) return
         syncReport.current = response
         setRecordingRecoveryReport(response)
@@ -2995,7 +3002,7 @@ function App() {
         }
         workingTicket = refreshedTicket
       }
-      const updatedTicket: StudentWorkstationTicket = needsResume ? workingTicket : {
+      const updatedTicket: StudentWorkstationTicket = needsResume || !checkedIn ? workingTicket : {
         ...workingTicket,
         status: checkedIn.status,
         examSetId: checkedIn.examSetId ?? workingTicket.examSetId,
@@ -3021,7 +3028,7 @@ function App() {
       }
       ticketRef.current = updatedTicket
       setTicket(updatedTicket)
-      if (checkedIn.autoSubmittedOnTimeout) {
+      if (checkedIn?.autoSubmittedOnTimeout) {
         await transitionToSubmitted(updatedTicket.id)
         return
       }
@@ -6217,7 +6224,8 @@ function App() {
 
       if (!state.isSuspended && !state.isKioskLocked && !isDisciplinaryOrAuditedStatus(state.status)) {
         const refreshedTicket = await apiClient.getCurrentTicket()
-        if (refreshedTicket.isSuspended === true || isDisciplinaryOrAuditedStatus(refreshedTicket.status)) {
+        if (refreshedTicket.id !== ticket.id || refreshedTicket.isKioskLocked ||
+            refreshedTicket.isSuspended === true || isDisciplinaryOrAuditedStatus(refreshedTicket.status)) {
           setNotice('Vé thi vẫn đang bị khóa trên máy chủ. Vui lòng tiếp tục liên hệ Giám thị hoặc Cán bộ Khảo thí.')
           return
         }
@@ -6236,7 +6244,8 @@ function App() {
         setTicket(refreshedTicket)
         setBlockDetail('')
         setError('')
-        setNotice('Vé thi đã được mở khóa từ máy chủ. Vui lòng kiểm tra lại thiết bị và vào phòng chờ để tiếp tục.')
+        const restoring = confirmedEoUnlock && refreshedTicket.resumeState === 'RESUME_READY' && prepareDeviceChecks(refreshedTicket)
+        setNotice(restoring ? '' : 'Vé thi đã được mở khóa từ máy chủ. Vui lòng kiểm tra lại thiết bị và vào phòng chờ để tiếp tục.')
         screenRef.current = 'pre-check'
         setScreen('pre-check')
         return

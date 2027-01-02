@@ -403,7 +403,7 @@ test('MF-04 v3 recovery keeps SECTION_LOCKED local to its draft and honors backe
   assert.equal(getActiveSectionState(fastForwarded).sectionId, 'section-2')
 
   const appSource = readSource('src/App.tsx')
-  assert.match(appSource, /if \(checkedIn\.autoSubmittedOnTimeout\) \{[\s\S]*transitionToSubmitted\(updatedTicket\.id\)/)
+  assert.match(appSource, /if \(checkedIn\?\.autoSubmittedOnTimeout\) \{[\s\S]*transitionToSubmitted\(updatedTicket\.id\)/)
   assert.match(appSource, /mergeSectionRuntime\(currentTicket, state\)/)
 })
 
