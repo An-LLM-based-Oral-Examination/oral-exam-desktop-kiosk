@@ -272,6 +272,8 @@ interface WindowWithKioskR2Bridge {
 }
 
 export interface RecoveryIncident {
+  seal?: import('../types/offline-draft.types').OfflineSeal
+  postShiftVerified?: boolean
   id: string
   evidenceCode?: 'UPLOAD_REJECTED' | 'APP_CRASH' | 'EMERGENCY_EXIT' | 'DEVICE_POWER' | 'NETWORK_LOSS' | 'UNKNOWN'
   followUpIndex?: number
@@ -282,6 +284,7 @@ export interface RecoveryIncident {
   detectedAt: string
 }
 export interface RecoveryReport extends RecoveryClock {
+  postShift?: boolean
   resumeState?: 'ACTIVE' | 'HOLD' | 'RESUME_READY' | 'BLOCKED' | 'SYNC_ONLY' | 'SEALED_SYNC' | null
   resumeIncidentId?: string | null
   compensationSeconds?: number
