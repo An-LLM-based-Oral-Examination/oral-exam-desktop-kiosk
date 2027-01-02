@@ -4073,7 +4073,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
       if (scenario === 'answer-409-submitted') {
         await act(async () => {
           clickEl(findButton(container, 'Ghi âm'))
-          await new Promise((r) => setTimeout(r, 1_550))
+          await new Promise((r) => setTimeout(r, 2_000))
         })
         await act(async () => {
           clickEl(findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Dừng ghi âm')[0])
@@ -4089,7 +4089,7 @@ test('M4 Iter2: 409 TicketNotInProgress with SUBMITTED + isKioskLocked transitio
       } else if (scenario === 'submit-409-submitted' || scenario.startsWith('c1-')) {
         await act(async () => {
           clickEl(findButton(container, 'Ghi âm'))
-          await new Promise((r) => setTimeout(r, 1_550))
+          await new Promise((r) => setTimeout(r, 2_000))
         })
         await act(async () => {
           clickEl(findAll(container, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Dừng ghi âm')[0])
